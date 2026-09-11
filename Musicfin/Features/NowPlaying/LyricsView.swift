@@ -9,9 +9,8 @@ struct LyricsView: View {
 
     @State private var lines: [LyricLine] = []
     @State private var state: LoadState = .loading
-    /// ユーザーが手で動かした直後は自動スクロールを止める。
+    /// 読んでいる行を勝手に移動させないよう、明示的に戻るまで追従を止める。
     @State private var isUserScrolling = false
-    @State private var resumeScrollTask: Task<Void, Never>?
 
     private enum LoadState { case loading, ready, unavailable }
 
@@ -63,12 +62,27 @@ struct LyricsView: View {
             .scrollIndicators(.hidden)
             .onScrollPhaseChange { _, phase in
                 guard phase == .interacting else { return }
-                pauseAutoScroll()
+                isUserScrolling = true
             }
-            .onChange(of: activeIndex) { _, index in
+            .onChange(of: activeIndex, initial: true) { _, index in
                 guard let index, !isUserScrolling else { return }
                 withAnimation(.easeInOut(duration: 0.35)) {
                     proxy.scrollTo(index, anchor: .center)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if isSynced, isUserScrolling {
+                    Button("現在位置へ") {
+                        isUserScrolling = false
+                        if let index = activeIndex {
+                            withAnimation(.easeInOut(duration: 0.35)) {
+                                proxy.scrollTo(index, anchor: .center)
+                            }
+                        }
+                    }
+                    .buttonStyle(.glass)
+                    .frame(minHeight: 44)
+                    .padding(.bottom, 8)
                 }
             }
         }
@@ -84,22 +98,12 @@ struct LyricsView: View {
             .contentShape(.rect)
     }
 
-    /// 手動スクロール後 4 秒間は追従を止め、その後自動的に再開する。
-    private func pauseAutoScroll() {
-        isUserScrolling = true
-        resumeScrollTask?.cancel()
-        resumeScrollTask = Task {
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled else { return }
-            isUserScrolling = false
-        }
-    }
-
     private func load() async {
+        isUserScrolling = false
         state = .loading
         guard let client = auth.client,
-              let fetched = try? await client.fetchLyrics(itemID: track.id),
-              !fetched.isEmpty
+            let fetched = try? await client.fetchLyrics(itemID: track.id),
+            !fetched.isEmpty
         else {
             state = .unavailable
             return
