@@ -17,18 +17,23 @@ env:
 jobs:
   commitlint:
     name: Commit Lint
-    runs-on: ubuntu-latest
-    if: github.event.action != 'closed' || github.event.pull_request.merged != true
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest, docker]
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event.action != 'closed' || github.event.pull_request.merged != true)
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
-          # commitlint --from HEAD~N needs prior commits in the working tree.
+          persist-credentials: false
+          # PR のコミット範囲を確認できるよう、親コミットまで取得する。
           fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
       - name: Cache Bun install
-        uses: actions/cache@v4
+        # act のホスト実行で、他の作業を含む共有キャッシュを圧縮しない。
+        if: env.ACT != 'true'
+        uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('**/bun.lock', '**/package.json') }}
@@ -47,18 +52,24 @@ jobs:
             --to ${{ github.event.pull_request.head.sha }} \
             --verbose
       - name: Validate last commit
-        if: github.event_name == 'push'
+        if: github.event_name == 'workflow_dispatch'
         run: bunx commitlint --last --verbose
 
   shellcheck:
     name: ShellCheck
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest, docker]
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v5
-      - name: Install shellcheck (act only)
-        # GitHub のランナーには同梱されているが、act のコンテナには無い。
-        if: env.ACT == 'true'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Ensure ShellCheck
+        # self-hosted のイメージ差で lint が起動できなくなることを避ける。
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          fi
       - name: Lint shell scripts
         run: |
           shopt -s nullglob
@@ -72,12 +83,17 @@ jobs:
   format:
     name: swift-format
     # swift-format は Xcode のツールチェーンに同梱されているため、macOS ランナーなら追加導入が要らない。
-    runs-on: macos-26
+    runs-on: [self-hosted, macos-26]
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Show toolchain
         run: |
           xcodebuild -version
+          "$HOME/.rbenv/versions/3.4.10/bin/ruby" -v
+          test -d /Applications/Xcode_27.app/Contents/Developer
           xcrun swift-format --version
       - name: swift-format lint
         run: |
@@ -88,11 +104,14 @@ jobs:
 
   build:
     name: Build
-    # 同一リポジトリの PR だけ。fork からの PR にはランナー上の資格情報を渡さない。
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # QuantumLeap は swift-tools-version 6.4 なので、Xcode 27 の runner でないと依存を解決できない。
     runs-on: [self-hosted, macos, arm64, xcode-27]
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: QuantumLeap package access
         uses: ./.github/actions/quantumleap-auth
         with:
@@ -101,13 +120,16 @@ jobs:
       - name: Show toolchain
         run: |
           xcodebuild -version
+          "$HOME/.rbenv/versions/3.4.10/bin/ruby" -v
+          test -d /Applications/Xcode_27.app/Contents/Developer
           # ランナーのラベルと実際の Xcode がずれていたら、ビルドせずに止める。
-          xcodebuild -version | grep -q '^Xcode 27' || { echo "::error::Xcode 27 is required"; exit 1; }
+          xcodebuild -version | grep '^Xcode 27\.' || { echo "::error::Xcode 27 is required"; exit 1; }
           xcodebuild -showsdks | grep -i "iOS"
 
       - name: Build for iOS Simulator
         # 具体的な端末名ではなく generic 宛にビルドする。実機やシミュレータのランタイム構成に
         # 依存しないため、ランナーイメージが更新されても壊れない。
+        # 非公開パッケージの認証は GIT_CONFIG_* で渡すので、それを読むシステムの git で解決させる。
         run: |
           set -o pipefail
           xcodebuild build-for-testing \
@@ -116,6 +138,7 @@ jobs:
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath .build \
+            -scmProvider system \
             CODE_SIGNING_ALLOWED=NO \
             | tee build.log
 
@@ -144,7 +167,7 @@ jobs:
 
       - name: Upload build log
         if: failure() && env.ACT != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-log-${{ github.sha }}
           path: build.log
@@ -153,18 +176,41 @@ jobs:
 
   unit-tests:
     name: Unit Tests
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, macos, arm64, xcode-27]
+    runs-on: [self-hosted, macos-26]
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v5
-      - name: Require Xcode 27
-        run: xcodebuild -version | grep -q '^Xcode 27' || { echo "::error::Xcode 27 is required"; exit 1; }
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Run unit tests
         run: ./scripts/run-unit-tests.sh
 
   actionlint:
     name: actionlint
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest, docker]
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v5
-      - uses: raven-actions/actionlint@v2
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Lint workflows
+        # npm を呼ぶラッパーに依存せず、ShellCheck と Python 検査を同梱した公式イメージを使う。
+        run: |
+          docker run --rm \
+            --volume "$PWD:/work:ro" \
+            --workdir /work \
+            rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
+            -verbose
+
+  fastlane-tests:
+    name: Fastlane Policy and Notes
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest, docker]
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test deployment policy and TestFlight helpers
+        uses: qtmleap/actions/actions/ruby-check@00c36aeda988735333907b407d98f6a4a9478b64
+        with:
+          command: 'for test in fastlane/test/*_test.rb; do ruby "$test"; done'
