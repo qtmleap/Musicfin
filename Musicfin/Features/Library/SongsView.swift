@@ -1,0 +1,178 @@
+import SwiftUI
+import UIKit
+
+// MARK: - 曲
+
+struct SongsView: View {
+    @Environment(LibraryStore.self) private var library
+    @Environment(PlaybackEngine.self) private var player
+    @State private var query = ""
+
+    private typealias TrackSection = (key: String, tracks: [MediaItem])
+    private var horizontalMargin: CGFloat {
+        UIDevice.current.userInterfaceIdiom == .pad ? 34.5 : 20
+    }
+
+    var body: some View {
+        // 算出プロパティのままだと行を作るたびに全曲を並べ直すので、評価 1 回につき一度だけ作って配る。
+        // 区分の頭文字は作品名から採るため、並びの基準も作品名に合わせる（仕様 1.1 章）。
+        // サーバーの SortName 順のままだと B → T → C のように区分が前後して見える。
+        let tracks = LibrarySort.title.sort(library.tracks.matching(query))
+        let sections = LibrarySectionIndex.sections(from: tracks)
+        ScrollViewReader { proxy in
+            list(tracks: tracks, sections: sections)
+                .overlay(alignment: .trailing) {
+                    if sections.count > 1 { sectionIndex(sections, proxy: proxy) }
+                }
+        }
+        .background(AppBackdrop())
+        .prefetchArtwork(library.tracks, size: 48)
+        .navigationTitle("曲")
+        // 一覧の画面名は左寄せの largeTitle（仕様 1.1 章）。中央インラインにはしない。
+        .navigationBarTitleDisplayMode(.large)
+        .librarySearchable(text: $query, prompt: "検索", horizontalMargin: horizontalMargin)
+        .libraryNavigationMargins(horizontalMargin)
+        .overlay { status(hasMatches: !tracks.isEmpty) }
+        .task { await library.loadTracks() }
+    }
+
+    private func list(tracks: [MediaItem], sections: [TrackSection]) -> some View {
+        List {
+            if !library.tracks.isEmpty {
+                TrackListActions(
+                    play: { player.play(items: tracks, startingAt: 0) },
+                    shuffle: { player.play(items: tracks, startingAt: 0, shuffled: true) },
+                    listInsets: horizontalMargin
+                )
+                .disabled(tracks.isEmpty)
+            }
+
+            ForEach(sections, id: \.key) { section in
+                Section {
+                    ForEach(section.tracks) { track in
+                        SongListRow(track: track, queue: tracks, horizontalMargin: horizontalMargin)
+                            .accessibilityIdentifier("song.row")
+                    }
+                } header: {
+                    Text(section.key)
+                        .font(.system(size: 17, weight: .bold))
+                        // 見出しの地は secondary なので、階層スタイルではなくラベル色を直に指す。
+                        .foregroundStyle(Color.primary)
+                        .textCase(nil)
+                        .id(section.key)
+                        // 下を 6 pt にしてあるのは、カプセル下端から先頭の画像までの合計 60.67 pt が
+                        // Apple と一致したあとも、内訳が「見出しの字まで 36.67 / 字から画像まで 12.33」と
+                        // Apple の 34.67 / 14.33 から 2 pt ずれていたため。足りないのは見出しの下だった（仕様 1.1 章）。
+                        .listRowInsets(
+                            EdgeInsets(
+                                top: 8,
+                                leading: horizontalMargin,
+                                bottom: 6,
+                                trailing: horizontalMargin
+                            )
+                        )
+                }
+            }
+
+            if query.isEmpty {
+                LibraryFeedLoader(feed: .tracks)
+                    .listRowSeparator(.hidden)
+            }
+        }
+        .listStyle(.plain)
+        // 「再生 / シャッフル」から最初の頭文字見出しまでが 12 pt 広かった原因は
+        // `listRowInsets` ではなく、`List` が節の前に足す既定の間隔（実測 22 pt）だった。
+        // 見出し側の上余白 8 pt を削っても足りず、削れば見出しの字が行に貼り付く。
+        // カプセル側（`TrackListActions`）はアルバム一覧と共用で、そちらは Apple と一致しているので触れない。
+        // 10 pt は目標 34.3 pt から、カプセル下 12 pt・見出し上 8 pt・17 pt 太字の行内の余白約 4.3 pt を引いた残り（仕様 1.1 章）。
+        // カプセル下端から先頭の画像の上端までの合計 60.67 pt は、この 10 pt と見出し下 6 pt で作る。
+        // 一度この値を 12 pt にして合計を合わせたが、内訳を測ると見出しが 2 pt 下にいたので、
+        // 足す場所を見出しの下へ移して 10 pt へ戻した。
+        // 行送り・画像・罫線・左端は Apple と一致しているので触っていない。
+        // この値は頭文字の区分どうしの間隔でもあるが、Apple 側の撮影に区分が 1 つしか写っておらず、
+        // そちらが合っているかは**比較できていない**。
+        .listSectionSpacing(10)
+        .scrollContentBackground(.hidden)
+        .refreshable { await library.loadTracks(force: true) }
+    }
+
+    /// 右端の頭文字索引。幅 16 pt を右端に寄せると文字の中心が Apple 実機と同じ約 385 pt に来る。
+    private func sectionIndex(_ sections: [TrackSection], proxy: ScrollViewProxy) -> some View {
+        VStack(spacing: 1) {
+            ForEach(sections, id: \.key) { section in
+                Button {
+                    proxy.scrollTo(section.key, anchor: .top)
+                } label: {
+                    Text(section.key)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.tint)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(width: 16)
+    }
+
+    @ViewBuilder
+    private func status(hasMatches: Bool) -> some View {
+        if !library.tracks.isEmpty, !hasMatches {
+            ContentUnavailableView.search(text: query)
+        } else if library.tracks.isEmpty {
+            switch library.tracksState {
+            case .idle, .loading: ProgressView()
+            case .failed(let message): LoadErrorView(message: message) { await library.loadTracks() }
+            case .loaded: ContentUnavailableView("曲がありません", systemImage: "music.note")
+            }
+        }
+    }
+}
+
+private struct SongListRow: View {
+    let track: MediaItem
+    let queue: [MediaItem]
+    let horizontalMargin: CGFloat
+
+    @Environment(LibraryStore.self) private var library
+    @Environment(PlaybackEngine.self) private var player
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button {
+                if let index = queue.firstIndex(where: { $0.id == track.id }) {
+                    player.play(items: queue, startingAt: index)
+                }
+            } label: {
+                TrackRow(
+                    track: track, showsArtwork: true, artworkSize: 48,
+                    isCurrent: player.currentItem?.id == track.id
+                )
+            }
+            .buttonStyle(.plain)
+
+            RowMenu {
+                Button {
+                    player.playNext([track])
+                } label: {
+                    Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
+                }
+                Button {
+                    Task { await library.toggleFavorite(track) }
+                } label: {
+                    Label(
+                        track.isFavorite ? "お気に入りから削除" : "お気に入りに追加",
+                        systemImage: track.isFavorite ? "heart.slash" : "heart"
+                    )
+                }
+            }
+        }
+        // 画像 48 pt に上下 4 pt で行送り 56 pt。画像どうしの間隔が Apple 実機の 8 pt になる。
+        .listRowInsets(
+            EdgeInsets(
+                top: 4,
+                leading: horizontalMargin,
+                bottom: 4,
+                trailing: horizontalMargin
+            )
+        )
+    }
+}

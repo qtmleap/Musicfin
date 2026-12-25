@@ -170,7 +170,16 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Player/PlaybackEngine+Queue.swift \
   Musicfin/Player/PlaybackEngine+Transitions.swift \
   Musicfin/Player/PlaybackEngine+Recovery.swift \
-  Tests/PlaybackEngineTests.swift -o "$test_dir/playback-engine-tests"
+  Tests/PlaybackEngineTests.swift \
+  Tests/PlaybackEngineTestRig.swift \
+  Tests/PlaybackEngineFakes.swift \
+  Tests/PlaybackEngineRecordingFakes.swift \
+  Tests/PlaybackEngineTransitionTests.swift \
+  Tests/PlaybackEngineQueueAndReportingTests.swift \
+  Tests/PlaybackEngineRecoveryTests.swift \
+  Tests/PlaybackEngineDependencyTests.swift \
+  Tests/PlaybackEngineNowPlayingTests.swift \
+  -o "$test_dir/playback-engine-tests"
 "$test_dir/playback-engine-tests"
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
@@ -240,5 +249,6 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation 
   Musicfin/Player/*.swift \
   Musicfin/AppSessionCoordinator.swift \
   Tests/AuthStoreTestSupport.swift \
+  Tests/SessionCoordinatorStubs.swift \
   Tests/SessionCoordinatorTests.swift -o "$test_dir/session-coordinator-tests"
 "$test_dir/session-coordinator-tests"
