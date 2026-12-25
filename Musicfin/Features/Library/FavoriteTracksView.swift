@@ -148,12 +148,17 @@ struct FavoriteTracksView: View {
         guard let index = queue.firstIndex(where: { $0.id == track.id }) else { return }
         continuation?.cancel()
         // 再生履歴と絞り込み中は見えている範囲だけ。全件を読み終えていれば、足す続きはない。
-        guard isFavorites, ServerTrackSearch.term(for: query).isEmpty, !library.page(for: feed).isComplete else {
-            player.play(items: queue, startingAt: index)
-            return
-        }
-        continuation = player.play(queue, startingAt: index, reportingTo: library) {
-            try await library.fetchAllTracks(favoriteOnly: true).filter { library.isFavorite(for: $0) }
+        let isPartial =
+            isFavorites && ServerTrackSearch.term(for: query).isEmpty && !library.page(for: feed).isComplete
+        player.play(items: queue, startingAt: index)
+        guard isPartial else { return }
+        let generation = player.queueGeneration
+        continuation = Task {
+            await player.appendRemainingTracks(
+                expectedQueueGeneration: generation, onFailure: { library.favoriteErrorMessage = $0 },
+                fetchingAll: {
+                    try await library.fetchAllTracks(favoriteOnly: true).filter { library.isFavorite(for: $0) }
+                })
         }
     }
 
@@ -196,34 +201,6 @@ struct FavoriteTracksView: View {
 }
 
 // MARK: - 一覧の共通部品
-
-extension PlaybackEngine {
-    /// 選んだ曲はすぐ鳴らし、読み込んでいない続きは届いてから足す。全件を待つと、押しても鳴らないように見える。
-    ///
-    /// 全件の取得は要求が何十回にもなるので、次の再生で止められるよう Task を返す。
-    func play(
-        _ queue: [MediaItem], startingAt index: Int, reportingTo library: LibraryStore,
-        fetchingAll fetch: @escaping () async throws -> [MediaItem]
-    ) -> Task<Void, Never> {
-        play(items: queue, startingAt: index)
-        // `play` が世代を進めるので、番号はその後に取る。
-        let token = beginAsyncPlaybackRequest()
-        return Task {
-            do {
-                let all = try await fetch()
-                guard isCurrentPlaybackRequest(token) else { return }
-                // 並びが手元と完全には一致しないので、件数ではなく ID で積み済みを除く。
-                // 取得中に一覧がずれるとページをまたいで同じ曲が届くので、届いた中の重複も落とす。
-                var queued = Set(queue.map(\.id))
-                appendToQueue(all.filter { queued.insert($0.id).inserted })
-            } catch {
-                // 取り消した通信は `CancellationError` 以外で返ることもある。
-                guard !Task.isCancelled, !(error is CancellationError), isCurrentPlaybackRequest(token) else { return }
-                library.favoriteErrorMessage = error.localizedDescription
-            }
-        }
-    }
-}
 
 /// 検索結果の末尾。失敗した後は自動で繰り返さず、押して読み直す。
 struct SearchPageFooter: View {

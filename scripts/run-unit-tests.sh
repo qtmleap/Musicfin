@@ -129,7 +129,8 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
   Musicfin/Player/PlaybackReporter.swift \
   Musicfin/Features/Search/SearchModel.swift \
-  Tests/SearchModelTests.swift -o "$test_dir/search-model-tests"
+  Tests/SearchModelTests.swift \
+  Tests/SearchPagingTests.swift -o "$test_dir/search-model-tests"
 "$test_dir/search-model-tests"
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \

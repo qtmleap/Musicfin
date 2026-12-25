@@ -106,6 +106,8 @@ final class PlaybackEngine {
 
     /// 再生する曲を取りに行っている間に別の再生や停止が選ばれたら、遅れて届いた曲で上書きさせないための世代番号。
     @ObservationIgnored private var playbackRequestGeneration: UInt64 = 0
+    /// キューの中身が別物に替わった回数。一時停止や曲送りでは変えず、行から始めた再生の続きを足し損ねないようにする。
+    @ObservationIgnored private(set) var queueGeneration: UInt64 = 0
 
     @ObservationIgnored var seekGeneration = 0
     @ObservationIgnored var pendingSeekGeneration: Int?
@@ -277,6 +279,7 @@ final class PlaybackEngine {
 
     func stop() {
         beginAsyncPlaybackRequest()
+        advanceQueueGeneration()
         finishCurrentTrackSession()
         invalidatePendingLoads()
         networkRecovery.reset()
@@ -365,6 +368,9 @@ final class PlaybackEngine {
         self.currentIndex = currentIndex
         self.isShuffled = isShuffled
     }
+
+    /// キューを丸ごと差し替えるか空にするときだけ呼ぶ。
+    func advanceQueueGeneration() { queueGeneration &+= 1 }
 
     func setCurrentIndex(_ index: Int) { currentIndex = index }
 

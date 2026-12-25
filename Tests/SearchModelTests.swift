@@ -90,7 +90,7 @@ private final class FakeSearch {
     }
 }
 
-private nonisolated struct SearchFailure: LocalizedError {
+nonisolated struct SearchFailure: LocalizedError {
     var errorDescription: String? { "search failed" }
 }
 
@@ -159,6 +159,7 @@ struct SearchModelTests {
         await keepsRunStartedBeforeQueryChange()
         await usesServerSearchByDefault()
         await loadsFurtherPages()
+        await readsShortPagesWithoutSkipping()
         print("SearchModel: debounce, generations, blank query, cancellation, retry and paging passed")
     }
 
@@ -349,43 +350,8 @@ struct SearchModelTests {
         expect(reads == 1 && model.errorMessage == JellyfinError.missingCredentials.errorDescription)
         expect(!model.isSearching && model.results.isEmpty)
     }
-
-    /// 続きは次の位置から重複を除いて足す。失敗しても読めた分は残し、入力が変わった後の応答は捨てる。
-    private static func loadsFurtherPages() async {
-        var starts: [Int] = []
-        func page(_ ids: String...) -> SearchPage {
-            SearchPage(items: ids.map { MediaItem(id: $0) }, totalRecordCount: 9)
-        }
-        let model = SearchModel(
-            page: { _, start, _ in
-                starts.append(start)
-                return page("a", "b")
-            }, sleep: { _ in })
-        await model.run(query: " q ") { nil }
-        expect(model.hasMore && model.nextStartIndex == 50 && model.totalRecordCount == 9)
-        await model.loadMore { _, _ in throw SearchFailure() }
-        expect(model.loadMoreError == "search failed" && model.results.count == 2)
-        expect(model.hasMore && !model.isLoadingMore && model.nextStartIndex == 50, "A failed page must be retried")
-        await model.loadMore { term, start in
-            expect(term == "q" && start == 50 && model.isLoadingMore)
-            return page("b", "c")
-        }
-        expect(model.results.map(\.id) == ["a", "b", "c"] && model.hasMore && model.loadMoreError == nil)
-        // 画面へ戻って task が走り直っても、読んだ続きを捨てない。
-        await model.run(query: " q ") { nil }
-        expect(starts == [0] && model.results.count == 3 && !model.isSearching)
-        await model.loadMore { _, _ in page("a") }
-        expect(!model.hasMore, "A page without new items must end paging")
-
-        await model.run(query: "r") { nil }
-        await model.loadMore { _, _ in
-            model.queryChanged("z")
-            return page("late")
-        }
-        expect(model.results.isEmpty && !model.hasMore && !model.isLoadingMore, "A stale page leaked")
-    }
 }
 
-private nonisolated func expect(_ condition: @autoclosure () -> Bool, _ message: String = "", line: UInt = #line) {
+nonisolated func expect(_ condition: @autoclosure () -> Bool, _ message: String = "", line: UInt = #line) {
     if !condition() { fatalError("line \(line): \(message)") }
 }

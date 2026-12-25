@@ -59,6 +59,7 @@ extension PlaybackEngine {
 
         // 先に始まっていた曲の取得が後から終わっても、いま選ばれた曲を差し替えさせない。
         beginAsyncPlaybackRequest()
+        advanceQueueGeneration()
         resumeAfterInterruption = false
         finishCurrentTrackSession()
         queueEntries = order.queue
@@ -78,7 +79,39 @@ extension PlaybackEngine {
             prepareEmptyQueue(with: entries)
             return
         }
-        queueEntries.append(contentsOf: entries)
+        appendEntries(entries, inQueueOrder: entries)
+    }
+
+    /// 行から始めた再生の続きを取りに行き、そのキューが残っている間だけ末尾へ足す。
+    ///
+    /// 全件を待つと押しても鳴らないように見えるので、先に見えている分で再生を始め、その直後の `queueGeneration` を渡す。
+    /// 待つ間の一時停止や曲送りはキューを替えないので続きを足し、別のキューや停止が選ばれたら結果も失敗も捨てる。
+    func appendRemainingTracks(
+        expectedQueueGeneration: UInt64,
+        onFailure: (_ message: String) -> Void,
+        fetchingAll fetch: () async throws -> [MediaItem]
+    ) async {
+        do {
+            let all = try await fetch()
+            guard !Task.isCancelled, queueGeneration == expectedQueueGeneration else { return }
+            settleAdvancedLookahead()
+            // 並びが手元と完全には一致しないので、件数ではなく ID で積み済みを除く。
+            // 取得中に一覧がずれるとページをまたいで同じ曲が届くので、届いた中の重複も落とす。
+            var queued = Set(queueEntries.map(\.item.id))
+            let entries = all.filter { queued.insert($0.id).inserted }.map { PlaybackQueueEntry(item: $0) }
+            guard !entries.isEmpty else { return }
+            // 待つ間にシャッフルへ切り替えていたら続きも混ぜる。元の並びの控えには混ぜる前の順で残す。
+            appendEntries(entries, inQueueOrder: isShuffled ? entryShuffler(entries) : entries)
+        } catch {
+            // 取り消した通信は `CancellationError` 以外で返ることもある。
+            guard !Task.isCancelled, !(error is CancellationError), queueGeneration == expectedQueueGeneration
+            else { return }
+            onFailure(error.localizedDescription)
+        }
+    }
+
+    private func appendEntries(_ entries: [PlaybackQueueEntry], inQueueOrder ordered: [PlaybackQueueEntry]) {
+        queueEntries.append(contentsOf: ordered)
         unshuffledEntries.append(contentsOf: entries)
         syncQueueProjection(currentIndex: currentIndex, isShuffled: isShuffled)
         // 全曲リピートの最終曲では先頭曲を先読みしているので、追加した曲へ差し替える必要がある。

@@ -260,32 +260,33 @@ nonisolated extension JellyfinClient {
 
     // MARK: 検索
 
-    /// 種別を横断した検索。まとめて問い合わせると件数の枠を曲が使い切り、同じ語のアルバムなどが 1 件も残らない。
-    ///
-    /// 画面は種別で分けない 1 つの一覧なので、どの種別も先頭付近に出るよう 1 件ずつ交互に並べる。
-    /// 件数の合計は全種別の申告を足したもの。続きは、どの種別も同じ `startIndex` から読み進める。
-    /// - Parameters:
-    ///   - startIndex: 種別ごとの取得位置。
-    ///   - limitPerType: 種別ごとの件数。
+    /// どの種別も同じ位置から読む検索。件数の合計は全種別の申告を足したもの。
     func search(
         term: String, startIndex: Int = 0, limitPerType: Int = 50
     ) async throws -> QueryResult<MediaItem> {
-        func search(type: String) async throws -> QueryResult<MediaItem> {
-            try await searchPage(term: term, type: type, startIndex: startIndex, limit: limitPerType)
-        }
-        async let artists = search(type: "MusicArtist")
-        async let albums = search(type: "MusicAlbum")
-        async let playlists = search(type: "Playlist")
-        async let tracks = search(type: "Audio")
-        let results = try await [artists, albums, playlists, tracks]
+        let page = try await searchPage(
+            term: term, cursor: SearchCursor(startIndex: startIndex), limitPerType: limitPerType)
+        return QueryResult(items: page.items, totalRecordCount: page.cursor.totalRecordCount, startIndex: startIndex)
+    }
 
-        var merged = results[0]
-        merged.startIndex = startIndex
-        merged.totalRecordCount = results.reduce(0) { $0 + $1.totalRecordCount }
-        merged.items = (0..<(results.map(\.items.count).max() ?? 0)).flatMap { index in
-            results.compactMap { $0.items.indices.contains(index) ? $0.items[index] : nil }
+    /// 種別を横断した検索。まとめて問い合わせると件数の枠を曲が使い切り、同じ語のアルバムなどが 1 件も残らない。
+    /// - Parameters:
+    ///   - cursor: 前のページが返した続きの位置。読み終えた種別には問い合わせない。
+    ///   - limitPerType: 種別ごとの件数。
+    func searchPage(
+        term: String, cursor: SearchCursor = .initial, limitPerType: Int = 50
+    ) async throws -> CrossTypeSearchPage {
+        func page(_ type: ItemKind, _ position: SearchCursor.Position) async throws -> QueryResult<MediaItem>? {
+            guard position.hasMore else { return nil }
+            return try await searchPage(
+                term: term, type: type.rawValue, startIndex: position.nextStartIndex, limit: limitPerType)
         }
-        return merged
+        async let artists = page(.musicArtist, cursor.artists)
+        async let albums = page(.musicAlbum, cursor.albums)
+        async let playlists = page(.playlist, cursor.playlists)
+        async let tracks = page(.audio, cursor.tracks)
+        return try await CrossTypeSearchPage(
+            after: cursor, artists: artists, albums: albums, playlists: playlists, tracks: tracks)
     }
 
     /// 1 種別の検索結果を 1 ページだけ取る。

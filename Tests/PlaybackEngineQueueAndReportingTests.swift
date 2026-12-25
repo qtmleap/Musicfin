@@ -288,6 +288,93 @@ extension PlaybackEngineTests {
         expect(rig.client.events == ["start A 0", "stop A 7"], "signing out must finish the session")
         expect(rig.engine.queue.isEmpty && rig.driver.rate == 0 && rig.sink.isCleared, "signing out must stop playback")
     }
+
+    // MARK: - 行から始めた再生の続き
+
+    private static let libraryIDs = (0..<250).map { "T\($0)" }
+
+    /// 先頭の 100 曲で再生を始め、全 250 曲が届くまでの間に `act` を挟む。
+    private static func continuing(
+        fetching result: Result<[String], any Error> = .success(libraryIDs), cancels: Bool = false,
+        during act: (Rig) async -> Void
+    ) async -> (rig: Rig, failures: [String]) {
+        let rig = await Rig.playing(Array(libraryIDs.prefix(100)), startingAt: 50)
+        let generation = rig.engine.queueGeneration
+        let (gate, opener) = AsyncStream<Void>.makeStream()
+        var (started, failures) = (false, [String]())
+        let continuation = Task {
+            await rig.engine.appendRemainingTracks(
+                expectedQueueGeneration: generation, onFailure: { failures.append($0) },
+                fetchingAll: {
+                    started = true
+                    for await _ in gate {}
+                    return tracks(try result.get())
+                })
+        }
+        await waitUntil("the rest must be requested") { started }
+        await act(rig)
+        await rig.settle()
+        let before = (rig.engine.currentItem?.id, rig.engine.isPlaying, rig.engine.actualState, rig.driver.rate)
+        if cancels { continuation.cancel() }
+        opener.finish()
+        await continuation.value
+        await rig.settle()
+        let after = (rig.engine.currentItem?.id, rig.engine.isPlaying, rig.engine.actualState, rig.driver.rate)
+        expect(before == after, "the continuation must not alter playback: \(before) \(after)")
+        return (rig, failures)
+    }
+
+    /// キューを替えない操作では続きを足し、替える操作では捨てる。
+    static func continuesQueueFromRow() async {
+        let kept: [(name: String, current: Int, plays: Bool, act: (Rig) -> Void)] = [
+            ("no interaction", 50, true, { _ in }),
+            ("skipping", 51, true, { $0.engine.playNext() }),
+            ("going back", 49, true, { $0.engine.playPrevious() }),
+            ("choosing the last loaded track", 99, true, { $0.engine.play(at: 99) }),
+            ("pausing", 50, false, { $0.engine.pause() }),
+            ("pausing and resuming", 50, true, { _ = ($0.engine.pause(), $0.engine.play()) }),
+            ("an interruption", 50, false, { $0.session.onInterruptionBegan?() }),
+            (
+                "a finished interruption", 50, true,
+                { _ = ($0.session.onInterruptionBegan?(), $0.session.onInterruptionEnded?(true)) }
+            ),
+            ("losing the output", 50, false, { $0.session.onRouteUnavailable?() }),
+        ]
+        for (name, current, plays, act) in kept {
+            let (rig, _) = await continuing { act($0) }
+            expect(rig.engine.queue.map(\.id) == libraryIDs, "\(name): the whole library must be queued in order")
+            expect(rig.engine.currentIndex == current && rig.engine.isPlaying == plays, "\(name): playback changed")
+            expect(rig.driver.ids == ["T\(current)", "T\(current + 1)"], "\(name): \(rig.driver.ids)")
+        }
+
+        let dropped: [(name: String, queue: [String], act: (Rig) -> Void)] = [
+            ("playing other tracks", ["X", "Y"], { $0.engine.play(items: tracks(["X", "Y"])) }),
+            // 同じ曲でも選び直したら別のキューなので、前の続きは足さない。
+            ("playing the same track again", ["T50"], { $0.engine.play(items: tracks(["T50"])) }),
+            ("stopping", [], { $0.engine.stop() }),
+            (
+                "signing out", [],
+                { $0.engine.configureDependencies(streamResolver: nil, reportingClient: nil, nowPlaying: nil) }
+            ),
+        ]
+        for (name, queue, act) in dropped {
+            let (rig, _) = await continuing { act($0) }
+            expect(rig.engine.queue.map(\.id) == queue, "\(name) must discard the stale continuation")
+            expect(!queue.isEmpty || rig.driver.tracked.isEmpty, "\(name) must leave nothing loaded")
+        }
+        let (cancelled, _) = await continuing(cancels: true) { _ in }
+        expect(cancelled.engine.queue.count == 100, "a cancelled continuation must not be appended")
+
+        let shuffled = await continuing { $0.engine.toggleShuffle() }.rig.engine
+        let tail = Array(libraryIDs.suffix(150))
+        expect(shuffled.queue.suffix(150).map(\.id) == tail.reversed(), "a shuffled queue must shuffle the rest")
+        shuffled.toggleShuffle()
+        expect(shuffled.queue.map(\.id) == libraryIDs, "unshuffling must restore the library order")
+        let offline = Result<[String], any Error>.failure(URLError(.notConnectedToInternet))
+        let shown = await continuing(fetching: offline) { $0.engine.pause() }.failures
+        let hidden = await continuing(fetching: offline) { $0.engine.stop() }.failures
+        expect(shown.count == 1 && hidden.isEmpty, "only a failure of the current queue must be shown")
+    }
 }
 
 /// 報告の本文まで照合するための送り先。

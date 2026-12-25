@@ -1,12 +1,6 @@
 import Foundation
 import Observation
 
-/// 検索結果の 1 ページ分。続きの有無を決めるため、サーバーが申告した合計も持つ。
-nonisolated struct SearchPage: Sendable {
-    let items: [MediaItem]
-    let totalRecordCount: Int
-}
-
 /// 検索の待機・取消・再試行を画面から切り離し、時計と通信を差し替えて競合を検証できるようにする。
 ///
 /// 実行の寿命は持たない。入力変更と画面離脱での取り消しは、呼び出し側の `.task(id:)` に任せる。
@@ -14,7 +8,8 @@ nonisolated struct SearchPage: Sendable {
 final class SearchModel {
     typealias Search = @MainActor (_ term: String, _ client: JellyfinClient?) async throws -> [MediaItem]
     typealias PageSearch =
-        @MainActor (_ term: String, _ startIndex: Int, _ client: JellyfinClient?) async throws -> SearchPage
+        @MainActor (_ term: String, _ cursor: SearchCursor, _ client: JellyfinClient?) async throws
+        -> CrossTypeSearchPage
     typealias Sleep = @MainActor (Duration) async throws -> Void
 
     /// 種別ごとに 1 回で受け取る件数。
@@ -28,10 +23,8 @@ final class SearchModel {
     private(set) var errorMessage: String?
     /// `.task(id:)` に含め、同じ語句のまま検索をやり直させる。
     private(set) var retryGeneration = 0
-    private(set) var totalRecordCount = 0
-    /// 次に読む種別ごとの位置。
-    private(set) var nextStartIndex = 0
-    private(set) var hasMore = false
+    /// 種別ごとに次に読む位置。先頭のページが届くまでは nil。
+    private(set) var cursor: SearchCursor?
     private(set) var isLoadingMore = false
     /// 続きの失敗。先頭の結果は残すので `errorMessage` とは分ける。
     private(set) var loadMoreError: String?
@@ -41,10 +34,12 @@ final class SearchModel {
     @ObservationIgnored private var runningQuery: String?
     /// `results` がどの入力のものか。
     @ObservationIgnored private var loadedQuery: String?
-    /// 重複を除く前の受信件数。
-    @ObservationIgnored private var receivedCount = 0
+    /// 先頭より後のページを読んだか。
+    @ObservationIgnored private var hasLoadedFurtherPage = false
     @ObservationIgnored private let search: PageSearch
     @ObservationIgnored private let sleep: Sleep
+
+    var hasMore: Bool { cursor?.hasMore ?? false }
 
     init(
         page: @escaping PageSearch = SearchModel.searchServer,
@@ -59,7 +54,10 @@ final class SearchModel {
         self.init(
             page: { term, _, client in
                 let items = try await search(term, client)
-                return SearchPage(items: items, totalRecordCount: items.count)
+                let none = QueryResult<MediaItem>(items: [], totalRecordCount: 0, startIndex: 0)
+                return CrossTypeSearchPage(
+                    after: .initial, artists: none, albums: none, playlists: none,
+                    tracks: QueryResult(items: items, totalRecordCount: items.count, startIndex: 0))
             }, sleep: sleep)
     }
 
@@ -67,10 +65,11 @@ final class SearchModel {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func searchServer(term: String, startIndex: Int, client: JellyfinClient?) async throws -> SearchPage {
+    static func searchServer(
+        term: String, cursor: SearchCursor, client: JellyfinClient?
+    ) async throws -> CrossTypeSearchPage {
         guard let client else { throw JellyfinError.missingCredentials }
-        let result = try await client.search(term: term, startIndex: startIndex, limitPerType: pageSize)
-        return SearchPage(items: result.items, totalRecordCount: result.totalRecordCount)
+        return try await client.searchPage(term: term, cursor: cursor, limitPerType: pageSize)
     }
 
     func queryChanged(_ query: String) {
@@ -95,7 +94,7 @@ final class SearchModel {
         // 始まる前に取り消された実行が、後続の世代を追い越さないようにする。
         guard !Task.isCancelled else { return }
         // 詳細から戻ると task が走り直る。続きまで読んだ一覧を先頭ページへ戻すと、見ていた位置を失う。
-        if query == loadedQuery, nextStartIndex > Self.pageSize {
+        if query == loadedQuery, hasLoadedFurtherPage {
             isSearching = false
             return
         }
@@ -116,7 +115,7 @@ final class SearchModel {
         do {
             try await sleep(Self.debounce)
             guard isCurrent(requested) else { return }
-            let found = try await search(term, 0, client())
+            let found = try await search(term, .initial, client())
             guard isCurrent(requested) else { return }
             results = []
             append(found)
@@ -127,39 +126,33 @@ final class SearchModel {
     }
 
     /// 続きを 1 ページ足す。入力が変わった後に届いた応答は捨てる。
-    func loadMore(search: (_ term: String, _ startIndex: Int) async throws -> SearchPage) async {
-        guard hasMore, !isSearching, !isLoadingMore, let query = loadedQuery else { return }
+    func loadMore(search: (_ term: String, _ cursor: SearchCursor) async throws -> CrossTypeSearchPage) async {
+        guard let cursor, cursor.hasMore, !isSearching, !isLoadingMore, let query = loadedQuery else { return }
         let requested = generation
         isLoadingMore = true
         loadMoreError = nil
         defer { if requested == generation { isLoadingMore = false } }
         do {
-            let page = try await search(Self.term(for: query), nextStartIndex)
+            let page = try await search(Self.term(for: query), cursor)
             guard isCurrent(requested) else { return }
             append(page)
+            hasLoadedFurtherPage = true
         } catch {
             guard isCurrent(requested), !(error is CancellationError) else { return }
             loadMoreError = error.localizedDescription
         }
     }
 
-    private func append(_ page: SearchPage) {
+    private func append(_ page: CrossTypeSearchPage) {
         var known = Set(results.map(\.id))
-        let unique = page.items.filter { known.insert($0.id).inserted }
-        results += unique
-        receivedCount += page.items.count
-        totalRecordCount = page.totalRecordCount
-        // 続きはどの種別も同じ位置から読むので、受け取った件数ではなくページの幅だけ進める。
-        nextStartIndex += Self.pageSize
-        // 合計の申告が壊れていても終わるよう、新しい項目が無いページでも打ち切る。
-        hasMore = !unique.isEmpty && receivedCount < totalRecordCount
+        results += page.items.filter { known.insert($0.id).inserted }
+        // 重複しか無いページの先にも未読の項目があり得るので、終わりは表示件数ではなく種別ごとの位置で決める。
+        cursor = page.cursor
     }
 
     private func resetPaging() {
-        totalRecordCount = 0
-        nextStartIndex = 0
-        receivedCount = 0
-        hasMore = false
+        cursor = nil
+        hasLoadedFurtherPage = false
         isLoadingMore = false
         loadMoreError = nil
         loadedQuery = nil

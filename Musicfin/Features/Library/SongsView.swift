@@ -139,12 +139,14 @@ struct SongsView: View {
         guard let index = queue.firstIndex(where: { $0.id == track.id }) else { return }
         continuation?.cancel()
         // 絞り込み中は見えている結果だけ。全件を読み終えていれば、足す続きはない。
-        guard ServerTrackSearch.term(for: query).isEmpty, !library.page(for: .tracks).isComplete else {
-            player.play(items: queue, startingAt: index)
-            return
-        }
-        continuation = player.play(queue, startingAt: index, reportingTo: library) {
-            LibrarySort.title.sort(try await library.fetchAllTracks())
+        let isPartial = ServerTrackSearch.term(for: query).isEmpty && !library.page(for: .tracks).isComplete
+        player.play(items: queue, startingAt: index)
+        guard isPartial else { return }
+        let generation = player.queueGeneration
+        continuation = Task {
+            await player.appendRemainingTracks(
+                expectedQueueGeneration: generation, onFailure: { library.favoriteErrorMessage = $0 },
+                fetchingAll: { LibrarySort.title.sort(try await library.fetchAllTracks()) })
         }
     }
 

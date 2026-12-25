@@ -85,7 +85,7 @@ struct SearchView: View {
 
             if model.hasMore {
                 SearchPageFooter(
-                    failed: model.loadMoreError != nil, revision: model.nextStartIndex,
+                    failed: model.loadMoreError != nil, revision: model.cursor?.receivedCount ?? 0,
                     isLoading: { model.isLoadingMore }, load: loadMore
                 )
                 .listRowSeparator(.hidden)
@@ -95,8 +95,8 @@ struct SearchView: View {
     }
 
     private func loadMore() async {
-        await model.loadMore { term, startIndex in
-            try await SearchModel.searchServer(term: term, startIndex: startIndex, client: auth.client)
+        await model.loadMore { term, cursor in
+            try await SearchModel.searchServer(term: term, cursor: cursor, client: auth.client)
         }
         if let message = model.loadMoreError { library.favoriteErrorMessage = message }
     }

@@ -19,6 +19,7 @@ struct PlaybackEngineTests {
         await restoresDuplicatedTracks()
         await releasesFinishedItems()
         await stopsWhenSignedOut()
+        await continuesQueueFromRow()
         await recoversInterruptedRewind()
         await recoversInterruptedInitialSeek()
         await reconcilesInterruptedScrub()

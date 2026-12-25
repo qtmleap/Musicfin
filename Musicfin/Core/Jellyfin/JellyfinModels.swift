@@ -22,11 +22,87 @@ nonisolated struct QueryResult<Element: Decodable & Sendable>: Decodable, Sendab
         case items, totalRecordCount, startIndex
     }
 
+    init(items: [Element], totalRecordCount: Int, startIndex: Int) {
+        self.items = items
+        self.totalRecordCount = totalRecordCount
+        self.startIndex = startIndex
+    }
+
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         items = try container.decodeIfPresent([Element].self, forKey: .items) ?? []
         totalRecordCount = try container.decodeIfPresent(Int.self, forKey: .totalRecordCount) ?? items.count
         startIndex = try container.decodeIfPresent(Int.self, forKey: .startIndex) ?? 0
+    }
+}
+
+// MARK: - 種別を横断した検索
+
+/// 種別を横断した検索の続きの位置。
+///
+/// 要求より少なく返すサーバーでは種別ごとに進み方が違うので、位置を共有すると受け取っていない項目を飛ばしてしまう。
+nonisolated struct SearchCursor: Sendable, Equatable {
+    struct Position: Sendable, Equatable {
+        private(set) var nextStartIndex: Int
+        /// サーバーが申告した合計。まだ問い合わせていなければ nil。
+        private(set) var totalRecordCount: Int?
+        private(set) var hasMore = true
+
+        init(nextStartIndex: Int = 0) { self.nextStartIndex = nextStartIndex }
+
+        /// - Parameter received: 重複を除く前の受信件数。
+        mutating func advance(received: Int, total: Int) {
+            nextStartIndex += received
+            totalRecordCount = total
+            // 合計の申告が壊れていても終わるよう、1 件も届かなければ打ち切る。
+            hasMore = received > 0 && nextStartIndex < total
+        }
+    }
+
+    static let initial = Self()
+
+    var artists: Position
+    var albums: Position
+    var playlists: Position
+    var tracks: Position
+
+    /// どの種別も同じ位置から始める。
+    init(startIndex: Int = 0) {
+        let position = Position(nextStartIndex: startIndex)
+        (artists, albums, playlists, tracks) = (position, position, position, position)
+    }
+
+    private var positions: [Position] { [artists, albums, playlists, tracks] }
+    var hasMore: Bool { positions.contains(where: \.hasMore) }
+    var totalRecordCount: Int { positions.reduce(0) { $0 + ($1.totalRecordCount ?? 0) } }
+    /// 続きがある限り 1 ページごとに必ず増えるので、読み進めたかどうかの目印にも使える。
+    var receivedCount: Int { positions.reduce(0) { $0 + $1.nextStartIndex } }
+}
+
+/// 種別を横断した検索の 1 ページ分と、その次に読む位置。
+nonisolated struct CrossTypeSearchPage: Sendable {
+    var items: [MediaItem]
+    var cursor: SearchCursor
+    var hasMore: Bool { cursor.hasMore }
+}
+
+nonisolated extension CrossTypeSearchPage {
+    /// 読み終えていて問い合わせなかった種別は nil で渡し、位置を動かさない。
+    init(
+        after cursor: SearchCursor, artists: QueryResult<MediaItem>?, albums: QueryResult<MediaItem>?,
+        playlists: QueryResult<MediaItem>?, tracks: QueryResult<MediaItem>?
+    ) {
+        var next = cursor
+        if let artists { next.artists.advance(received: artists.items.count, total: artists.totalRecordCount) }
+        if let albums { next.albums.advance(received: albums.items.count, total: albums.totalRecordCount) }
+        if let playlists { next.playlists.advance(received: playlists.items.count, total: playlists.totalRecordCount) }
+        if let tracks { next.tracks.advance(received: tracks.items.count, total: tracks.totalRecordCount) }
+        // 画面は種別で分けない 1 つの一覧なので、どの種別も先頭付近に出るよう 1 件ずつ交互に並べる。
+        let lists = [artists, albums, playlists, tracks].compactMap { $0?.items }
+        let interleaved = (0..<(lists.map(\.count).max() ?? 0)).flatMap { index in
+            lists.compactMap { $0.indices.contains(index) ? $0[index] : nil }
+        }
+        self.init(items: interleaved, cursor: next)
     }
 }
 
