@@ -377,8 +377,8 @@ struct AlbumDetailView: View {
                     Task { await library.toggleFavorite(track) }
                 } label: {
                     Label(
-                        track.isFavorite ? "お気に入りから削除" : "お気に入りに追加",
-                        systemImage: track.isFavorite ? "heart.slash" : "heart"
+                        library.isFavorite(for: track) ? "お気に入りから削除" : "お気に入りに追加",
+                        systemImage: library.isFavorite(for: track) ? "heart.slash" : "heart"
                     )
                 }
             }
@@ -410,7 +410,7 @@ struct AlbumDetailView: View {
             Button {
                 Task { await library.toggleFavorite(track) }
             } label: {
-                Label("お気に入り", systemImage: track.isFavorite ? "heart.slash" : "heart")
+                Label("お気に入り", systemImage: library.isFavorite(for: track) ? "heart.slash" : "heart")
             }
             .tint(.pink)
         }
@@ -434,8 +434,8 @@ struct AlbumDetailView: View {
                     Task { await library.toggleFavorite(album) }
                 } label: {
                     Label(
-                        album.isFavorite ? "お気に入りから削除" : "お気に入りに追加",
-                        systemImage: album.isFavorite ? "heart.slash" : "heart"
+                        library.isFavorite(for: album) ? "お気に入りから削除" : "お気に入りに追加",
+                        systemImage: library.isFavorite(for: album) ? "heart.slash" : "heart"
                     )
                 }
             } label: {

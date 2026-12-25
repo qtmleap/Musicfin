@@ -115,6 +115,30 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Features/Library/LibraryFeed.swift \
+  Musicfin/Features/Library/MediaPageCollection.swift \
+  Musicfin/Features/Library/LibraryStore.swift \
+  Tests/FavoritesSyncTests.swift -o "$test_dir/favorites-sync-tests"
+"$test_dir/favorites-sync-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Features/Search/SearchModel.swift \
+  Tests/SearchModelTests.swift -o "$test_dir/search-model-tests"
+"$test_dir/search-model-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Auth/Keychain.swift \
+  Tests/KeychainTests.swift -o "$test_dir/keychain-tests"
+"$test_dir/keychain-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/DesignSystem/Formatting.swift \
   Musicfin/DesignSystem/ArtworkPalette.swift \
   Musicfin/Features/Library/LibrarySort.swift \
@@ -179,3 +203,39 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation 
   Musicfin/Player/NowPlayingCenter.swift \
   Tests/NowPlayingCenterTests.swift -o "$test_dir/now-playing-center-tests"
 "$test_dir/now-playing-center-tests"
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  -target "$(uname -m)-apple-ios18.0-macabi" \
+  -F "$sdk/System/iOSSupport/System/Library/Frameworks" \
+  -Xlinker -rpath -Xlinker /System/iOSSupport/System/Library/Frameworks \
+  Musicfin/DesignSystem/ArtworkRequest.swift \
+  Musicfin/DesignSystem/ArtworkDataStore.swift \
+  Musicfin/DesignSystem/ArtworkImageDecoder.swift \
+  Musicfin/DesignSystem/ArtworkLoader.swift \
+  Tests/ArtworkLoaderTests.swift -o "$test_dir/artwork-loader-tests"
+"$test_dir/artwork-loader-tests"
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  -target "$(uname -m)-apple-ios18.0-macabi" \
+  -F "$sdk/System/iOSSupport/System/Library/Frameworks" \
+  -Xlinker -rpath -Xlinker /System/iOSSupport/System/Library/Frameworks \
+  Musicfin/Core/ObserverBox.swift \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/PlaybackSettings.swift \
+  Musicfin/Core/Auth/Keychain.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+URLs.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+HLS.swift \
+  Musicfin/Core/Auth/AuthStore.swift \
+  Musicfin/Features/Library/LibraryFeed.swift \
+  Musicfin/Features/Library/MediaPageCollection.swift \
+  Musicfin/Features/Library/LibraryStore.swift \
+  Musicfin/Features/Library/LibraryStore+Jellyfin.swift \
+  Musicfin/Player/*.swift \
+  Musicfin/AppSessionCoordinator.swift \
+  Tests/AuthStoreTestSupport.swift \
+  Tests/SessionCoordinatorTests.swift -o "$test_dir/session-coordinator-tests"
+"$test_dir/session-coordinator-tests"

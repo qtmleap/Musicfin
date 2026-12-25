@@ -12,13 +12,10 @@ struct SearchView: View {
     @Environment(AlbumCatalog.self) private var catalog
     /// 上端の罫線を 1 物理画素で描くため（仕様 9 章）。
     @Environment(\.displayScale) private var displayScale
-    @State private var results: [MediaItem] = []
-    @State private var isSearching = false
-    @State private var errorMessage: String?
-    @State private var retryGeneration = 0
+    @State private var model = SearchModel()
 
-    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var tracks: [MediaItem] { results.filter { $0.type == .audio } }
+    private var term: String { SearchModel.term(for: query) }
+    private var tracks: [MediaItem] { model.results.filter { $0.type == .audio } }
     private var horizontalMargin: CGFloat {
         UIDevice.current.userInterfaceIdiom == .pad ? 34.5 : 20
     }
@@ -37,14 +34,12 @@ struct SearchView: View {
         .tabNavigationTitle(Text("検索"))
         .accessibilityIdentifier("search.root")
         .overlay { searchStatus }
-        .onChange(of: query) { _, _ in
-            // 古い語句の結果を新しい検索結果と誤認させないため、入力変更時に消す。
-            results = []
-            errorMessage = nil
-            isSearching = !term.isEmpty
+        .onChange(of: query) { _, value in model.queryChanged(value) }
+        // 画面を離れた検索は task のキャンセルで破棄する。
+        .task(id: [query, String(model.retryGeneration)]) {
+            await model.run(query: query) { auth.client }
         }
-        .task(id: [query, String(retryGeneration)]) { await search() }
-        .prefetchArtwork(results, size: SearchResultRow.artworkSize)
+        .prefetchArtwork(model.results, size: SearchResultRow.artworkSize)
         .prefetchArtwork(term.isEmpty ? catalog.items : [], size: 200)
     }
 
@@ -66,7 +61,7 @@ struct SearchView: View {
                 .listRowSeparator(.hidden)
 
             // 種別で分けず、サーバーが返した順のまま 1 つの一覧に混ぜる（仕様 9 章）。
-            ForEach(results) { item in
+            ForEach(model.results) { item in
                 resultRow(item)
                     // 画像 56 pt に上下 10 pt で行ピッチ 76 pt。
                     .listRowInsets(
@@ -156,9 +151,10 @@ struct SearchView: View {
                     Button {
                         Task { await library.toggleFavorite(item) }
                     } label: {
+                        let favorite = library.isFavorite(for: item)
                         Label(
-                            item.isFavorite ? "お気に入りから削除" : "お気に入りに追加",
-                            systemImage: item.isFavorite ? "heart.slash" : "heart"
+                            favorite ? "お気に入りから削除" : "お気に入りに追加",
+                            systemImage: favorite ? "heart.slash" : "heart"
                         )
                     }
                 }
@@ -214,41 +210,18 @@ struct SearchView: View {
     @ViewBuilder
     private var searchStatus: some View {
         if !term.isEmpty {
-            if isSearching {
+            if model.isSearching {
                 ProgressView("検索中…")
-            } else if let errorMessage {
-                LoadErrorView(message: errorMessage) { retryGeneration += 1 }
+            } else if let errorMessage = model.errorMessage {
+                LoadErrorView(message: errorMessage) { model.retry() }
                     // 再試行ボタンを個別の要素に残したまま、状態の帯を識別できるようにする。
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("search.error")
-            } else if results.isEmpty {
+            } else if model.results.isEmpty {
                 ContentUnavailableView.search(text: term)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("search.empty")
             }
-        }
-    }
-
-    private func search() async {
-        let requestedTerm = term
-        guard !requestedTerm.isEmpty else {
-            results = []
-            isSearching = false
-            return
-        }
-        isSearching = true
-        errorMessage = nil
-        defer { if !Task.isCancelled { isSearching = false } }
-        do {
-            // 入力のたびに通信せず、画面を離れた検索は task のキャンセルで破棄する。
-            try await Task.sleep(for: .milliseconds(300))
-            guard let client = auth.client else { throw JellyfinError.missingCredentials }
-            let found = try await client.search(term: requestedTerm).items
-            try Task.checkCancellation()
-            guard term == requestedTerm else { return }
-            results = found
-        } catch {
-            if !Task.isCancelled, term == requestedTerm { errorMessage = error.localizedDescription }
         }
     }
 }

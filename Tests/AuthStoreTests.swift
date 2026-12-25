@@ -15,7 +15,8 @@ struct AuthStoreTests {
         let tests: [(Fixture) async -> Void] = [
             connects, reportsSignInFailure, keepsNothingWhenTokenSaveFails, signsInRestoresAndSignsOut,
             requiresEverythingToRestore, quickConnectSucceeds, quickConnectSeparatesFailureFromCancellation,
-            quickConnectDropsLateResponses, quickConnectRestartIgnoresOldTask,
+            quickConnectDropsLateResponses, quickConnectRestartIgnoresOldTask, rejectsIncompleteAuthentication,
+            rejectsQuickConnectWithoutSecret, cancelsSilently, signsOutEvenWhenTokenRemains,
         ]
         for test in tests {
             let fixture = Fixture()
@@ -241,6 +242,91 @@ struct AuthStoreTests {
         }
     }
 
+    // MARK: - 欠落した応答と取り消し
+
+    /// 欠けた応答を受け入れると、送れない認証情報のままログイン済みに見えてしまう。
+    private static func rejectsIncompleteAuthentication(_ fixture: Fixture) async {
+        let message = JellyfinError.unauthorized.localizedDescription
+        fixture.server.reply(Fixture.initiate, Fixture.code("111111"))
+        for body in [#"{"User":{"Id":"user-1","Name":"Alice"}}"#, #"{"AccessToken":"token-1"}"#] {
+            fixture.approveQuickConnect()
+            for path in [Fixture.password, Fixture.exchange] { fixture.server.reply(path, .init(body: body)) }
+            let store = await fixture.makeConnectedStore()
+            await store.signIn(username: "alice", password: "pw")
+            expectNotSignedIn(store, fixture)
+            expect(store.lastError == message, "欠けた応答を認証の失敗として伝える: \(body)")
+            store.startQuickConnect()
+            await store.waitForQuickConnectTask()
+            expectNotSignedIn(store, fixture)
+            expect(store.lastError == message && store.quickConnectCode == nil, "Quick Connect でも伝える: \(body)")
+            // 失敗の後でも、同じ画面からそのままやり直せる。
+            fixture.server.reply(Fixture.password, Fixture.authenticated)
+            await store.signIn(username: "alice", password: "pw")
+            expectSignedIn(store, fixture)
+            store.signOut()
+        }
+    }
+
+    private static func rejectsQuickConnectWithoutSecret(_ fixture: Fixture) async {
+        fixture.server.reply(Fixture.initiate, .init(body: #"{"Code":"111111"}"#))
+        let store = await fixture.makeConnectedStore()
+        store.startQuickConnect()
+        await store.waitForQuickConnectTask()
+        expectNotSignedIn(store, fixture)
+        let message = JellyfinError.unauthorized.localizedDescription
+        expect(store.lastError == message && store.quickConnectCode == nil, "欠落を伝え、使えないコードは見せない")
+        expect([Fixture.poll, Fixture.exchange].map(fixture.server.count) == [0, 0], "秘密なしで先へ進まない")
+    }
+
+    /// 取り消しは `URLSession` の種別でも、取り消し後に届いた通信エラーでも伝わる。どちらも失敗として見せない。
+    private static func cancelsSilently(_ fixture: Fixture) async {
+        for code in [URLError.Code.cancelled, .networkConnectionLost] {
+            let fresh = fixture.makeStore()
+            await cancel("/System/Info/Public", on: fixture, with: code) {
+                expect(await fresh.connect(to: "other.example") == false, "取り消した接続は成功にしない")
+            }
+            expect(fresh.state == .signedOut && fresh.client == nil && fresh.lastError == nil, "未接続へ戻る")
+            expect(fresh.savedServerURL != "https://other.example", "取り消した接続先は保存しない")
+
+            fixture.server.reply("/System/Info/Public", .init(body: "{}"))
+            let store = await fixture.makeConnectedStore()
+            await cancel(Fixture.password, on: fixture, with: code) {
+                await store.signIn(username: "alice", password: "pw")
+            }
+            expectNotSignedIn(store, fixture)
+            expect(store.lastError == nil, "ログインの取り消しを失敗として見せない")
+        }
+    }
+
+    /// 消せなかったトークンが残っても、ユーザー ID を消すことで復元されないのが現在の取り決め。
+    private static func signsOutEvenWhenTokenRemains(_ fixture: Fixture) async {
+        let (server, tokens) = (fixture.server, UndeletableTokenStorage())
+        func makeStore() -> AuthStore {
+            AuthStore(defaults: fixture.defaults, tokenStorage: tokens) {
+                JellyfinClient(serverURL: $0, deviceID: $1, accessToken: $2, userID: $3, transport: server)
+            }
+        }
+        server.reply(Fixture.password, Fixture.authenticated)
+        let store = makeStore()
+        expect(await store.connect(to: "example.com"), "準備の接続に失敗")
+        await store.signIn(username: "alice", password: "pw")
+        store.signOut()
+        expect(tokens.token == "token-1" && store.lastError == nil, "トークンが残っても現在は伝えない")
+        expect(store.state == .signedOut && store.client?.isAuthenticated == false, "それでもログアウトする")
+
+        let relaunched = makeStore()
+        relaunched.restoreSession()
+        expect(relaunched.state == .signedOut && relaunched.client == nil, "残ったトークンでは復元しない")
+        server.reply(
+            Fixture.password, .init(body: #"{"User":{"Id":"user-2","Name":"Bob"},"AccessToken":"token-2"}"#))
+        expect(await relaunched.connect(to: "example.com"), "再接続に失敗")
+        await relaunched.signIn(username: "bob", password: "pw")
+        let restored = makeStore()
+        restored.restoreSession()
+        expect(restored.state == .signedIn(user: "Bob") && restored.client == relaunched.client, "別の利用者を復元する")
+        expect(restored.client?.userID == "user-2" && restored.client?.accessToken == "token-2", "前の利用者と混ぜない")
+    }
+
     // MARK: - 補助
 
     /// 代役はどの要求にも決めた応答を返すので、サーバーとの取り決めはここで確かめる。
@@ -268,6 +354,20 @@ struct AuthStoreTests {
         }
     }
 
+    /// 要求が届いてから取り消し、その後に応答を返す。
+    private static func cancel(
+        _ path: String, on fixture: Fixture, with code: URLError.Code, operation: @escaping () async -> Void
+    ) async {
+        let gate = Gate()
+        fixture.server.reply(path, .init(error: URLError(code), gate: gate))
+        let sent = fixture.server.count(path)
+        let task = Task { await operation() }
+        await wait("\(path) を要求する") { fixture.server.count(path) > sent }
+        task.cancel()
+        gate.open()
+        await task.value
+    }
+
     private static func wait(_ message: String, line: UInt = #line, until condition: () -> Bool) async {
         let deadline = ContinuousClock.now + .seconds(10)
         while !condition() {
@@ -287,4 +387,14 @@ struct AuthStoreTests {
         while !isWaiting { await Task.yield() }
         return completion
     }
+}
+
+/// 保存はできるが削除だけ失敗する保存先。
+private nonisolated final class UndeletableTokenStorage: TokenStorage {
+    private let storage = FakeTokenStorage()
+
+    var token: String? { storage.token }
+    func get(_ account: String) -> String? { storage.get(account) }
+    func set(_ value: String?, for account: String) -> Bool { storage.set(value, for: account) }
+    func remove(_ account: String) -> Bool { false }
 }

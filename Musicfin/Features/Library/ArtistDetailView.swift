@@ -254,18 +254,19 @@ struct ArtistDetailView: View {
                     Task { await library.toggleFavorite(artist) }
                 } label: {
                     // ツールバーの記号はアクセント色にしない（仕様 1.1 章）。tint を継がせない。
-                    Image(systemName: artist.isFavorite ? "star.fill" : "star")
+                    Image(systemName: library.isFavorite(for: artist) ? "star.fill" : "star")
                         .foregroundStyle(Color.primary)
                 }
-                .accessibilityLabel(artist.isFavorite ? "お気に入りから削除" : "お気に入りに追加")
+                .accessibilityLabel(library.isFavorite(for: artist) ? "お気に入りから削除" : "お気に入りに追加")
 
                 Menu {
                     Button {
                         Task { await library.toggleFavorite(artist) }
                     } label: {
+                        let favorite = library.isFavorite(for: artist)
                         Label(
-                            artist.isFavorite ? "お気に入りから削除" : "お気に入りに追加",
-                            systemImage: artist.isFavorite ? "star.slash" : "star"
+                            favorite ? "お気に入りから削除" : "お気に入りに追加",
+                            systemImage: favorite ? "star.slash" : "star"
                         )
                     }
                 } label: {

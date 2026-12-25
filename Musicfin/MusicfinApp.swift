@@ -9,17 +9,25 @@ import Synchronization
 @main
 struct MusicfinApp: App {
     @State private var auth: AuthStore
-    @State private var library = LibraryStore()
-    @State private var player = PlaybackEngine()
+    @State private var library: LibraryStore
+    @State private var player: PlaybackEngine
     @State private var settings: PlaybackSettings
+    @State private var session: AppSessionCoordinator
 
     private let defaults: UserDefaults
 
     init() {
         let storage = Self.makeStorage()
+        let library = LibraryStore()
+        let player = PlaybackEngine()
         defaults = storage.defaults
         _auth = State(initialValue: storage.auth)
+        _library = State(initialValue: library)
+        _player = State(initialValue: player)
         _settings = State(initialValue: PlaybackSettings(defaults: storage.defaults))
+        // 画面へ渡すものと同じ実体をつながないと、切り替えが画面に届かない。
+        _session = State(
+            initialValue: AppSessionCoordinator(auth: storage.auth, library: library, player: player))
     }
 
     /// 保存先は画面が最初の値を読む前に決まっていないといけないので、生成時にまとめて選ぶ。
@@ -55,15 +63,8 @@ struct MusicfinApp: App {
             // 画面側の `@AppStorage` も同じ保存先に向け、UI テストが実際の設定に触れないようにする。
             .defaultAppStorage(defaults)
             .quantumLeapUpdates(countryCode: "JP")
-            .task {
-                // 音質は回線種別と組み合わせて曲ごとに決めるので、設定オブジェクトごとエンジンに渡す。
-                player.configure(settings: settings)
-                auth.restoreSession()
-            }
-            .onChange(of: auth.client) { _, client in
-                library.configure(client: client)
-                player.configure(client: client)
-            }
+            .task { session.start(settings: settings) }
+            .onChange(of: auth.client) { session.applyCurrentSession() }
         }
     }
 }
