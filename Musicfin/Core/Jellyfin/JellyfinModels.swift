@@ -164,6 +164,7 @@ nonisolated struct PlaybackProgressBody: Encodable, Sendable, Equatable {
     var repeatMode: String = "RepeatNone"
 }
 
+/// 停止の報告にはサーバー側に再生方式やリピートの項目がないので、進捗と違って持たせない。
 nonisolated struct PlaybackStoppedBody: Encodable, Sendable, Equatable {
     var itemId: String
     var playSessionId: String

@@ -6,11 +6,13 @@ import Network
 /// iOS 専用の型への依存をここに閉じ込め、エンジン本体を macOS の単体テストで動かせるようにする。
 extension PlaybackEngine {
     convenience init() {
+        let networkMonitor = SystemNetworkPathMonitor()
         self.init(
             driver: AVQueuePlayerDriver(),
             audioSession: AudioSessionManager(),
-            networkMonitor: SystemNetworkPathMonitor()
+            networkMonitor: networkMonitor
         )
+        networkMonitor.onConnectivityChange = { [weak self] in self?.handleConnectivityChange($0) }
     }
 
     /// ログイン状態が変わったときに呼ぶ。未ログインなら再生を止める。
@@ -45,13 +47,19 @@ extension PlaybackEngine {
 @MainActor
 final class SystemNetworkPathMonitor: NetworkPathMonitoring {
     var onCellularChange: ((Bool) -> Void)?
+    var onConnectivityChange: ((_ isConnected: Bool) -> Void)?
 
     private let monitor = NWPathMonitor()
 
     func start() {
         monitor.pathUpdateHandler = { [weak self] path in
+            let isConnected = path.status == .satisfied
             let isCellular = path.usesInterfaceType(.cellular)
-            Task { @MainActor [weak self] in self?.onCellularChange?(isCellular) }
+            Task { @MainActor [weak self] in
+                // 圏外では回線の種別を持たない。Wi-Fi に変わったと誤解して、先読み済みの曲を捨てさせない。
+                if isConnected { self?.onCellularChange?(isCellular) }
+                self?.onConnectivityChange?(isConnected)
+            }
         }
         monitor.start(queue: DispatchQueue(label: "jp.qleap.musicfin.pathMonitor"))
     }

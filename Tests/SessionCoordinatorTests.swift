@@ -17,15 +17,15 @@ struct SessionCoordinatorTests {
         let tests: [(Fixture) async -> Void] = [
             startsFromRestoredSession, { await switchesAccounts($0, bobLoadsFirst: true) },
             { await switchesAccounts($0, bobLoadsFirst: false) }, switchesAccountsInOneUpdate,
-            keepsPlayingWhenTokenIsRenewed, { await recoversFromUnauthorizedSession($0, signsInAgain: false) },
-            { await recoversFromUnauthorizedSession($0, signsInAgain: true) },
+            keepsPlayingWhenTokenIsRenewed, recoversFromExpiredSession, keepsSessionWhenForbidden,
+            clearsArtworkOnSignOut,
         ]
         for test in tests {
             let fixture = Fixture()
             await test(fixture)
             fixture.defaults.removePersistentDomain(forName: fixture.suite)
         }
-        print("SessionCoordinator: restore, account switch, token renewal and 401 recovery passed")
+        print("SessionCoordinator: restore, account switch, token renewal, 401, 403 and artwork cleanup passed")
     }
 
     // MARK: - 復元
@@ -100,6 +100,7 @@ struct SessionCoordinatorTests {
             rig.library.tracksByContainer.mapValues { $0.map(\.name) } == [Rig.playlist.id: ["Bob の曲"]],
             "B の収録曲だけを持つ")
         check(rig.auth.state == .signedIn(user: "bob") && rig.auth.lastError == nil, "A の 401 で B を締め出さない")
+        check(rig.auth.sessionExpiredMessage == nil, "A の 401 を B に案内しない")
         check(rig.player.queue.map(\.name) == ["Bob の曲"] && rig.player.isPlaying, "B の再生を続ける")
         check(MPNowPlayingInfoCenter.title == "Bob の曲", "B の再生情報を出す")
         check(rig.driver.urls.last?.contains("ApiKey=token-bob") == true, "B の認証情報で再生する")
@@ -151,50 +152,75 @@ struct SessionCoordinatorTests {
         check(rig.server.requests(Rig.stopped).map(Rig.token) == ["token-renewed"], "停止は新しい認証情報で 1 回")
     }
 
-    // MARK: - 401
+    // MARK: - 401 と 403
 
-    /// 401 で勝手にログアウトも再試行もしないのが現在の取り決め。更新か再ログインで復旧する。
-    private static func recoversFromUnauthorizedSession(_ fixture: Fixture, signsInAgain: Bool) async {
-        await Rig(fixture).signIn(.alice)
+    /// 失効したトークンでは何をやり直しても通らないので、残さずに再ログインへ導く。
+    private static func recoversFromExpiredSession(_ fixture: Fixture) async {
         let rig = Rig(fixture)
-        for path in Rig.library + [Rig.started] { rig.server.reply(path, .init(status: 401)) }
-        let before = Rig.library.map(rig.server.count)
+        let clears = Mutex(0)
+        rig.auth.clearArtworkCache = { clears.withLock { $0 += 1 } }
         rig.start()
+        await rig.signIn(.alice)
+        await rig.play()
+        for path in Rig.library { rig.server.reply(path, .init(status: 401)) }
+        await rig.loadLibrary()
+        await wait("失効を検出する") { !rig.auth.isSignedIn }
+        rig.deliverClientChange()
+        rig.expectEmpty("失効")
+        check(rig.auth.sessionExpiredMessage != nil && rig.auth.lastError == nil, "失効として案内する")
+        check(rig.auth.client?.serverURL.absoluteString == "https://example.com", "接続先は保つ")
+        check(fixture.tokens.token == nil && rig.server.count("/Sessions/Logout") == 0, "トークンは端末から消すだけ")
+        await wait("失効でも画像を消す") { clears.withLock { $0 } > 0 }
+        await rig.signIn(.alice, token: "token-renewed")
         await rig.loadLibrary()
         await rig.play()
-        rig.driver.failCurrentItem("401")
-        await rig.player.flushReporter()
-        // 失敗に反応して積まれた処理があれば、ここで動き出す。
-        for _ in 0..<50 { await Task.yield() }
-        let message = JellyfinError.unauthorized.localizedDescription
-        check(rig.library.homeState == .failed(message), "一覧の失敗を伝える")
-        check(rig.library.artists.isEmpty && rig.library.tracksByContainer.isEmpty, "失敗を取得済みにしない")
-        check(rig.player.playbackError == .init(trackID: "track-1", message: "401"), "再生の失敗を伝える")
-        check(!rig.player.isPlaying && rig.driver.urls.count == 1, "再生を自動で繰り返さない")
-        check(rig.auth.state == .signedIn(user: "alice") && rig.auth.lastError == nil, "ログイン状態は変えない")
-        check(fixture.tokens.token == "token-alice", "保存したトークンも消さない")
-        let sent = zip(Rig.library, before).map { rig.server.count($0) - $1 }
-        check(sent == [5, 1, 1], "それぞれ 1 回だけ要求する: \(sent)")
-        check(rig.server.count(Rig.started) == 1, "報告も繰り返さない")
+        let recovered = rig.library.homeState == .loaded && rig.auth.sessionExpiredMessage == nil
+        check(recovered && rig.player.isPlaying, "一覧と再生が復旧し、案内を消す")
+        check(rig.driver.urls.last?.contains("ApiKey=token-renewed") == true, "新しい認証情報で再生する")
+        check(clears.withLock { $0 } == 1, "続けて届いた 401 は 1 回の失効にまとめる")
+    }
 
-        if signsInAgain {
-            rig.auth.signOut()
-            rig.deliverClientChange()
-            rig.expectEmpty("401 後のログアウト")
-            await rig.signIn(.alice, token: "token-renewed")
-            await rig.loadLibrary()
-            await rig.play()
-        } else {
-            rig.reply(as: .alice)
-            await rig.loadLibrary(force: true)
-            rig.player.retryCurrentTrack()
-            await rig.player.loadTask?.value
+    /// 権限不足は、ログインし直しても解消しない。
+    private static func keepsSessionWhenForbidden(_ fixture: Fixture) async {
+        let rig = Rig(fixture)
+        rig.start()
+        await rig.signIn(.alice)
+        for path in Rig.library { rig.server.reply(path, .init(status: 403)) }
+        await rig.loadLibrary()
+        for _ in 0..<50 { await Task.yield() }  // 失敗に反応して積まれた処理があれば動かす。
+        check(rig.library.homeState == .failed(JellyfinError.forbidden.localizedDescription), "一覧の失敗を伝える")
+        check(rig.auth.isSignedIn && fixture.tokens.token == "token-alice", "ログインを保つ")
+    }
+
+    /// ログアウト後に前の利用者の画像が端末へ残らず、消す前に始まった取得も書き戻さない。
+    private static func clearsArtworkOnSignOut(_ fixture: Fixture) async {
+        let auth = await fixture.makeSignedInStore()
+        let directory = URL(fileURLWithPath: fixture.suite + "-artwork")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let png = UIGraphicsImageRenderer(size: .init(width: 1, height: 1)).pngData { _ in }
+        let (reached, gate) = (Gate(), Gate())
+        let store = ArtworkDataStore(directory: directory) { request in
+            if request.url?.path == "/late" {
+                reached.open()
+                await gate.wait()
+            }
+            return (png, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
-        check(rig.library.homeState == .loaded, "明示的な操作で一覧が復旧する")
-        check(rig.library.favoriteTracks.count == 1 && rig.library.artists.count == 1, "復旧後の一覧")
-        check(rig.player.isPlaying && rig.player.playbackError == nil, "明示的な操作で再生が復旧する")
-        let key = "ApiKey=" + (signsInAgain ? "token-renewed" : "token-alice")
-        check(rig.driver.urls.last?.contains(key) == true, "復旧に使う認証情報")
+        func fetch(_ path: String) async -> Bool {
+            let request = ArtworkRequest(url: URL(string: "https://example.com\(path)")!, authorization: "alice")
+            return (try? await store.data(for: request).get()) == png
+        }
+        check(await fetch("/a"), "画像を取得する")
+        let late = Task { await fetch("/late") }
+        await reached.wait()
+        check(await store.trackedBytes == png.count, "画像を保存する")
+        auth.clearArtworkCache = { await store.clearAll() }
+        auth.signOut()
+        while await store.trackedBytes > 0 { await Task.yield() }
+        gate.open()
+        check(await late.value, "表示中の要求には画像を返す")
+        let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path)
+        check(files == [], "画像を残さない: \(files ?? [])")
     }
 
     private static func wait(_ message: String, line: UInt = #line, until condition: () -> Bool) async {
@@ -230,13 +256,14 @@ private final class Rig {
     let player: PlaybackEngine
     let coordinator: AppSessionCoordinator
     private var deliveredClient: JellyfinClient?
-
     var server: FakeServer { fixture.server }
 
     /// 同じ `fixture` から作り直すと、保存先とサーバーを引き継いだ再起動になる。
     init(_ fixture: Fixture) {
         self.fixture = fixture
         auth = fixture.makeStore()
+        // 既定のままでは、実行中の Mac に保存された実際のキャッシュを消してしまう。
+        auth.clearArtworkCache = {}
         player = PlaybackEngine(driver: driver, audioSession: FakeAudioSession())
         coordinator = AppSessionCoordinator(auth: auth, library: library, player: player)
         for path in [Self.started, Self.started + "/Progress", Self.stopped] { server.reply(path, .init()) }
@@ -313,8 +340,8 @@ private final class Rig {
         check(body["ItemId"] as? String == "track-1", "停止した曲", line: line)
         check((body["PositionTicks"] as? NSNumber)?.int64Value == position.ticks, "停止した位置", line: line)
         let start = server.requests(Self.started).first.map(Self.body) ?? [:]
-        let sessions = [start, body].map { $0["PlaySessionId"] as? String }
-        check(sessions[0] != nil && sessions[0] == sessions[1], "開始と同じセッション", line: line)
+        let session = start["PlaySessionId"] as? String
+        check(session != nil && session == body["PlaySessionId"] as? String, "開始と同じセッション", line: line)
     }
 
     static func token(_ request: URLRequest) -> String? {
@@ -327,7 +354,6 @@ private final class Rig {
 }
 
 // MARK: - 偽物
-
 private final class FakeDriver: PlaybackQueueDriver {
     var onCurrentItemChange: ((UUID?) -> Void)?
     var onItemDidPlayToEnd: ((UUID) -> Void)?
@@ -335,17 +361,14 @@ private final class FakeDriver: PlaybackQueueDriver {
     var onItemFailedToPlayToEnd: ((UUID, String) -> Void)?
     var onTimeUpdate: ((UUID, TimeInterval) -> Void)?
     var onTimeControlStateChange: ((PlaybackTimeControlState) -> Void)?
-
     private var handles: [UUID] = []
     private(set) var urls: [String] = []
     private(set) var isRunning = false
-
     var queued: Int { handles.count }
     var currentItemHandle: UUID? { handles.first }
     var currentItemDuration: TimeInterval? { nil }
     var currentItemTime: TimeInterval? { nil }
     var timeControlState: PlaybackTimeControlState { isRunning ? .playing : .paused }
-
     func itemStatus(for handle: UUID) -> PlaybackItemStatus? { handles.contains(handle) ? .readyToPlay : nil }
     func setActionAtItemEnd(_ action: PlaybackEndAction) {}
     func insert(url: URL, after previousHandle: UUID?) -> UUID? {
@@ -359,9 +382,7 @@ private final class FakeDriver: PlaybackQueueDriver {
     func play() { isRunning = true }
     func pause() { isRunning = false }
     func seek(to time: TimeInterval, completion: @escaping @MainActor (Bool) -> Void) { completion(true) }
-
     func tick(_ seconds: TimeInterval) { if let handle = handles.first { onTimeUpdate?(handle, seconds) } }
-    func failCurrentItem(_ message: String) { if let handle = handles.first { onItemFailed?(handle, message) } }
 }
 
 private final class FakeAudioSession: PlaybackAudioSession {

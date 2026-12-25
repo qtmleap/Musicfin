@@ -24,6 +24,12 @@ nonisolated extension StubJellyfinServer {
         if isRead, path == ["Items"] {
             return items(request.query)
         }
+        if isRead, path == ["MusicGenres"] {
+            return musicGenres()
+        }
+        if isRead, path.count == 3, path[0] == "Items", path[2] == "InstantMix" {
+            return instantMix(from: path[1], query: request.query)
+        }
         if isRead, path == ["Artists", "AlbumArtists"] {
             return page(library.artists, query: request.query)
         }
@@ -129,6 +135,12 @@ nonisolated extension StubJellyfinServer {
         if let artistID = query["albumartistids"] {
             return page(library.albumsByName.filter { $0.artistID == artistID }, query: query)
         }
+        if let genreID = query["genreids"] {
+            return page(albums(inGenre: genreID, kinds: kinds), query: query)
+        }
+        if let artistID = query["artistids"] {
+            return page(items(byArtist: artistID, kinds: kinds), query: query)
+        }
         if let filters = query["filters"] {
             // 再生履歴は空にして、ホームの内容を最近追加とお気に入りだけに固定する。
             guard filters == "IsFavorite" else { return page([], query: query) }
@@ -147,13 +159,54 @@ nonisolated extension StubJellyfinServer {
         return page(kinds == [.playlist] ? library.playlists : [], query: query)
     }
 
+    private func albums(inGenre genreID: String, kinds: Set<StubItem.Kind>) -> [StubItem] {
+        // アプリはサーバーの ID で引くが、名前で代用する呼び方も通す。
+        let name = library.musicGenres.first { $0.id == genreID }?.name ?? genreID
+        return kinds.contains(.album) ? library.albumsByName.filter { $0.genre == name } : []
+    }
+
+    private func items(byArtist artistID: String, kinds: Set<StubItem.Kind>) -> [StubItem] {
+        let albums = library.albumsByName.filter { $0.artistID == artistID }
+        // 曲は実サーバーと同じく、作品ごとに収録順で並べる。
+        let tracks = albums.flatMap { library.tracksByContainer[$0.id] ?? [] }.sorted {
+            ($0.albumName, $0.number) < ($1.albumName, $1.number)
+        }
+        return (kinds.contains(.album) ? albums : []) + (kinds.contains(.audio) ? tracks : [])
+    }
+
+    private func musicGenres() -> Response {
+        .json([
+            "Items": library.musicGenres.map(\.json),
+            "TotalRecordCount": library.musicGenres.count,
+            "StartIndex": 0,
+        ])
+    }
+
+    /// 起点の曲を先頭に置き、残りは起点ごとに違う位置から並べる。乱数にしないのは、検証を再現できるようにするため。
+    private func instantMix(from itemID: String, query: [String: String]) -> Response {
+        guard let item = library.itemsByID[itemID] else { return .empty(404) }
+        let seeds: [StubItem] =
+            switch item.kind {
+            case .audio: [item]
+            case .album, .playlist: library.tracksByContainer[item.id] ?? []
+            case .artist: items(byArtist: item.id, kinds: [.audio])
+            }
+        let all = library.tracksByName
+        let start = all.firstIndex { $0.id == seeds.first?.id } ?? 0
+        let seedIDs = Set(seeds.map(\.id))
+        let others = (all[start...] + all[..<start]).filter { !seedIDs.contains($0.id) }
+        return page(seeds + others, query: query)
+    }
+
     /// 総数は切り出す前の件数で返す。アプリは続きの有無をこの値で決める。
     private func page(_ items: [StubItem], query: [String: String]) -> Response {
         let start = max(0, Int(query["startindex"] ?? "") ?? 0)
         let limit = max(0, Int(query["limit"] ?? "") ?? items.count)
         let favorites = favoriteIDs
+        // 無作為の指定はお気に入りの絞り込みとも組み合わさるので、切り出しの直前でまとめて混ぜる。
+        let ordered = query["sortby"] == "Random" ? items.shuffled() : items
         return .json([
-            "Items": items.dropFirst(start).prefix(limit).map { $0.json(isFavorite: favorites.contains($0.id)) },
+            "Items": ordered.dropFirst(start).prefix(limit).map { $0.json(isFavorite: favorites.contains($0.id)) },
             "TotalRecordCount": items.count,
             "StartIndex": start,
         ])

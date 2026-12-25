@@ -13,6 +13,8 @@ struct SearchView: View {
     /// 上端の罫線を 1 物理画素で描くため（仕様 9 章）。
     @Environment(\.displayScale) private var displayScale
     @State private var model = SearchModel()
+    @State private var genres: [GenreEntry]?
+    @State private var genreError: String?
 
     private var term: String { SearchModel.term(for: query) }
     private var tracks: [MediaItem] { model.results.filter { $0.type == .audio } }
@@ -40,7 +42,6 @@ struct SearchView: View {
             await model.run(query: query) { auth.client }
         }
         .prefetchArtwork(model.results, size: SearchResultRow.artworkSize)
-        .prefetchArtwork(term.isEmpty ? catalog.items : [], size: 200)
     }
 
     private var resultList: some View {
@@ -91,11 +92,11 @@ struct SearchView: View {
             let metrics = BrowseTileMetrics(width: geometry.size.width)
             ScrollView {
                 LazyVGrid(columns: metrics.gridItems, spacing: 12) {
-                    ForEach(Array(catalog.genres.enumerated()), id: \.element) { index, genre in
+                    ForEach(Array((genres ?? []).enumerated()), id: \.element.id) { index, genre in
                         NavigationLink {
-                            AlbumGridView(title: genre, albums: catalog.albums(in: genre))
+                            GenreAlbumsView(genre: genre)
                         } label: {
-                            BrowseTile(title: genre, index: index, height: metrics.height)
+                            BrowseTile(title: genre.name, index: index, height: metrics.height)
                         }
                         .buttonStyle(.plain)
                     }
@@ -106,14 +107,14 @@ struct SearchView: View {
                 .padding(.bottom, 16)
             }
             .overlay {
-                if catalog.genres.isEmpty {
-                    if catalog.isComplete {
+                if let genres {
+                    if genres.isEmpty {
                         ContentUnavailableView("ジャンルがありません", systemImage: "guitars")
-                    } else if let message = catalog.errorMessage {
-                        LoadErrorView(message: message) { await loadGenres() }
-                    } else {
-                        ProgressView()
                     }
+                } else if let genreError {
+                    LoadErrorView(message: genreError) { await loadGenres() }
+                } else {
+                    ProgressView()
                 }
             }
         }
@@ -121,8 +122,13 @@ struct SearchView: View {
     }
 
     private func loadGenres() async {
-        guard let client = auth.client else { return }
-        await catalog.loadAll { try await client.fetchAlbums(startIndex: $0) }
+        genreError = nil
+        do {
+            genres = try await GenreEntry.load(from: library, fallback: catalog)
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            genreError = error.localizedDescription
+        }
     }
 
     @ViewBuilder

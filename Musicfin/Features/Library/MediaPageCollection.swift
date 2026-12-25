@@ -108,10 +108,91 @@ final class MediaPageCollection {
         if isMember { nextIndex += 1 }
     }
 
+    /// 取得済みの一覧に、今しがた加わった項目を足す。取り直すと読み込んだ続きが捨てられる。
+    /// `nextIndex` はサーバー上の位置なので触らない。手前に入っていても、次の応答の重複として除かれる。
+    func insertMember(_ item: MediaItem) {
+        guard hasLoaded, !items.contains(where: { $0.id == item.id }) else { return }
+        let index = items.firstIndex {
+            item.displayName.localizedStandardCompare($0.displayName) == .orderedAscending
+        }
+        items.insert(item, at: index ?? items.endIndex)
+    }
+
     func updateFavorite(_ value: Bool, itemID: String) {
         guard let index = items.firstIndex(where: { $0.id == itemID }) else { return }
         var data = items[index].userData ?? UserItemData()
         data.isFavorite = value
         items[index].userData = data
+    }
+}
+
+// MARK: - `LibraryStore` と共有する部品
+
+// 単体テストはソースを 1 つずつ指定して組み立てる。`MediaItem` だけに依存する部品はここへ置き、
+// `LibraryStore` 本体を 400 行に収める。
+
+/// 取得結果がどのアカウントのものかを見分ける値。どれか一つでも変われば中身を持ち越さない。
+nonisolated struct LibraryAccountKey: Equatable, Sendable {
+    let serverURL: URL
+    let deviceID: String
+    let userID: String?
+    let accessToken: String?
+}
+
+/// 並列取得の結果を一覧の並びへ戻すための添字付きの箱。
+/// タスクグループの外へ渡るので `MainActor` から切り離しておく。
+nonisolated struct IndexedTracks: Sendable {
+    let index: Int
+    let tracks: [MediaItem]
+}
+
+/// ストアに溜めず、画面が必要なときだけ取りに行く問い合わせ。
+nonisolated protocol LibraryBrowsing: Sendable {
+    func fetchMusicGenres() async throws -> [MediaItem]
+    func fetchAlbums(genreID: String) async throws -> [MediaItem]
+    func fetchArtistTracks(artistID: String) async throws -> [MediaItem]
+    func fetchRandomTracks(limit: Int, favoriteOnly: Bool) async throws -> [MediaItem]
+    func searchTracks(query: String, favoriteOnly: Bool, limit: Int) async throws -> [MediaItem]
+}
+
+/// 接続先がその問い合わせを持たない。
+nonisolated struct LibraryRequestUnsupported: Error {}
+
+// 空の結果を既定にすると、実装の取り違えが「該当なし」に化けるので失敗にする。
+nonisolated extension LibraryBrowsing {
+    func fetchMusicGenres() async throws -> [MediaItem] { throw LibraryRequestUnsupported() }
+    func fetchAlbums(genreID: String) async throws -> [MediaItem] { throw LibraryRequestUnsupported() }
+    func fetchArtistTracks(artistID: String) async throws -> [MediaItem] { throw LibraryRequestUnsupported() }
+    func fetchRandomTracks(limit: Int, favoriteOnly: Bool) async throws -> [MediaItem] {
+        throw LibraryRequestUnsupported()
+    }
+    func searchTracks(query: String, favoriteOnly: Bool, limit: Int) async throws -> [MediaItem] {
+        throw LibraryRequestUnsupported()
+    }
+}
+
+nonisolated extension MediaItem {
+    /// 再生回数などの他の利用状況は残し、お気に入りだけを差し替える。
+    func settingFavorite(_ value: Bool) -> MediaItem {
+        var copy = self
+        copy.userData = userData ?? UserItemData()
+        copy.userData?.isFavorite = value
+        return copy
+    }
+}
+
+nonisolated extension [MediaItem] {
+    /// ディスク→トラック番号→曲名の順。問い合わせに `sortBy` を付けても従わないサーバーがあるので、
+    /// 受け取った側でも整える。番号のない曲は同じディスクの末尾へ送る。先頭に来ると番号の付いた曲を押しのけてしまう。
+    func inAlbumOrder() -> [MediaItem] {
+        sorted { lhs, rhs in
+            let leftDisc = lhs.parentIndexNumber ?? 1
+            let rightDisc = rhs.parentIndexNumber ?? 1
+            if leftDisc != rightDisc { return leftDisc < rightDisc }
+            let leftIndex = lhs.indexNumber ?? .max
+            let rightIndex = rhs.indexNumber ?? .max
+            if leftIndex != rightIndex { return leftIndex < rightIndex }
+            return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
+        }
     }
 }

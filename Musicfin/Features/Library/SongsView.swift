@@ -7,6 +7,8 @@ struct SongsView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlaybackEngine.self) private var player
     @State private var query = ""
+    @State private var search = ServerTrackSearch()
+    @State private var isPreparingShuffle = false
 
     private typealias TrackSection = (key: String, tracks: [MediaItem])
     private var horizontalMargin: CGFloat {
@@ -17,7 +19,7 @@ struct SongsView: View {
         // 算出プロパティのままだと行を作るたびに全曲を並べ直すので、評価 1 回につき一度だけ作って配る。
         // 区分の頭文字は作品名から採るため、並びの基準も作品名に合わせる（仕様 1.1 章）。
         // サーバーの SortName 順のままだと B → T → C のように区分が前後して見える。
-        let tracks = LibrarySort.title.sort(library.tracks.matching(query))
+        let tracks = LibrarySort.title.sort(search.merged(library.tracks.matching(query), query: query))
         let sections = LibrarySectionIndex.sections(from: tracks)
         ScrollViewReader { proxy in
             list(tracks: tracks, sections: sections)
@@ -34,17 +36,21 @@ struct SongsView: View {
         .libraryNavigationMargins(horizontalMargin)
         .overlay { status(hasMatches: !tracks.isEmpty) }
         .task { await library.loadTracks() }
+        .task(id: query) {
+            let found = await ServerTrackSearch.load(query: query) { try await library.searchTracks(query: $0) }
+            if let found { search = found }
+        }
     }
 
     private func list(tracks: [MediaItem], sections: [TrackSection]) -> some View {
         List {
-            if !library.tracks.isEmpty {
+            if !library.tracks.isEmpty || !tracks.isEmpty {
                 TrackListActions(
                     play: { player.play(items: tracks, startingAt: 0) },
-                    shuffle: { player.play(items: tracks, startingAt: 0, shuffled: true) },
+                    shuffle: { shuffle(tracks) },
                     listInsets: horizontalMargin
                 )
-                .disabled(tracks.isEmpty)
+                .disabled(tracks.isEmpty || isPreparingShuffle)
             }
 
             ForEach(sections, id: \.key) { section in
@@ -113,11 +119,36 @@ struct SongsView: View {
         .frame(width: 16)
     }
 
+    private func shuffle(_ displayed: [MediaItem]) {
+        // 絞り込み中は、見えている結果だけを混ぜる。
+        guard ServerTrackSearch.term(for: query).isEmpty else {
+            player.play(items: displayed, shuffled: true)
+            return
+        }
+        isPreparingShuffle = true
+        Task {
+            defer { isPreparingShuffle = false }
+            // 読み込み済みの分を混ぜても先頭の曲しか流れないので、サーバーに全曲から選ばせる。
+            var drawn: [MediaItem] = []
+            do {
+                drawn = try await library.fetchRandomTracks()
+            } catch is CancellationError {
+                return
+            } catch {
+                // 通信できないときは、下で読み込み済みの分を使う。
+            }
+            player.play(items: drawn.isEmpty ? displayed : drawn, shuffled: true)
+        }
+    }
+
     @ViewBuilder
     private func status(hasMatches: Bool) -> some View {
-        if !library.tracks.isEmpty, !hasMatches {
+        if !hasMatches, search.isPending(query) {
+            // サーバーの応答前に「該当なし」と言い切らない。
+            ProgressView()
+        } else if !library.tracks.isEmpty, !hasMatches {
             ContentUnavailableView.search(text: query)
-        } else if library.tracks.isEmpty {
+        } else if library.tracks.isEmpty, !hasMatches {
             switch library.tracksState {
             case .idle, .loading: ProgressView()
             case .failed(let message):
@@ -161,9 +192,10 @@ private struct SongListRow: View {
                 Button {
                     Task { await library.toggleFavorite(track) }
                 } label: {
+                    // 検索結果の写しは切り替えで書き換わらないので、ストアに今の値を聞く。
                     Label(
-                        track.isFavorite ? "お気に入りから削除" : "お気に入りに追加",
-                        systemImage: track.isFavorite ? "heart.slash" : "heart"
+                        library.isFavorite(for: track) ? "お気に入りから削除" : "お気に入りに追加",
+                        systemImage: library.isFavorite(for: track) ? "heart.slash" : "heart"
                     )
                 }
             }
@@ -177,5 +209,38 @@ private struct SongListRow: View {
                 trailing: horizontalMargin
             )
         )
+    }
+}
+
+/// 取得済みの一覧の絞り込みに足す、サーバー側の検索結果。まだ読み込んでいない曲も見つかるようにする。
+struct ServerTrackSearch {
+    private var term = ""
+    private var results: [MediaItem] = []
+
+    static func term(for query: String) -> String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// 今の入力に対する応答がまだ届いていない。
+    func isPending(_ query: String) -> Bool {
+        let current = Self.term(for: query)
+        return !current.isEmpty && current != term
+    }
+
+    /// 手元の一致はアーティスト名でも引けるので残し、サーバーだけが見つけた曲を後ろへ足す。
+    func merged(_ local: [MediaItem], query: String) -> [MediaItem] {
+        // 前の入力への応答を、今の入力の結果として混ぜない。
+        guard Self.term(for: query) == term else { return local }
+        var known = Set(local.map(\.id))
+        return local + results.filter { known.insert($0.id).inserted }
+    }
+
+    /// 入力のたびに呼ぶ。次の入力で取り消されたときは nil を返し、今の表示を変えない。
+    static func load(query: String, fetch: (String) async throws -> [MediaItem]) async -> Self? {
+        let term = term(for: query)
+        guard !term.isEmpty else { return Self() }
+        // 打つたびに問い合わせない。
+        do { try await Task.sleep(for: .milliseconds(300)) } catch { return nil }
+        // 通信できないときは、手元の絞り込みだけを見せる。
+        let found = (try? await fetch(term)) ?? []
+        return Task.isCancelled ? nil : Self(term: term, results: found)
     }
 }

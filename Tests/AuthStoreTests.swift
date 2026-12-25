@@ -105,11 +105,9 @@ struct AuthStoreTests {
         fixture.tokens.failToSave()
         let store = await fixture.makeConnectedStore()
         let message = AuthStore.StorageError.tokenSaveFailed.localizedDescription
-
         await store.signIn(username: "alice", password: "pw")
         expectNotSignedIn(store, fixture)
         expect(store.lastError == message, "保存の失敗を伝える")
-
         store.startQuickConnect()
         expect(store.lastError == nil, "開始時に前回のエラーを消す")
         await store.waitForQuickConnectTask()
@@ -122,14 +120,18 @@ struct AuthStoreTests {
     private static func signsInRestoresAndSignsOut(_ fixture: Fixture) async {
         let store = await fixture.makeSignedInStore()
         expectSignedIn(store, fixture)
-
         let restored = fixture.makeStore()
         restored.restoreSession()
         expectSignedIn(restored, fixture)
         expect(restored.client == store.client, "同じ端末 ID と認証情報で復元する")
         expect(restored.client?.deviceID == fixture.defaults.string(forKey: "device.id"), "端末 ID を保存する")
         restored.signOut()
+        restored.signOut()
         expectNotSignedIn(restored, fixture)
+        // 端末の状態は通信を待たずに戻すので、サーバーのトークンの無効化は後から届く。
+        await wait("サーバーからもログアウトする") { fixture.server.count("/Sessions/Logout") > 0 }
+        let headers = fixture.server.requests("/Sessions/Logout").map { $0.value(forHTTPHeaderField: "Authorization") }
+        expect(headers == [store.client?.authorizationHeader], "ログアウトは元の認証情報で 1 回だけ送る")
         let signedOut = store.client.map { JellyfinClient(serverURL: $0.serverURL, deviceID: $0.deviceID) }
         expect(restored.client == signedOut, "ログアウト後も接続先と端末 ID は保つ")
         let relaunched = fixture.makeStore()
@@ -313,7 +315,6 @@ struct AuthStoreTests {
         store.signOut()
         expect(tokens.token == "token-1" && store.lastError == nil, "トークンが残っても現在は伝えない")
         expect(store.state == .signedOut && store.client?.isAuthenticated == false, "それでもログアウトする")
-
         let relaunched = makeStore()
         relaunched.restoreSession()
         expect(relaunched.state == .signedOut && relaunched.client == nil, "残ったトークンでは復元しない")
@@ -341,9 +342,7 @@ struct AuthStoreTests {
         let polled = fixture.server.requests(Fixture.poll)
         expect(polled.count == polls, "確認の回数: \(polled.count)", line: line)
         for request in polled {
-            let components = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
-            expect(request.httpMethod == "GET", "確認は GET", line: line)
-            expect(components?.queryItems == [.init(name: "secret", value: secret)], "確認に使う秘密", line: line)
+            expect(request.httpMethod == "GET" && request.url?.query() == "secret=\(secret)", "確認の要求", line: line)
         }
         let exchanged = fixture.server.requests(Fixture.exchange)
         expect(exchanged.count == exchanges, "交換の回数: \(exchanged.count)", line: line)

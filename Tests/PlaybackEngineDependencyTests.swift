@@ -56,13 +56,13 @@ extension PlaybackEngineTests {
         ]
         for other in others {
             let rig = Rig(account: account)
-            rig.engine.play(items: tracks(["A", "B"]))
+            rig.engine.play(items: tracks(["A", "B", "D"]))
             await rig.settle()
             rig.driver.tick(7)
-            // 次の曲の解決が古いサーバーで止まったまま、接続先が変わる。
-            rig.resolver.gated = ["B"]
-            rig.engine.playNext()
-            await rig.resolver.waitForRequest("B")
+            // 選んだ曲の解決が古いサーバーで止まったまま、接続先が変わる。
+            rig.resolver.gated = ["D"]
+            rig.engine.play(at: 2)
+            await rig.resolver.waitForRequest("D")
             let stale = rig.engine.loadTask
             let client = RecordingReportingClient()
             rig.engine.configureDependencies(
@@ -121,12 +121,19 @@ extension PlaybackEngineTests {
         await rig.settle()
         expect(rig.resolver.takeQualities() == ["A lossless", "B lossless"], "Wi-Fi must use its own quality")
 
+        let audible = rig.driver.currentItemHandle
+        let stale = rig.driver.items[1].handle
         rig.driver.calls = []
         rig.network.setCellular(true)
         await rig.settle()
+        expect(rig.resolver.takeQualities() == ["B saver"], "a path change must renew only the queued track")
+        expect(rig.driver.ids == ["A", "B"] && !rig.driver.tracked.contains(stale), "the old lookahead must go")
         expect(
-            rig.resolver.takeQualities().isEmpty && rig.driver.calls.isEmpty && rig.driver.ids == ["A", "B"],
-            "a path change must not replace the audible or queued tracks")
+            rig.driver.currentItemHandle == audible && rig.driver.calls.isEmpty,
+            "a path change must not touch the audible track")
+        rig.network.setCellular(true)
+        await rig.settle()
+        expect(rig.resolver.takeQualities().isEmpty, "the same path must not resolve again")
         rig.driver.end()
         rig.driver.advance()
         await rig.settle()
@@ -134,11 +141,56 @@ extension PlaybackEngineTests {
         expect(rig.resolver.takeQualities() == ["C saver"], "the next lookahead must use the cellular quality")
         rig.engine.playNext()
         await rig.settle()
-        expect(rig.resolver.takeQualities() == ["C saver", "D saver"], "a new load must use the cellular quality")
+        expect(rig.resolver.takeQualities() == ["D saver"], "a skip must reuse C and only look ahead to D")
 
         rig.network.setCellular(false)
+        await rig.settle()
+        expect(rig.resolver.takeQualities() == ["D lossless"], "returning to Wi-Fi must renew the lookahead")
         rig.engine.play(at: 0)
         await rig.settle()
         expect(rig.resolver.takeQualities() == ["A lossless", "B lossless"], "returning to Wi-Fi must restore quality")
+        await renewsLookaheadForSettings(rig, settings)
+    }
+
+    /// 設定画面での変更は、鳴っている曲を止めずに次の曲から効く。
+    private static func renewsLookaheadForSettings(_ rig: Rig, _ settings: PlaybackSettings) async {
+        let audible = rig.driver.currentItemHandle
+        // 監視は 1 度の変化で終わるので、続けて変えても追えることまで確かめる。
+        for quality in [StreamQuality.high, .saver] {
+            settings.wifiQuality = quality
+            await waitUntil("\(quality) must be observed") { rig.engine.lookaheadQuality == quality }
+            await rig.settle()
+            expect(rig.resolver.takeQualities() == ["B \(quality.rawValue)"], "only the lookahead must be renewed")
+            expect(rig.driver.ids == ["A", "B"], "the renewed track must be queued once: \(rig.driver.ids)")
+            expect(rig.driver.currentItemHandle == audible && rig.driver.rate == 1, "the audible track must survive")
+        }
+        // 使っていない回線の音質は、次の曲に影響しない。
+        settings.cellularQuality = .lossless
+        for _ in 0..<50 { await Task.yield() }
+        await rig.settle()
+        expect(rig.resolver.takeQualities().isEmpty, "the other path's quality must not matter")
+
+        // 解決中の先読みは古い音質のものなので、後から届いても積まない。
+        rig.resolver.gated = ["B"]
+        settings.wifiQuality = .high
+        await waitUntil("the change must be observed") { rig.engine.lookaheadQuality == .high }
+        let stale = rig.engine.lookaheadTask
+        settings.wifiQuality = .lossless
+        await waitUntil("the second change must be observed") { rig.engine.lookaheadQuality == .lossless }
+        rig.resolver.open()
+        await stale?.value
+        await rig.settle()
+        expect(rig.driver.ids == ["A", "B"], "a stale quality must not be queued twice: \(rig.driver.ids)")
+
+        // 曲末で昇格を待っている曲を外すと、継ぎ目が途切れる。
+        let next = rig.driver.items[1].handle
+        rig.driver.end()
+        rig.network.setCellular(true)
+        settings.cellularQuality = .saver
+        for _ in 0..<50 { await Task.yield() }
+        rig.driver.advance()
+        await rig.settle()
+        expect(rig.driver.currentItemHandle == next, "a pending promotion must stay gapless")
+        expect(rig.resolver.takeQualities().last == "C saver", "the following track must use the new quality")
     }
 }

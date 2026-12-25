@@ -171,9 +171,7 @@ struct FavoritesSyncTests {
             serverURL: URL(string: "https://example.invalid")!, deviceID: "device", userID: user, accessToken: user)
     }
 
-    private static func makeFavorites(_ count: Int) -> FavoriteServer {
-        FavoriteServer(ids(0..<count).map { item($0) })
-    }
+    private static func makeFavorites(_ count: Int) -> FavoriteServer { .init(ids(0..<count).map { item($0) }) }
 
     /// 画面と同じ絞り込みをした一覧。重複も見落とさないよう、集合ではなく並びごと比べる。
     private static func shown(_ store: LibraryStore) -> [String] {
@@ -271,28 +269,30 @@ struct FavoritesSyncTests {
             server.set("playlist", [song, other, song, song])
             server.gate("set#1")
             let store = makeStore(server)
-            let feeds: [LibraryFeed] = [.tracks, .recentlyPlayedTracks] + (original ? [.favoriteTracks] : [])
+            let feeds: [LibraryFeed] = [.tracks, .recentlyPlayedTracks, .favoriteTracks]
             for feed in feeds { await store.loadFeed(feed) }
             await store.tracks(for: item("album", type: .musicAlbum))
             await store.tracks(for: item("playlist", type: .playlist))
 
-            func check(_ value: Bool, _ step: String) {
+            // 元から未登録の曲は、登録が確定するまでお気に入りの一覧に無い。
+            func check(_ value: Bool, _ step: String, listed: Bool) {
                 let lists = feeds.map { store.page(for: $0).items } + Array(store.tracksByContainer.values)
                 let copies = lists.flatMap { $0 }.filter { $0.id == "song" }
-                expect(copies.count == feeds.count + 4, "\(step): \(copies.count) copies")
+                expect(copies.count == feeds.count + (listed ? 4 : 3), "\(step): \(copies.count) copies")
                 // 期待値と丸ごと比べ、再生回数などの巻き添えの消失も捕まえる。
                 expect(copies.allSatisfy { $0 == item("song", favorite: value) }, "\(step): \(copies)")
                 expect(lists.flatMap { $0 }.filter { $0.id == "other" }.allSatisfy { $0 == other }, step)
                 // 詳細画面は読み込んだ時点の写しを持ち続けるので、古い写しからでも今の値が引けること。
                 expect(store.isFavorite(for: song) == value && store.isFavorite(for: other) == original, step)
             }
-            check(original, "before")
+            check(original, "before", listed: original)
             let toggle = Task { await store.toggleFavorite(song) }
             await server.waitUntilHeld("set#1")
-            check(!original, "optimistic")
+            check(!original, "optimistic", listed: original)
             server.release("set#1", failing: fails)
             await toggle.value
-            check(fails ? original : !original, "settled, failing: \(fails)")
+            check(fails ? original : !original, "settled, failing: \(fails)", listed: original || !fails)
+            expect((store.favoriteErrorMessage != nil) == fails, "a failure must be reported: \(fails)")
         }
     }
 

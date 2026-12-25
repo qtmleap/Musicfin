@@ -7,9 +7,16 @@ final class PerformanceLoadUITests: StubUITestCase {
 
     /// アプリが 1 回に要求するアルバムと曲の件数。
     private static let pageSize = 100
-    /// 端数の無い件数で終わる語にすると、絞り込み前の先頭に無い曲だけが結果の先頭に来て、古い表示と見分けられる。
+    /// 操作 1 回の所要（ms）の上限。XCUITest の遅れだけで 1〜3 秒掛かるため、製品としての目標値ではなく、
+    /// 画面が固まるほどの後退だけを拾う値にしている。目標値との比較は記録した数値で行う。
+    private static let medianCeiling = 6_000.0
+    /// 最後の 1 文字で結果の先頭が入れ替わる組にして、打つ前の古い表示を完了と数えないようにする。
     private static let broadTerm = "Undertow "
     private static let narrowTerm = "Undertow 1"
+
+    /// 既定の `.fast` は 1 回に 15 行ほどしか進まない。約 65 行進み、かつ短すぎて無視されない速さを実測で選んだ
+    /// （12,000 では操作として認識されなかった）。
+    private static let fling = XCUIGestureVelocity(rawValue: 7_000)
 
     private let clock = ContinuousClock()
     private var latencies: [String: [Double]] = [:]
@@ -38,9 +45,11 @@ final class PerformanceLoadUITests: StubUITestCase {
         let songRequests = itemRequestCount
         openLibrary("library.songs")
         require(songRows.firstMatch, "曲が並ばなかった")
-        measure(metrics: [XCTOSSignpostMetric.scrollingAndDecelerationMetric] + resourceMetrics, options: options()) {
+        var metrics = [XCTOSSignpostMetric.scrollingAndDecelerationMetric] + resourceMetrics
+        if #available(iOS 26, *) { metrics.append(XCTHitchMetric(application: app)) }
+        measure(metrics: metrics, options: options()) {
             // 上へ戻さず続きへ送り、どの周回にも次ページの取得と並べ直しを含める。
-            for _ in 0..<5 { app.swipeUp(velocity: .fast) }
+            for _ in 0..<5 { app.swipeUp(velocity: Self.fling) }
         }
 
         let pages = itemRequestCount - songRequests
@@ -60,18 +69,21 @@ final class PerformanceLoadUITests: StubUITestCase {
         try launchApp()
         signInToStub()
         let albums = server.library.albums.reversed().map(\.id)
+        let home = anyElement(prefix: "home.top-pick.")
+        let library = app.buttons["library.songs"]
 
         measure(metrics: [XCTClockMetric()] + resourceMetrics, options: options()) {
             for _ in 0..<2 {
                 switchTab(to: "New", showing: anyElement(prefix: "album.card."))
-                // 代役は Instant Mix を持たないので、ラジオは失敗の案内が出るまでを 1 回の表示とする。
-                switchTab(to: "Radio", showing: element("radio.error"))
-                switchTab(to: "Library", showing: element("library.songs"))
+                switchTab(to: "Radio", showing: anyElement(prefix: "radio.track."))
+                switchTab(to: "Library", showing: library)
                 switchTab(to: "Search", showing: element("search.root"))
                 // 検索タブの間は他のタブが畳まれるので、残っている直前のタブを経由して戻る。
-                switchTab(to: "Library", showing: element("library.songs"))
-                switchTab(to: "Home", showing: anyElement(prefix: "home.top-pick."))
+                switchTab(to: "Library", showing: library)
+                switchTab(to: "Home", showing: home)
             }
+            // 何も起きない操作の所要を並べて残し、上の値に含まれる XCUITest 自体の遅れを見積もれるようにする。
+            record("tab.control", { app.tabBars.buttons["Home"].tap() }, until: { home.exists })
 
             selectTab("New")
             for offset in 0..<3 {
@@ -83,6 +95,7 @@ final class PerformanceLoadUITests: StubUITestCase {
             cycle += 1
         }
 
+        // 捨てられる 1 周目も含めた 4 周分。
         XCTAssertEqual(latencies["tab"]?.count, 48)
         XCTAssertEqual(latencies["album.first"]?.count, 12)
         XCTAssertEqual(latencies["album.revisit"]?.count, 12)
@@ -95,11 +108,14 @@ final class PerformanceLoadUITests: StubUITestCase {
     func testLargeLibrarySearchAndLocalFilterTelemetry() throws {
         let expected = try XCTUnwrap(server.library.tracksByName.first { $0.name.hasPrefix(Self.narrowTerm) })
         let topSong = try XCTUnwrap(server.library.tracksByName.first)
+        let lastSong = try XCTUnwrap(server.library.tracksByName.last)
         try launchApp()
         signInToStub()
         // 絞り込みは取得済みの曲だけを対象にするので、先に 2,500 曲すべてを読み込む。
         openLibrary("library.songs")
         loadSongs(pages: server.library.tracksByName.count / Self.pageSize)
+        // 要求の数だけでは表示への反映まで分からないので、並びの最後の曲が出ることで全件を確かめる。
+        scroll(upTo: 6, until: { songRow(lastSong.name).exists })
 
         measure(metrics: [XCTClockMetric()] + resourceMetrics, options: options()) {
             selectTab("Search")
@@ -108,7 +124,7 @@ final class PerformanceLoadUITests: StubUITestCase {
             let result = element("search.result.Audio.\(expected.id)")
             record("search.server", { type("1") }, until: { self.itemRequestCount > requests && result.exists })
             record("search.empty", { type("qq") }, until: { self.element("search.empty").exists })
-            clearSearch()
+            endSearch()
             waitUntil("検索を消しても入力前の画面へ戻らなかった") { !self.element("search.empty").exists }
 
             selectTab("Library")
@@ -116,7 +132,7 @@ final class PerformanceLoadUITests: StubUITestCase {
             let row = songRow(expected.name)
             record("filter.local", { type("1") }, until: { row.exists })
             record("filter.empty", { type("qq") }, until: { self.songRows.count == 0 })
-            clearSearch()
+            endSearch()
             require(songRow(topSong.name), "絞り込みを消しても全曲へ戻らなかった")
         }
 
@@ -155,9 +171,13 @@ final class PerformanceLoadUITests: StubUITestCase {
             }
         }
 
-        XCTAssertTrue(server.requests.contains { $0.path.hasSuffix("/Lyrics") }, "歌詞を取得していない")
+        // 計測した切り替えが、全行を組んだ歌詞を相手にしていたことを確かめる。
+        lyrics.tap()
+        require(element("lyrics.line.\(server.library.lyricLineCount - 1)"), "歌詞の最終行が無い")
         requirePlaybackProgress()
-        report("queue-lyrics", notes: ["lyricLines=\(server.library.lyricLineCount)"])
+        report(
+            "queue-lyrics",
+            notes: ["queuedSongs>=\(Self.pageSize * 3)", "lyricLines=\(server.library.lyricLineCount)"])
     }
 
     // MARK: - 計測
@@ -190,6 +210,7 @@ final class PerformanceLoadUITests: StubUITestCase {
     }
 
     /// 数値を結果とログの両方に残す。`measure` の値には、操作ごとの内訳が無い。
+    /// 上限は中央値にだけ掛ける。最大値は相乗りした他の処理で跳ねるので、性能の後退と区別できない。
     @MainActor
     private func report(_ scenario: String, notes: [String] = []) {
         let lines = latencies.sorted { $0.key < $1.key }.map { name, values in
@@ -204,20 +225,30 @@ final class PerformanceLoadUITests: StubUITestCase {
         attachment.name = "telemetry-\(scenario)"
         attachment.lifetime = .keepAlways
         add(attachment)
+        for (name, values) in latencies {
+            XCTAssertLessThan(values.sorted()[values.count / 2], Self.medianCeiling, "\(name) が遅すぎる")
+        }
     }
 
     // MARK: - 操作
 
     @MainActor
     private func switchTab(to title: String, showing marker: XCUIElement) {
-        record("tab", { selectTab(title) }, until: { marker.exists })
+        let tab = app.tabBars.buttons[title]
+        // `selectTab` は存在の待機だけで約 1 秒掛かり、切り替えの所要を隠す。畳まれたバーを開く分も計測の外で済ませる。
+        if !tab.exists {
+            app.tabBars.buttons.firstMatch.tap()
+            require(tab, "\(title) タブが無い")
+        }
+        record("tab", { tab.tap() }, until: { marker.exists })
     }
 
     @MainActor
     private func openAlbum(_ id: String, recording name: String) {
-        let card = element("album.card.\(id)")
-        scroll(upTo: 6, until: { card.exists && card.isHittable })
-        let play = element("album.play")
+        let card = app.buttons["album.card.\(id)"]
+        // 速く流すと目的の作品を通り過ぎ、下へしか送らないので戻れない。
+        scroll(upTo: 10, velocity: .slow, until: { card.exists && card.isHittable })
+        let play = app.buttons["album.play"]
         // 再生ボタンは収録曲が揃うまで無効なので、見出しだけの途中の画面を完了と数えない。
         record(name, { card.tap() }, until: { play.exists && play.isEnabled })
         goBack()
@@ -242,6 +273,17 @@ final class PerformanceLoadUITests: StubUITestCase {
         app.searchFields.firstMatch.typeText(text)
     }
 
+    /// 消しただけではキーボードがタブバーを覆ったままで、次のタブを押しても届かない。
+    /// 空の欄では return も効かないので、「閉じる」で入力を終える。
+    @MainActor
+    private func endSearch() {
+        clearSearch()
+        let close = app.buttons["Close"].firstMatch
+        require(close, "検索を閉じられない")
+        close.tap()
+        waitUntil("キーボードが残った") { !self.app.keyboards.firstMatch.exists }
+    }
+
     /// 末尾が見えるたびに 1 ページ読むので、届いた要求の数を見ながら送る。
     @MainActor
     private func loadSongs(pages: Int) {
@@ -252,11 +294,12 @@ final class PerformanceLoadUITests: StubUITestCase {
 
     @MainActor
     private func scroll(
-        upTo limit: Int, until condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line
+        upTo limit: Int, velocity: XCUIGestureVelocity = fling, until condition: () -> Bool,
+        file: StaticString = #filePath, line: UInt = #line
     ) {
         for _ in 0..<limit {
             if condition() { return }
-            app.swipeUp(velocity: .fast)
+            app.swipeUp(velocity: velocity)
         }
         XCTAssertTrue(condition(), "送り切っても目的の位置に届かなかった", file: file, line: line)
     }

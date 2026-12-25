@@ -27,8 +27,13 @@ struct LoginView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 32) {
-                hero
+            VStack(spacing: isConnected ? 16 : 32) {
+                // 認証の段階はキーボードと同時に使うので、看板を畳んで入力と 2 つの入口を上に収める。
+                if isConnected {
+                    compactHero
+                } else {
+                    hero
+                }
                 VStack(alignment: .leading, spacing: 24) {
                     if isConnected {
                         authenticationStep
@@ -44,12 +49,20 @@ struct LoginView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             // 文言は言語とサーバー応答で変わるので、UI テストは識別子で掴む。
                             .accessibilityIdentifier("login.error")
+                    } else if let notice = auth.sessionExpiredMessage {
+                        // 401 で戻された理由が分からないと、突然ログアウトしたように見える。
+                        // 次の操作が失敗したら新しい理由だけを見せたいので、エラーと同じ場所を譲り合う。
+                        Label(notice, systemImage: "clock.badge.exclamationmark")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("login.session-expired")
                     }
                 }
             }
             .frame(maxWidth: 480)
             .padding(.horizontal, 24)
-            .padding(.vertical, 40)
+            .padding(.vertical, isConnected ? 12 : 40)
             .frame(maxWidth: .infinity)
         }
         // 採用されたブラウズ画面と同じ背景を共有し、ログイン前後の色調を揃える。
@@ -70,14 +83,27 @@ struct LoginView: View {
         }
     }
 
+    private func appMark(size: CGFloat) -> some View {
+        Image(systemName: "music.note")
+            .font(.system(size: size * 0.46, weight: .semibold))
+            .foregroundStyle(.tint)
+            .frame(width: size, height: size)
+            .compatibleGlass(in: .rect(cornerRadius: size * 0.27))
+            .accessibilityHidden(true)
+    }
+
+    private var compactHero: some View {
+        HStack(spacing: 12) {
+            appMark(size: 44)
+            Text("Musicfin")
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
     private var hero: some View {
         VStack(spacing: 16) {
-            Image(systemName: "music.note")
-                .font(.system(size: 44, weight: .semibold))
-                .foregroundStyle(.tint)
-                .frame(width: 96, height: 96)
-                .compatibleGlass(in: .rect(cornerRadius: 26))
-                .accessibilityHidden(true)
+            appMark(size: 96)
             Text("Musicfin")
                 .font(.largeTitle.bold())
                 .accessibilityAddTraits(.isHeader)
@@ -98,19 +124,23 @@ struct LoginView: View {
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 8) {
                 Text("サーバー URL").font(.subheadline.weight(.medium))
-                TextField("https://jellyfin.example.com", text: $serverURL)
-                    .textContentType(.URL)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .focused($focusedField, equals: .server)
-                    .padding(16)
-                    .background(.background, in: .rect(cornerRadius: 14))
-                    .accessibilityLabel("サーバー URL")
-                    .accessibilityIdentifier("login.server-url")
-                    .disabled(isBusy)
-                    .onSubmit { connect() }
+                // 文字列をそのまま渡すと Markdown と解釈され、例の URL が青いリンクになる。
+                TextField(
+                    "サーバー URL", text: $serverURL,
+                    prompt: Text(verbatim: "https://jellyfin.example.com")
+                )
+                .textContentType(.URL)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.go)
+                .focused($focusedField, equals: .server)
+                .padding(16)
+                .modifier(LoginFieldSurface())
+                .accessibilityLabel("サーバー URL")
+                .accessibilityIdentifier("login.server-url")
+                .disabled(isBusy)
+                .onSubmit { connect() }
             }
             Button(action: connect) {
                 HStack {
@@ -126,15 +156,22 @@ struct LoginView: View {
     }
 
     private var authenticationStep: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            VStack(alignment: .leading, spacing: 8) {
-                Label(auth.serverName ?? String(localized: "Jellyfin サーバー"), systemImage: "checkmark.circle.fill")
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(
+                        auth.serverName ?? String(localized: "Jellyfin サーバー"), systemImage: "checkmark.circle.fill"
+                    )
                     .font(.headline)
-                Text(auth.client?.serverURL.absoluteString ?? serverURL)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    Text(auth.client?.serverURL.absoluteString ?? serverURL)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
                 Button("サーバーを変更") {
                     cancelQuickConnect()
                     auth.lastError = nil
@@ -153,7 +190,7 @@ struct LoginView: View {
     }
 
     private var credentials: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("ログイン")
                 .font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
@@ -176,7 +213,7 @@ struct LoginView: View {
                     .accessibilityIdentifier("login.password")
                     .onSubmit { signIn() }
             }
-            .background(.background, in: .rect(cornerRadius: 14))
+            .modifier(LoginFieldSurface())
             Button(action: signIn) {
                 HStack {
                     if isBusy { ProgressView() }
@@ -216,9 +253,6 @@ struct LoginView: View {
                 Button("キャンセル", action: cancelQuickConnect)
                     .compatibleGlassButton()
             } else {
-                Text("パスワードを入力せずにログイン")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
                 Button {
                     guard !isBusy else { return }
                     focusedField = nil
@@ -263,6 +297,19 @@ struct LoginView: View {
     private func cancelQuickConnect() {
         auth.cancelQuickConnect()
         isQuickConnecting = false
+    }
+}
+
+/// 入力欄の面。画面の地と同じ色だとライトで欄の境界が消えるので、一段違う色と細い縁で示す。
+private struct LoginFieldSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 14))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14)
+                    .strokeBorder(Color(.separator), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
     }
 }
 

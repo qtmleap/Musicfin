@@ -8,6 +8,8 @@ struct AlbumGridView: View {
     let title: String
     var albums: [MediaItem]?
     var feed: LibraryFeed?
+    /// ジャンルから開くときは、その分類のアルバムをこの画面が取得する。
+    var genreID: String?
     /// タブの入口だけ画面名を出し、ライブラリから開く一覧の配置は保つ。
     var isTabRoot = false
 
@@ -19,11 +21,23 @@ struct AlbumGridView: View {
     @State private var order: LibrarySort?
     /// 収録曲を集めている間は二重に押させない。アルバム数だけ問い合わせが走るので時間がかかる。
     @State private var isPreparing = false
+    @State private var genreAlbums: [MediaItem]?
+    @State private var genreError: String?
 
     private var activeFeed: LibraryFeed? { isTabRoot ? .recentlyAdded : feed }
     private var source: [MediaItem] {
         if let activeFeed { return library.page(for: activeFeed).items }
+        if genreID != nil { return genreAlbums ?? [] }
         return albums ?? catalog.items
+    }
+    /// ライブラリ全体を出している。読み込み済みのページは一部でしかない。
+    private var browsesCatalog: Bool { activeFeed == nil && albums == nil && genreID == nil }
+    private var showsRecentlyAdded: Bool { activeFeed == .recentlyAdded }
+    private var sortOptions: [LibrarySort] {
+        showsRecentlyAdded ? [.recentlyAdded, .title, .artist, .year] : [.title, .artist, .year]
+    }
+    private var selectedOrder: Binding<LibrarySort> {
+        Binding(get: { order ?? (showsRecentlyAdded ? .recentlyAdded : .title) }, set: { order = $0 })
     }
     private var items: [MediaItem] {
         let filtered = source.matching(query)
@@ -42,9 +56,7 @@ struct AlbumGridView: View {
         }
         .background(AppBackdrop())
         .prefetchArtwork(source, size: 200)
-        .modifier(
-            AlbumGridChildNavigationTitle(title: title, usesPadPresentation: usesPadPresentation, isTabRoot: isTabRoot)
-        )
+        .modifier(AlbumGridChildNavigationTitle(title: title, isTabRoot: isTabRoot))
         .librarySearchable(
             text: $query,
             prompt: "検索",
@@ -54,13 +66,6 @@ struct AlbumGridView: View {
         .libraryNavigationMargins(usesPadPresentation ? 34.5 : 20)
         .toolbar {
             if usesPadPresentation {
-                if !isTabRoot {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Text(title)
-                            .font(.largeTitle.bold())
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !isTabRoot {
                         Button {
@@ -81,8 +86,8 @@ struct AlbumGridView: View {
                         .accessibilityLabel("シャッフル")
                     }
                     Menu {
-                        Picker("並べ替え", selection: Binding(get: { order ?? .title }, set: { order = $0 })) {
-                            ForEach([LibrarySort.title, .artist, .year], id: \.self) { option in
+                        Picker("並べ替え", selection: selectedOrder) {
+                            ForEach(sortOptions, id: \.self) { option in
                                 Text(option.label).tag(option)
                             }
                         }
@@ -91,20 +96,13 @@ struct AlbumGridView: View {
                             .foregroundStyle(Color.primary)
                     }
                     .accessibilityLabel("並べ替え")
-                    Menu {
-                        Button("情報", systemImage: "info.circle") {}
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .foregroundStyle(Color.primary)
-                    }
-                    .accessibilityLabel("その他")
                 }
             } else {
-                LibrarySortMenu(
-                    order: Binding(get: { order ?? .title }, set: { order = $0 }), options: [.title, .artist, .year])
+                LibrarySortMenu(order: selectedOrder, options: sortOptions)
             }
         }
         .tabNavigationTitle(Text(title), isEnabled: isTabRoot)
+        .task(id: genreID) { await loadGenre() }
     }
 
     private var phoneGrid: some View {
@@ -112,15 +110,14 @@ struct AlbumGridView: View {
             let metrics = AlbumGridMetrics(width: geometry.size.width)
             ScrollView {
                 LazyVStack(spacing: 0) {
+                    // 上端へ固定すると帯の地が画面名を覆うので、一覧と一緒に流す。
+                    if !isTabRoot, !items.isEmpty {
+                        albumActions
+                    }
                     albumGrid(columns: metrics.gridItems, size: metrics.size, horizontalMargin: 20)
                     pagination
                 }
                 .padding(.top, 14)
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if !isTabRoot, !items.isEmpty {
-                    albumActions
-                }
             }
             .overlay { emptyOverlay }
         }
@@ -134,8 +131,7 @@ struct AlbumGridView: View {
         )
         .disabled(isPreparing)
         .padding(.horizontal, 20)
-        .padding(.vertical, 10)
-        .background(.bar)
+        .padding(.bottom, 16)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("library.albums.actions")
     }
@@ -184,7 +180,7 @@ struct AlbumGridView: View {
         // 絞り込み中に次ページを読み続けると一覧が飛ぶので、全件表示のときだけ継ぎ足す。
         if query.isEmpty, let activeFeed {
             LibraryFeedLoader(feed: activeFeed)
-        } else if albums == nil, query.isEmpty {
+        } else if browsesCatalog, query.isEmpty {
             if let message = catalog.errorMessage {
                 LoadErrorView(message: message) { await loadNext() }
             } else if !catalog.isComplete, catalog.needsManualContinuation {
@@ -198,9 +194,15 @@ struct AlbumGridView: View {
 
     @ViewBuilder
     private var emptyOverlay: some View {
-        if items.isEmpty, !query.isEmpty {
+        if genreID != nil, genreAlbums == nil {
+            if let genreError {
+                LoadErrorView(message: genreError) { await loadGenre() }
+            } else {
+                ProgressView()
+            }
+        } else if items.isEmpty, !query.isEmpty {
             ContentUnavailableView.search(text: query)
-        } else if items.isEmpty, albums != nil || catalog.isComplete {
+        } else if items.isEmpty, albums != nil || genreID != nil || catalog.isComplete {
             ContentUnavailableView("アルバムがありません", systemImage: "square.stack")
         }
     }
@@ -208,12 +210,35 @@ struct AlbumGridView: View {
     /// 一覧に出ているアルバムの全曲を対象にする（仕様 1.1 章）。
     private func play(shuffled: Bool) {
         let albums = items
+        // 全体を混ぜるときは読み込み済みのページに限らず、サーバーに全曲から選ばせる。
+        let drawsFromServer = shuffled && browsesCatalog && query.isEmpty
         isPreparing = true
         Task {
             defer { isPreparing = false }
-            let tracks = await library.tracks(forAll: albums)
+            var tracks: [MediaItem] = []
+            if drawsFromServer {
+                do {
+                    tracks = try await library.fetchRandomTracks()
+                } catch is CancellationError {
+                    return
+                } catch {
+                    // 取得できなければ、下で一覧に出ている分を使う。
+                }
+            }
+            if tracks.isEmpty { tracks = await library.tracks(forAll: albums) }
             guard !tracks.isEmpty else { return }
-            player.play(items: tracks, startingAt: 0, shuffled: shuffled)
+            player.play(items: tracks, shuffled: shuffled)
+        }
+    }
+
+    private func loadGenre() async {
+        guard let genreID else { return }
+        genreError = nil
+        do {
+            genreAlbums = try await library.fetchAlbums(genreID: genreID)
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            genreError = error.localizedDescription
         }
     }
 
@@ -225,7 +250,6 @@ struct AlbumGridView: View {
 
 private struct AlbumGridChildNavigationTitle: ViewModifier {
     let title: String
-    let usesPadPresentation: Bool
     let isTabRoot: Bool
 
     @ViewBuilder
@@ -235,8 +259,8 @@ private struct AlbumGridChildNavigationTitle: ViewModifier {
             content
         } else {
             content
-                .navigationTitle(usesPadPresentation ? "" : title)
-                .navigationBarTitleDisplayMode(usesPadPresentation ? .inline : .large)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.large)
         }
     }
 }

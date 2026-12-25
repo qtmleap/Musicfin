@@ -11,20 +11,27 @@ struct RadioView: View {
     var body: some View {
         Group {
             if catalog.isLoading, mix.isEmpty {
-                ProgressView("ステーションを作成中…")
-                    .accessibilityIdentifier("radio.loading")
+                centered {
+                    ProgressView("ステーションを作成中…")
+                        .accessibilityIdentifier("radio.loading")
+                }
             } else if let errorMessage = catalog.errorMessage, mix.isEmpty {
-                LoadErrorView(message: errorMessage) { await refresh() }
-                    .accessibilityIdentifier("radio.error")
+                centered {
+                    LoadErrorView(message: errorMessage) { await refresh() }
+                        .accessibilityIdentifier("radio.error")
+                        .padding(.horizontal, 20)
+                }
             } else if mix.isEmpty {
-                VStack {
-                    ContentUnavailableView(
-                        "再生できるステーションがありません",
-                        systemImage: "dot.radiowaves.left.and.right",
-                        description: Text("ライブラリに音楽を追加すると、ステーションを作成できます。")
-                    )
-                    .accessibilityIdentifier("radio.empty")
-                    if catalog.needsManualContinuation { continuation }
+                centered {
+                    VStack {
+                        ContentUnavailableView(
+                            "再生できるステーションがありません",
+                            systemImage: "dot.radiowaves.left.and.right",
+                            description: Text("ライブラリに音楽を追加すると、ステーションを作成できます。")
+                        )
+                        .accessibilityIdentifier("radio.empty")
+                        if catalog.needsManualContinuation { continuation }
+                    }
                 }
             } else {
                 List {
@@ -52,6 +59,12 @@ struct RadioView: View {
             await loadHomeAndMix()
         }
         .prefetchArtwork(mix, size: 48)
+    }
+
+    /// 読み込み中・失敗・空は画面の中央に置く。中身の大きさのままだと再試行が端へ寄り、帯に隠れる。
+    private func centered(@ViewBuilder content: () -> some View) -> some View {
+        content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func loadHomeAndMix() async {

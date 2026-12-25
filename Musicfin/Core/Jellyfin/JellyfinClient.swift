@@ -4,28 +4,30 @@ import os
 nonisolated enum JellyfinError: LocalizedError, Sendable {
     case invalidServerURL
     case invalidPathSegment
+    /// トークンが無効。ログインし直すまで、どの要求も通らない。
     case unauthorized
+    /// 権限不足。トークンは有効なので、ログインし直しても解消しない。
+    case forbidden
     case http(status: Int, body: String?)
     case decoding(underlying: String)
     case transport(underlying: String)
     case missingCredentials
 
+    /// 画面にそのまま出る文言。状態コードや応答の本文は利用者の助けにならず、サーバーの内部情報も混ざるので、
+    /// 詳細は `JellyfinClient` がログへ残し、ここには含めない。
     var errorDescription: String? {
         switch self {
         case .invalidServerURL:
             String(localized: "サーバーの URL が正しくありません。")
-        case .invalidPathSegment:
-            // ID はサーバーの応答から来るので、使えない ID は応答の異常として伝える。
+        case .invalidPathSegment, .decoding:
+            // ID はサーバーの応答から来るので、使えない ID も応答の異常として伝える。
             String(localized: "サーバーの応答を解釈できませんでした。")
         case .unauthorized:
             String(localized: "認証に失敗しました。再度ログインしてください。")
-        case .http(let status, let body):
-            String(localized: "サーバーがエラーを返しました (HTTP \(status))。")
-                + (body.map { "\n\($0)" } ?? "")
-        case .decoding(let underlying):
-            String(localized: "サーバーの応答を解釈できませんでした。") + "\n\(underlying)"
-        case .transport(let underlying):
-            String(localized: "サーバーに接続できませんでした。") + "\n\(underlying)"
+        case .forbidden, .http:
+            String(localized: "読み込めませんでした")
+        case .transport:
+            String(localized: "サーバーに接続できませんでした。")
         case .missingCredentials:
             String(localized: "サーバーへのログインが必要です。")
         }
@@ -114,11 +116,14 @@ nonisolated struct JellyfinClient: Sendable, Equatable {
     var accessToken: String?
     var userID: String?
     let transport: any JellyfinTransport
+    /// 送ったトークンがサーバーに拒否されたときに呼ばれる。401 は取得・報告のどこでも起こるので、
+    /// 呼び出し側ごとに判定を求めず、送受信の 1 か所から伝える。
+    var onUnauthorized: (@Sendable () -> Void)?
 
     static let clientName = "Musicfin"
     static let clientVersion = "0.1.0"
 
-    private static let logger = Logger(subsystem: "jp.qleap.musicfin", category: "JellyfinClient")
+    static let logger = Logger(subsystem: "jp.qleap.musicfin", category: "JellyfinClient")
 
     init(
         serverURL: URL,
@@ -134,7 +139,7 @@ nonisolated struct JellyfinClient: Sendable, Equatable {
         self.transport = transport
     }
 
-    /// 通信手段は接続先やアカウントの同一性に関わらないので、比較に含めない。
+    /// 通信手段と通知先は接続先やアカウントの同一性に関わらないので、比較に含めない。
     static func == (lhs: JellyfinClient, rhs: JellyfinClient) -> Bool {
         lhs.serverURL == rhs.serverURL && lhs.deviceID == rhs.deviceID
             && lhs.accessToken == rhs.accessToken && lhs.userID == rhs.userID
@@ -263,7 +268,8 @@ nonisolated struct JellyfinClient: Sendable, Equatable {
             return try JellyfinCoding.decoder.decode(Response.self, from: data)
         } catch {
             Self.logger.error(
-                "デコード失敗 \(request.url?.path ?? "?", privacy: .public): \(String(describing: error), privacy: .public)")
+                "デコード失敗 \(request.url?.path ?? "?", privacy: .private): \(String(describing: error), privacy: .private)"
+            )
             throw JellyfinError.decoding(underlying: String(describing: error))
         }
     }
@@ -281,18 +287,28 @@ nonisolated struct JellyfinClient: Sendable, Equatable {
             throw CancellationError()
         } catch {
             if Task.isCancelled { throw CancellationError() }
+            let code = (error as NSError).code
+            Self.logger.error("Transport \(code, privacy: .public): \(String(describing: error), privacy: .private)")
             throw JellyfinError.transport(underlying: error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
-            throw JellyfinError.transport(underlying: String(localized: "HTTP 応答ではありません。"))
+            throw JellyfinError.transport(underlying: "Not an HTTP response")
         }
+        guard !(200..<300).contains(http.statusCode) else { return data }
+
+        let body = String(data: data.prefix(500), encoding: .utf8)
+        let path = request.url?.path ?? "?"
+        // 画面には出さない詳細なので、原因を追えるようここで残す。
+        Self.logger.error(
+            "HTTP \(http.statusCode, privacy: .public) \(path, privacy: .private): \(body ?? "", privacy: .private)")
         switch http.statusCode {
-        case 200..<300:
-            return data
-        case 401, 403:
+        case 401:
+            // ログイン前の 401 は資格情報の誤りで、失効したセッションは無い。
+            if accessToken != nil { onUnauthorized?() }
             throw JellyfinError.unauthorized
+        case 403:
+            throw JellyfinError.forbidden
         default:
-            let body = String(data: data.prefix(500), encoding: .utf8)
             throw JellyfinError.http(status: http.statusCode, body: body?.isEmpty == true ? nil : body)
         }
     }

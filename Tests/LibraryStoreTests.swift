@@ -26,8 +26,7 @@ private nonisolated final class FakeDataSource: LibraryDataSource {
     var requests: [String] { state.withLock { $0.requests } }
 
     func set(_ key: String, _ items: [MediaItem], total: Int? = nil) {
-        let page = makePage(items, total: total)
-        state.withLock { $0.pages[key] = page }
+        state.withLock { $0.pages[key] = makePage(items, total: total) }
     }
 
     func gate(_ keys: String...) { state.withLock { $0.gated.formUnion(keys) } }
@@ -71,27 +70,19 @@ private nonisolated final class FakeDataSource: LibraryDataSource {
     func fetchFeed(_ feed: LibraryFeed, userID: String, startIndex: Int) async throws -> QueryResult<MediaItem> {
         try await perform("feed:\(feed):\(startIndex)")
     }
-
     func fetchAlbumArtists(startIndex: Int, limit: Int) async throws -> QueryResult<MediaItem> {
         try await perform("artists:\(startIndex)")
     }
-
-    func fetchPlaylists(limit: Int) async throws -> QueryResult<MediaItem> {
-        try await perform("playlists")
-    }
-
+    func fetchPlaylists(limit: Int) async throws -> QueryResult<MediaItem> { try await perform("playlists") }
     func fetchTracks(inAlbum albumID: String) async throws -> QueryResult<MediaItem> {
         try await perform("album:\(albumID)")
     }
-
     func fetchTracks(inPlaylist playlistID: String) async throws -> QueryResult<MediaItem> {
         try await perform("playlist:\(playlistID)")
     }
-
     func fetchAlbums(byArtist artistID: String) async throws -> QueryResult<MediaItem> {
         try await perform("by-artist:\(artistID)")
     }
-
     func setFavorite(_ isFavorite: Bool, itemID: String) async throws {
         _ = try await perform("favorite:\(itemID):\(isFavorite)")
     }
@@ -285,6 +276,9 @@ struct LibraryStoreTests {
         let cached = await store.tracks(for: item("list", type: .playlist))
         expect(first.map(\.id) == ["z", "a"] && cached == first)
         expect(source.requests == ["playlist:list"], "cache was not used")
+        source.fail("album:broken")
+        let broken = try? await store.fetchTracks(for: item("broken", type: .musicAlbum))
+        expect(broken == nil, "a failed load looked like an empty album")
     }
 
     private static func keepsAlbumOrderAcrossChunks() async {
@@ -396,5 +390,11 @@ struct LibraryStoreTests {
         await store.loadArtists(force: true)
         await store.loadPlaylists(force: true)
         expect(store.artists.map(\.id) == ["a4"] && store.playlists.map(\.id) == ["p2"], "failure cleared lists")
+        expect(store.artistsLoadError != nil && store.playlistsLoadError != nil, "failure was swallowed")
+        // 切り替え先が本当に空なら、前の失敗は残らず、空を失敗にもしない。
+        store.configure(dataSource: FakeDataSource(), accountKey: key("b"))
+        await store.loadArtists()
+        await store.loadPlaylists()
+        expect(store.artists.isEmpty && store.artistsLoadError == nil && store.playlistsLoadError == nil)
     }
 }

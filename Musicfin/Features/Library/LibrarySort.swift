@@ -2,18 +2,22 @@ import Foundation
 
 /// 一覧の並べ替え。Jellyfin へ再問い合わせせず、取得済みの一覧をその場で並べ替える。
 nonisolated enum LibrarySort: Hashable, Sendable {
-    case title, artist, year
+    case title, artist, year, recentlyAdded
 
     var label: String {
         switch self {
         case .title: String(localized: "タイトル")
         case .artist: String(localized: "アーティスト")
         case .year: String(localized: "リリース年")
+        case .recentlyAdded: String(localized: "最近追加した順")
         }
     }
 
     func sort(_ items: [MediaItem]) -> [MediaItem] {
         switch self {
+        // 追加日時はモデルに持たないので、最近追加の一覧が返した順をそのまま使う。
+        case .recentlyAdded:
+            items
         case .title:
             items.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
         case .artist:

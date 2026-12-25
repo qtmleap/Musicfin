@@ -5,6 +5,11 @@ extension PlaybackEngineTests {
     // MARK: - 中断されたシーク
 
     static func recoversInterruptedRewind() async {
+        await retriesWhenConnectionReturns()
+        await boundsConnectionRetries()
+        await leavesUnrelatedFailuresAlone()
+        await respectsUserWhileDisconnected()
+
         // 一度だけの中断なら、やり直して曲の頭から鳴らす。
         let transient = await Rig.playing(["A"], repeatMode: .one)
         transient.driver.interruptedSeeks = 1
@@ -95,6 +100,130 @@ extension PlaybackEngineTests {
         expect(advanced.engine.currentIndex == 1, "the audible track must be adopted")
         expect(advanced.engine.currentTime == 0, "the abandoned position must not carry over")
         expect(advanced.engine.pendingSeekGeneration == nil, "the abandoned seek must not stay pending")
+    }
+
+    // MARK: - 回線の復帰
+
+    private static func failCurrentItem(_ rig: Rig) {
+        if let handle = rig.driver.currentItemHandle { rig.driver.onItemFailed?(handle, "offline") }
+    }
+
+    private static func retriesWhenConnectionReturns() async {
+        // 切断の知らせは、曲の失敗より後に届くこともある。
+        for losesFirst in [true, false] {
+            let rig = await Rig.playing(["A", "B"])
+            rig.driver.tick(8)
+            if losesFirst { rig.engine.handleConnectivityChange(false) }
+            failCurrentItem(rig)
+            if !losesFirst { rig.engine.handleConnectivityChange(false) }
+            expect(rig.engine.actualState == .failed && !rig.engine.isPlaying, "a cut connection must stop playback")
+            expect(rig.engine.playbackError?.trackID == "A", "the failure must still be published")
+            rig.engine.handleConnectivityChange(true)
+            await rig.settle()
+            expect(rig.engine.actualState == .playing && rig.engine.currentTime == 8, "it must resume where it stopped")
+            expect(rig.engine.playbackError == nil && rig.driver.ids == ["A", "B"], "the queue must be restored")
+            rig.driver.calls = []
+            rig.engine.handleConnectivityChange(true)
+            expect(rig.driver.calls.isEmpty, "a repeated notice must not reload")
+            await rig.expectReports(["start A 0", "stop A 8", "start A 8"], "the recovery must be a new session")
+        }
+
+        // URL を解決できなかった失敗は、切断を知らされていなくても通信が原因だと分かる。
+        let unresolved = Rig()
+        unresolved.resolver.failing = ["A"]
+        unresolved.engine.play(items: tracks(["A"]))
+        await unresolved.settle()
+        unresolved.clock.advance(by: .seconds(60))
+        unresolved.engine.handleConnectivityChange(false)
+        unresolved.resolver.failing = []
+        unresolved.engine.handleConnectivityChange(true)
+        await unresolved.settle()
+        expect(unresolved.engine.actualState == .playing, "a failed resolution must be retried")
+    }
+
+    private static func boundsConnectionRetries() async {
+        let rig = Rig()
+        rig.resolver.failing = ["A"]
+        rig.engine.handleConnectivityChange(false)
+        rig.engine.play(items: tracks(["A"]))
+        await rig.settle()
+        func reconnect() async {
+            rig.engine.handleConnectivityChange(false)
+            rig.engine.handleConnectivityChange(true)
+            await rig.settle()
+        }
+        for _ in 1...4 { await reconnect() }
+        expect(rig.resolver.requests.count == 3, "the retries must be bounded: \(rig.resolver.requests)")
+        expect(rig.engine.actualState == .failed, "an exhausted recovery must stay retryable")
+
+        // 利用者が選び直すか、音が実際に進めば、次の失敗は新しく数える。
+        rig.engine.retryCurrentTrack()
+        await rig.settle()
+        rig.resolver.failing = []
+        await reconnect()
+        expect(rig.engine.actualState == .playing, "a manual retry must renew the budget")
+        for position in [5.0, 10, 15] {
+            rig.driver.tick(position)
+            rig.engine.handleConnectivityChange(false)
+            failCurrentItem(rig)
+            await reconnect()
+            expect(rig.engine.actualState == .playing, "a later failure must have its own budget")
+            expect(rig.engine.currentTime == position, "each recovery must keep the position")
+        }
+    }
+
+    /// 壊れた曲の失敗まで待つと、後で圏外を通っただけで突然鳴り出してしまう。
+    private static func leavesUnrelatedFailuresAlone() async {
+        let rig = await Rig.playing(["A", "B"])
+        failCurrentItem(rig)
+        rig.clock.advance(by: .seconds(60))
+        rig.driver.calls = []
+        rig.engine.handleConnectivityChange(false)
+        rig.engine.handleConnectivityChange(true)
+        await rig.settle()
+        expect(rig.driver.calls.isEmpty && rig.engine.actualState == .failed, "an unrelated failure must stay put")
+
+        let playing = await Rig.playing(["A", "B"])
+        playing.driver.calls = []
+        playing.engine.handleConnectivityChange(false)
+        playing.engine.handleConnectivityChange(true)
+        await playing.settle()
+        expect(playing.driver.calls.isEmpty && playing.engine.isPlaying, "buffered playback must not be interrupted")
+    }
+
+    private static func respectsUserWhileDisconnected() async {
+        let withdrawals: [(name: String, act: (Rig) -> Void)] = [
+            ("pausing", { $0.engine.pause() }),
+            ("stopping", { $0.engine.stop() }),
+            ("losing the output", { $0.session.onRouteUnavailable?() }),
+            ("an interruption", { $0.session.onInterruptionBegan?() }),
+        ]
+        for (name, withdraw) in withdrawals {
+            let rig = await Rig.playing(["A", "B"])
+            rig.driver.tick(8)
+            rig.engine.handleConnectivityChange(false)
+            failCurrentItem(rig)
+            withdraw(rig)
+            rig.driver.calls = []
+            rig.engine.handleConnectivityChange(true)
+            await rig.settle()
+            expect(rig.driver.calls.isEmpty && !rig.engine.isPlaying, "\(name) must cancel the recovery")
+            guard name == "an interruption" else { continue }
+            rig.session.onInterruptionEnded?(true)
+            await rig.settle()
+            expect(
+                rig.engine.actualState == .playing && rig.engine.currentTime == 8,
+                "the end of the interruption must take over the recovery")
+        }
+
+        // もともと止めていた曲の失敗は、つながり直しても鳴らさない。
+        let paused = await Rig.playing(["A", "B"])
+        paused.engine.pause()
+        paused.engine.handleConnectivityChange(false)
+        failCurrentItem(paused)
+        paused.engine.handleConnectivityChange(true)
+        await paused.settle()
+        expect(!paused.engine.isPlaying && paused.driver.rate == 0, "a paused track must stay silent")
     }
 
     // MARK: - 遅れて届く失敗

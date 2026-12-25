@@ -9,27 +9,6 @@ import os
 @MainActor
 @Observable
 final class PlaybackEngine {
-    enum RepeatMode: CaseIterable {
-        case off
-        case all
-        case one
-
-        var systemImage: String {
-            switch self {
-            case .off, .all: "repeat"
-            case .one: "repeat.1"
-            }
-        }
-
-        var next: RepeatMode {
-            switch self {
-            case .off: .all
-            case .all: .one
-            case .one: .off
-            }
-        }
-    }
-
     nonisolated struct PlaybackError: Equatable, Sendable {
         let trackID: String
         let message: String
@@ -43,21 +22,6 @@ final class PlaybackEngine {
         case paused
         case ended
         case failed
-    }
-
-    /// 再生器へ先に積んだ次の曲。キューの編集後も「まだ次の曲か」を `entryID` で確かめられる。
-    struct LookaheadEntry {
-        let handle: UUID
-        let entryID: UUID
-        let trackID: String
-        let queueIndex: Int
-    }
-
-    /// 完奏か失敗かが分からないまま再生器から離れた曲。失敗が遅れて届いたら、この曲へ戻す。
-    struct DepartedItem {
-        let handle: UUID
-        let entryID: UUID
-        let position: TimeInterval
     }
 
     // MARK: - 公開状態
@@ -103,14 +67,16 @@ final class PlaybackEngine {
     /// ロック画面が補間している位置を見積もるための時計。時間待ちなしで検証できるよう差し替えられる。
     @ObservationIgnored let now: () -> ContinuousClock.Instant
     @ObservationIgnored private let networkMonitor: (any NetworkPathMonitoring)?
-    @ObservationIgnored private var settings: PlaybackSettings?
+    @ObservationIgnored private(set) var settings: PlaybackSettings?
     @ObservationIgnored private(set) var streamResolver: (any PlaybackStreamResolving)?
     @ObservationIgnored private(set) var nowPlaying: (any PlaybackNowPlayingSink)?
     @ObservationIgnored private(set) var reporter: PlaybackReporter?
     @ObservationIgnored private var account: PlaybackAccount?
 
-    /// 経路がモバイル回線かどうか。音質の選択にだけ使うので、変化しても再生中の曲は差し替えない。
-    @ObservationIgnored private var isOnCellular = false
+    /// 経路がモバイル回線かどうか。音質の選択にだけ使い、変化しても再生中の曲は差し替えない。
+    @ObservationIgnored private var isOnCellular = false {
+        didSet { refreshLookaheadQuality() }
+    }
 
     // MARK: - 内部状態（extension 群と共有する）
 
@@ -121,11 +87,17 @@ final class PlaybackEngine {
 
     @ObservationIgnored var activeHandle: UUID?
     @ObservationIgnored var activeTrackID: String?
+    @ObservationIgnored var activePlayMethod = PlaybackReporter.defaultPlayMethod
+    /// サーバーが 1 回の再生を識別するための ID。同じ曲の繰り返しも別の再生なので、停止のたびに作り直す。
+    @ObservationIgnored var playSessionID = UUID().uuidString
     /// 曲末に達したが、再生器がまだ次の曲へ進んでいない曲。
     @ObservationIgnored var endedHandle: UUID?
     @ObservationIgnored var lookahead: LookaheadEntry?
+    /// 先読みを頼んだときの音質。設定や回線の変化で古くなったかを見分ける。
+    @ObservationIgnored var lookaheadQuality: StreamQuality?
     /// 溜め込まないよう直前の 1 曲だけを持つ。
     @ObservationIgnored var departedItem: DepartedItem?
+    @ObservationIgnored var networkRecovery = NetworkRecovery()
 
     /// ストリーム URL の解決は非同期なので、解決中に曲が切り替わった古い結果を捨てるための世代番号。
     @ObservationIgnored var loadGeneration = 0
@@ -186,9 +158,12 @@ final class PlaybackEngine {
 
     // MARK: - 設定
 
-    /// 音質設定を差し替える。次に作るストリームから反映される。
+    /// 音質設定を差し替える。鳴っている曲はそのままに、先読み済みの次の曲から反映される。
     func configure(settings: PlaybackSettings) {
+        guard settings !== self.settings else { return }
         self.settings = settings
+        observeStreamQuality(of: settings)
+        refreshLookaheadQuality()
     }
 
     /// 接続先を差し替える。同じアカウントなら再生を続け、違えば古いサーバーの曲を持ち越さないよう止める。
@@ -275,6 +250,8 @@ final class PlaybackEngine {
 
     func pause() {
         resumeAfterInterruption = false
+        // 利用者が止めた後に、回線の復帰で勝手に鳴り出さないようにする。
+        networkRecovery.reset()
         suspendPlayback()
     }
 
@@ -283,6 +260,7 @@ final class PlaybackEngine {
     func stop() {
         finishCurrentTrackSession()
         invalidatePendingLoads()
+        networkRecovery.reset()
         driver.pause()
         driver.removeAllItems()
         queueEntries = []
@@ -311,19 +289,8 @@ final class PlaybackEngine {
             pendingStartPosition = clamped
             return
         }
-        reporter?.progress(itemID: activeTrackID, position: clamped, isPaused: !isPlaying)
+        reportProgress(at: clamped, isPaused: !isPlaying)
         seekDriver(to: clamped, startingAfterwards: false)
-    }
-
-    /// 失敗した曲を、止まった位置から読み込み直す。
-    func retryCurrentTrack() {
-        guard currentItem != nil else { return }
-        resumeAfterInterruption = false
-        loadCurrentTrack(shouldPlay: true, initialPosition: pendingStartPosition ?? 0)
-    }
-
-    func clearPlaybackError() {
-        setPlaybackError(nil)
     }
 
     // MARK: - 再生の開始と停止
@@ -346,7 +313,7 @@ final class PlaybackEngine {
         actualState = driver.timeControlState == .playing ? .playing : .buffering
         syncPublishedState()
         updateNowPlaying()
-        reporter?.resumeOrStart(itemID: activeTrackID, position: currentTime)
+        reportPlaying(at: currentTime)
     }
 
     /// 利用者の一時停止と中断で共通の停止処理。
@@ -359,7 +326,7 @@ final class PlaybackEngine {
         guard ![.idle, .ended, .failed].contains(actualState) else { return }
         updateNowPlaying()
         guard activeHandle != nil else { return }
-        reporter?.progress(itemID: activeTrackID, position: currentTime, isPaused: true)
+        reportProgress(at: currentTime, isPaused: true)
     }
 
     // MARK: - 公開状態の書き込み口

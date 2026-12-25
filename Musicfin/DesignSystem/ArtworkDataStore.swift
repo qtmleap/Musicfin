@@ -24,6 +24,8 @@ actor ArtworkDataStore {
     private(set) var trackedBytes = 0
     /// 追い出しのために全件を整列した回数。上限内の保存で走らないことを検証するために公開する。
     private(set) var evictionSorts = 0
+    /// 全消去した回数。消す前に始まった取得が、後から前の利用者の画像を書き戻すのを防ぐ。
+    private var clearGeneration = 0
 
     private nonisolated struct Entry {
         let bytes: Int
@@ -83,9 +85,10 @@ actor ArtworkDataStore {
             }
         } else {
             let id = UUID()
+            let generation = clearGeneration
             // 開始済みの共有通信は、セルの消失で別の表示まで失敗させないよう独立させる。
             let task = Task(priority: priority == .visible ? .userInitiated : .utility) {
-                await download(request, key: key, flightID: id, priority: priority)
+                await download(request, key: key, flightID: id, priority: priority, generation: generation)
             }
             flight = Flight(id: id, task: task, priority: priority, consumers: [consumer.id: consumer])
             inFlight[key] = flight
@@ -136,9 +139,22 @@ actor ArtworkDataStore {
         }
     }
 
-    private func download(_ request: ArtworkRequest, key: String, flightID: UUID, priority: Priority) async -> Result<
-        Data, ArtworkFailure
-    > {
+    /// 保存済みの画像をすべて消す。ログアウトした利用者のライブラリを端末に残さないために使う。
+    ///
+    /// ファイル名は認証と URL のハッシュで、どの利用者のものかは後から見分けられない。同時に使うアカウントは
+    /// 1 つだけで、過去のトークンで保存した画像も二度と読まれないため、範囲を絞らずに消す。
+    func clearAll() {
+        clearGeneration += 1
+        loadIndex()
+        for key in Array((entries ?? [:]).keys) {
+            try? FileManager.default.removeItem(at: file(for: key))
+            setEntry(nil, for: key)
+        }
+    }
+
+    private func download(
+        _ request: ArtworkRequest, key: String, flightID: UUID, priority: Priority, generation: Int
+    ) async -> Result<Data, ArtworkFailure> {
         guard let acquired = await acquire(key: key, flightID: flightID, priority: priority) else {
             return .failure(.transport(URLError.cancelled.rawValue))
         }
@@ -152,7 +168,7 @@ actor ArtworkDataStore {
             let result = await fetchOnce(request)
             switch result {
             case .success(let data):
-                write(data, key: key)
+                if generation == clearGeneration { write(data, key: key) }
                 return result
             case .failure(let failure):
                 // 画像と背景の待ち手へ同じ回復結果を返す。恒久エラーは繰り返さない。

@@ -118,6 +118,8 @@ struct HomeAndPagingIntegrationTests {
         await ignoresDuplicateHomeRequests()
         try await pagesAlbumsThroughClient()
         await sendsFavoriteChanges()
+        try await sendsBrowseRequests()
+        await insertsNewFavorites()
         print("HomeAndPaging: partial failure, recovery, history, duplicate guard, 250 albums and favorites passed")
     }
 
@@ -149,7 +151,8 @@ struct HomeAndPagingIntegrationTests {
         let store = makeStore(server)
         server.fail([broken])
         await store.loadHome()
-        expect(failureMessage(store.homeState)?.contains("500") == true, "\(broken): \(store.homeState)")
+        let expected = JellyfinError.http(status: 500, body: nil).localizedDescription
+        expect(failureMessage(store.homeState) == expected, "\(broken): \(store.homeState)")
         for feed in homeFeeds {
             let page = store.page(for: feed)
             expect(page.items.map(\.id) == (feed == broken ? [] : ids(feed)), "\(broken) affected \(feed)")
@@ -262,6 +265,43 @@ struct HomeAndPagingIntegrationTests {
         await store.toggleFavorite(item)
         expect(server.sent.map(\.httpMethod) == ["POST"])
         expect(!store.isFavorite(for: item) && !store.recentlyPlayedTracks[0].isFavorite, "A 500 was not rolled back")
+    }
+
+    /// プロトコルの既定実装は失敗する。実クライアントの取得がストアまで届いていることを要求で確かめる。
+    private static func sendsBrowseRequests() async throws {
+        let server = LibraryServer()
+        let store = makeStore(server)
+        _ = try await store.fetchMusicGenres()
+        _ = try await store.fetchAlbums(genreID: "genre")
+        _ = try await store.fetchArtistTracks(artistID: "artist")
+        _ = try await store.fetchRandomTracks(favoriteOnly: true)
+        _ = try await store.searchTracks(query: "term")
+        let paths = server.sent.map { $0.url!.path }
+        let queries = server.sent.map { LibraryServer.query($0.url!) }
+        expect(paths.first == "/jellyfin/MusicGenres", "\(paths)")
+        expect(queries.contains { $0["genreIds"] == "genre" } && queries.contains { $0["artistIds"] == "artist" })
+        expect(queries.contains { $0["sortBy"] == "Random" && $0["filters"] == "IsFavorite" })
+        expect(queries.contains { $0["searchTerm"] == "term" && $0["includeItemTypes"] == "Audio" })
+    }
+
+    /// 読んだ後に登録した曲は、取り直さずに並びの位置へ現れる。曲以外と未取得の一覧には足さない。
+    private static func insertsNewFavorites() async {
+        let server = LibraryServer()
+        let store = makeStore(server)
+        await store.toggleFavorite(MediaItem(id: "early", name: "early", type: .audio))
+        expect(store.favoriteTracks.isEmpty, "inserted into a feed that was never loaded")
+        await store.loadFeed(.favoriteTracks)
+        await store.toggleFavorite(MediaItem(id: "a", name: "a", type: .audio))
+        await store.toggleFavorite(MediaItem(id: "album", name: "album", type: .musicAlbum))
+        await store.toggleFavorite(MediaItem(id: "z", name: "z", type: .audio))
+        let expected = ["a"] + ids(.favoriteTracks) + ["z"]
+        expect(store.favoriteTracks.map(\.id) == expected, "\(store.favoriteTracks.map(\.id))")
+        expect(store.favoriteTracks.first?.isFavorite == true)
+
+        server.failFavorites(true)
+        await store.toggleFavorite(MediaItem(id: "b", name: "b", type: .audio))
+        expect(store.favoriteTracks.map(\.id) == expected, "a rejected favorite was listed")
+        expect(store.favoriteErrorMessage != nil, "the failure was silent")
     }
 }
 

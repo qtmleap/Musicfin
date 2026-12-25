@@ -51,6 +51,14 @@ nonisolated struct StubItem: Sendable {
     }
 }
 
+/// ジャンルは作品ではないので、`StubItem` の種類には加えず別に持つ。
+nonisolated struct StubGenre: Sendable {
+    var id: String
+    var name: String
+
+    var json: [String: Any] { ["Id": id, "Name": name, "Type": "MusicGenre"] }
+}
+
 /// 代役サーバーの蔵書。検索や絞り込みのたびに並べ替えないよう、並びと索引を生成時に確定させる。
 nonisolated struct StubLibrary: Sendable {
     /// 追加した順。`DateCreated` の並びはこの逆順になる。
@@ -59,6 +67,7 @@ nonisolated struct StubLibrary: Sendable {
     let tracksByName: [StubItem]
     let artists: [StubItem]
     let playlists: [StubItem]
+    let musicGenres: [StubGenre]
     let tracksByContainer: [String: [StubItem]]
     let itemsByID: [String: StubItem]
     let initialFavorites: Set<String>
@@ -78,6 +87,10 @@ nonisolated struct StubLibrary: Sendable {
         tracksByName = sorted(tracks)
         self.artists = sorted(artists)
         self.playlists = sorted(playlists)
+        // 名前には記号や日本語が混ざるので、問い合わせに載る ID は連番にする。
+        musicGenres = Set(albums.map(\.genre).filter { !$0.isEmpty })
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            .enumerated().map { StubGenre(id: "genre-\($0 + 1)", name: $1) }
         tracksByContainer = Dictionary(grouping: tracks, by: \.albumID).merging(playlistTracks) { $1 }
         itemsByID = Dictionary(uniqueKeysWithValues: (albums + tracks + artists + playlists).map { ($0.id, $0) })
         initialFavorites = favorites

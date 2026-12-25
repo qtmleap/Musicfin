@@ -26,7 +26,20 @@ struct RootView: View {
         static let sidebarListTopMargin: CGFloat = 21
         /// 板の中だけで使う accent。基準画像の記号の純色は実測 RGB(230, 67, 78) で、
         /// 他の画面が使う `Color.pink` より暗く赤寄り。板の外の tint はこれに合わせない。
-        static let sidebarAccent = Color(red: 230 / 255, green: 67 / 255, blue: 78 / 255)
+        /// 基準はダークしかなく、明るい板では選択行の文字が 4.5:1 に届かないので、ライトだけ濃くする。
+        static let sidebarAccent = Color(
+            UIColor { @Sendable traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 230 / 255, green: 67 / 255, blue: 78 / 255, alpha: 1)
+                    : UIColor(red: 194 / 255, green: 29 / 255, blue: 51 / 255, alpha: 1)
+            })
+        /// 参照の「編集」行が占めていた高さ。動かないボタンは置かないが、行の縦位置は基準のまま保つ。
+        static let sidebarHeaderHeight: CGFloat = 43
+        /// iPad のミニプレイヤー下端を窓の下端から測った位置（仕様 6 章）。
+        static let miniPlayerBottom: CGFloat = 25
+        static let miniPlayerHeight: CGFloat = 63.5
+        /// 帯と、その上に来る本文の末尾との間。
+        static let miniPlayerTopSpacing: CGFloat = 8
         /// 「お気に入りの曲」の枠の地。基準は記号ではなく作品画像と同じ大きさの淡い角丸タイルで、
         /// 地の実測は RGB(236, 239, 240)。暗い地に置くので明暗どちらでもこの色のままにする。
         static let sidebarTileFill = Color(red: 236 / 255, green: 239 / 255, blue: 240 / 255)
@@ -41,12 +54,8 @@ struct RootView: View {
     }
     enum PadDestination: Hashable {
         case home, search, new, radio
-        case recentlyAdded, albums, artists, songs, playlists, favorites
+        case recentlyAdded, albums, artists, songs, genres, playlists, favorites
         case playlist(MediaItem)
-        /// 「ピン」の入れ子に並ぶ行。同じ作品が他の区分にも出るので、識別子を別にして撮影で取り違えない。
-        case pinned(MediaItem)
-        /// 画面をまだ持たない項目。参照の sidebar は行を選べるので、選択状態だけ保って本文に未対応を出す。
-        case unavailable(PadUnavailable)
 
         /// 撮影テストが引く識別子。連想値をそのまま文字列にすると型名まで混ざるので、行ごとに短い名前を与える。
         var identifier: String {
@@ -59,41 +68,18 @@ struct RootView: View {
             case .albums: "albums"
             case .artists: "artists"
             case .songs: "songs"
+            case .genres: "genres"
             case .playlists: "playlists"
             case .favorites: "favorites"
             case .playlist(let playlist): "playlist.\(playlist.id)"
-            case .pinned(let item): "pin.\(item.id)"
-            case .unavailable(let screen): screen.rawValue
-            }
-        }
-    }
-
-    /// 参照の sidebar には在るが Jellyfin に対応する概念が無い項目。行の見た目と選択だけ再現する。
-    enum PadUnavailable: String, Hashable {
-        case pins, downloaded, purchased, newPlaylist
-
-        var title: LocalizedStringKey {
-            switch self {
-            case .pins: "ピン"
-            case .downloaded: "ダウンロード済み"
-            case .purchased: "購入した音楽"
-            case .newPlaylist: "新規プレイリスト"
-            }
-        }
-
-        var systemImage: String {
-            switch self {
-            case .pins: "pin"
-            case .downloaded: "arrow.down.circle"
-            case .purchased: "music.note.list"
-            case .newPlaylist: "plus"
             }
         }
     }
 
     @Environment(AuthStore.self) var auth
     @Environment(LibraryStore.self) var library
-    @Environment(PlaybackEngine.self) private var player
+    @Environment(PlaybackEngine.self) var player
+    @Environment(\.colorScheme) var colorScheme
     /// shell をどちらにするかは端末名ではなく利用可能幅で決める（仕様 6 章）。板 + detail の 2 列は
     /// 窓が狭くなると成り立たないので、幅の級を見て 1 列へ落とす。
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -105,25 +91,22 @@ struct RootView: View {
     /// sidebar の区分は参照どおり開閉できる。初期は両方とも開いた状態を正とする。
     @State var showsLibrarySection = true
     @State var showsPlaylistSection = true
-    /// 「ピン」も参照では入れ子が開いた状態で、中の作品が見えている。
-    @State var showsPinsSection = true
     @State var showsAccount = false
     @State var homePath = NavigationPath()
     @State var libraryPath = NavigationPath()
     @State var searchPath = NavigationPath()
     @State var searchQuery = ""
-    // 比較撮影だけはネットワーク再生の成否に依存させず、参照の「Not Playing」を直接開く。
-    // UI test の子プロセスへ明示したときだけ真になるため、通常起動の提示経路には入らない。
-    @State var showsPlayer = ProcessInfo.processInfo.environment["MUSICFIN_CAPTURE_PLAYER"] == "1"
+    @State var showsPlayer = RootView.opensPlayerAtLaunch
+    /// フルプレイヤーを最初にどの面で開くか。iPad の帯は歌詞とキューへ直接入れる。
+    @State var playerInitialMode: NowPlayingView.DisplayMode = .artwork
+    /// 窓の下端の safe area。iPad の帯を下端から一定の位置に置くために測る。
+    @State var padBottomSafeArea: CGFloat = 0
+    /// 旧 OS の iPhone で浮かせる帯の高さ。文字拡大で伸びるので、数で持たずに測る。
+    @State var legacyBandHeight: CGFloat = 0
     /// シーク中だけ iPad の sheet の対話的な終了を止める（仕様 4.1 章）。状態は `NowPlayingView` が更新する。
     /// iPhone 側はこの値では止めない。カスタム提示の終了 pan がシーク認識器の失敗を待つ形に替えた
     /// ので、成立後に `isEnabled` を切り替える必要が無くなった（仕様 4.1.1 章）。
     @State private var isScrubbing = false
-    /// 一度でも再生が始まったか。`currentItem` は「キューに追加」「次に再生」で積んだだけでも
-    /// 埋まるので、これを併せないとミニプレイヤーが再生前から出る（仕様 3 章）。
-    /// 本来は再生側が持つべき状態だが、`Musicfin/Player/` は指示なしに変えない決まりなので、
-    /// 表示側で覚える暫定である。
-    @State private var hasStartedPlayback = false
     /// ミニプレイヤーの矩形（窓座標）を入れる箱。「ミニプレイヤーから展開」方式の出発・帰着に渡す（仕様 4.1.1 章）。
     /// **矩形を `@State` の値として持たない**のが要点で、持つと幾何の報告がこの画面全体の再評価を呼び、
     /// `tabViewBottomAccessory` の作り直し → 再計測、と輪になる。箱の作り直しを防ぐために `@State` で 1 度だけ作る。
@@ -142,22 +125,18 @@ struct RootView: View {
         // ログイン・設定と同じピンクを操作色にして、リンク・選択状態・再生中表示まで統一する。
         .tint(.pink)
         .environment(catalog)
+        // 失敗すると表示が黙って元へ戻るので、どの画面で切り替えても理由が見える場所で知らせる。
+        .modifier(FavoriteErrorToast())
         // iPad は参照どおり sidebar を含む全窓を覆う。fitted sheet へ戻すと左右の構成が残ってしまう。
-        .fullScreenCover(isPresented: padPlayerPresented) { playerContent }
+        // capture list で読まないと、開く直前に書いた面が cover の中へ古い値のまま届くことがある。
+        .fullScreenCover(isPresented: padPlayerPresented) { [playerInitialMode] in
+            playerContent(initialMode: playerInitialMode)
+        }
         .playerPresentation(
             isPresented: customPlayerPresented,
             source: miniPlayerSource,
             style: playerStyle
         ) { customPlayerContent }
-        // `initial: true` が要る。この画面が作り直されたときに既に再生中だと、値が真のまま変化せず
-        // 通知が来ないので、再生中なのにミニプレイヤーが出ないまま取り残される。
-        .onChange(of: player.isPlaying, initial: true) { _, isPlaying in
-            if isPlaying { hasStartedPlayback = true }
-        }
-        // 待ち行列が空になったら忘れる（仕様 3 章）。次に積んだだけの曲でまた出てしまわないように。
-        .onChange(of: player.queue.isEmpty) { _, isEmpty in
-            if isEmpty { hasStartedPlayback = false }
-        }
         // 幅が変わって shell が入れ替わるとき、2 つの shell が共有している path を持ち越すと、
         // 別の root の上へ積まれたままの経路が復元されてしまう。入口へ戻してから渡す。
         .onChange(of: usesTabShell) { _, _ in
@@ -232,8 +211,25 @@ struct RootView: View {
     /// 同時に走って、二つの Binding が `showsPlayer` へ false を書き戻し合う。
     private var isPhonePlayer: Bool { UIDevice.current.userInterfaceIdiom == .phone }
 
-    /// ミニプレイヤーを出しているか。積んだだけでは出さない条件は仕様 3 章のまま。
-    var showsMiniPlayer: Bool { player.currentItem != nil && hasStartedPlayback }
+    /// ミニプレイヤーを出しているか。空の待ち行列へ積んだだけでも出さないと、
+    /// その曲を再生する入口が画面のどこにも無くなる。
+    var showsMiniPlayer: Bool { player.currentItem != nil || !player.queue.isEmpty }
+
+    /// 開く側が見せたい面を指定できるように、提示の入口を一つにまとめる。
+    func openPlayer(_ mode: NowPlayingView.DisplayMode) {
+        playerInitialMode = mode
+        showsPlayer = true
+    }
+
+    /// 比較撮影だけはネットワーク再生の成否に依存させず、参照の「Not Playing」を直接開く。
+    /// 配布版が外からの環境変数で画面を変えないように、開発ビルドに閉じる。
+    private static var opensPlayerAtLaunch: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["MUSICFIN_CAPTURE_PLAYER"] == "1"
+        #else
+        false
+        #endif
+    }
 
     private var padPlayerPresented: Binding<Bool> {
         Binding(get: { showsPlayer && !isPhonePlayer }, set: { showsPlayer = $0 })
@@ -243,17 +239,55 @@ struct RootView: View {
         Binding(get: { showsPlayer && isPhonePlayer }, set: { showsPlayer = $0 })
     }
 
-    private var playerContent: some View {
-        NowPlayingView(isScrubbing: $isScrubbing) { showsPlayer = false }
+    private func playerContent(initialMode: NowPlayingView.DisplayMode) -> some View {
+        NowPlayingView(isScrubbing: $isScrubbing, initialMode: initialMode) { showsPlayer = false }
     }
 
     /// UIKit のカスタム提示は SwiftUI の環境を継がないので、本文が読む分を明示的に渡す。
     /// 今読んでいるのはこの 3 つだけで、増えたらここへ足す。**漏らすと実行時に落ちる**。
     private var customPlayerContent: some View {
-        playerContent
+        playerContent(initialMode: playerInitialMode)
             .environment(auth)
             .environment(library)
             .environment(player)
+    }
+}
+
+/// お気に入りの更新失敗を知らせる浮き表示。重ねて出すので、下の画面の配置は動かない。
+private struct FavoriteErrorToast: ViewModifier {
+    @Environment(LibraryStore.self) private var library
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) {
+                ZStack {
+                    if let message = library.favoriteErrorMessage {
+                        Label(message, systemImage: "exclamationmark.circle.fill")
+                            .font(.footnote)
+                            .lineLimit(2)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(.ultraThinMaterial, in: .capsule)
+                            .padding(.horizontal, 24)
+                            .padding(.top, 8)
+                            .transition(.opacity)
+                            .accessibilityIdentifier("favorite.error-toast")
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: library.favoriteErrorMessage)
+                // 出ている間も下の navigation bar は操作できるようにする。
+                .allowsHitTesting(false)
+            }
+            .task(id: library.favoriteErrorMessage) {
+                guard let message = library.favoriteErrorMessage else { return }
+                // 数秒で消える表示は VoiceOver の焦点が届かないので、読み上げは自分で送る。
+                AccessibilityNotification.Announcement(message).post()
+                try? await Task.sleep(for: .seconds(3))
+                // 取り消されたのは次の文言が来たときなので、新しい文言まで消さない。
+                guard !Task.isCancelled else { return }
+                library.favoriteErrorMessage = nil
+            }
     }
 }
 

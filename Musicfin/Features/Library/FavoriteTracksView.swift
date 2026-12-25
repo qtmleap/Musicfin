@@ -9,25 +9,34 @@ struct FavoriteTracksView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlaybackEngine.self) private var player
     @State private var query = ""
+    @State private var search = ServerTrackSearch()
+    @State private var isPreparingShuffle = false
 
+    /// サーバー全体から探したり混ぜたりできるのはお気に入りだけ。再生履歴は読み込んだ範囲で扱う。
+    private var isFavorites: Bool { feed == .favoriteTracks }
     private var source: [MediaItem] {
         let items = library.page(for: feed).items
-        return feed == .favoriteTracks ? items.filter(\.isFavorite) : items
+        return isFavorites ? items.filter { library.isFavorite(for: $0) } : items
     }
-    private var tracks: [MediaItem] { source.matching(query) }
+    private var tracks: [MediaItem] {
+        let local = source.matching(query)
+        guard isFavorites else { return local }
+        // 検索結果の写しは切り替えで書き換わらないので、解除した曲はここで落とす。
+        return search.merged(local, query: query).filter { library.isFavorite(for: $0) }
+    }
     private var horizontalMargin: CGFloat {
         UIDevice.current.userInterfaceIdiom == .pad ? 34.5 : 20
     }
 
     var body: some View {
         List {
-            if !source.isEmpty {
+            if !source.isEmpty || !tracks.isEmpty {
                 TrackListActions(
                     play: { player.play(items: tracks, startingAt: 0) },
-                    shuffle: { player.play(items: tracks, startingAt: 0, shuffled: true) },
+                    shuffle: { shuffle() },
                     listInsets: horizontalMargin
                 )
-                .disabled(tracks.isEmpty)
+                .disabled(tracks.isEmpty || isPreparingShuffle)
             }
 
             ForEach(tracks) { track in
@@ -55,8 +64,8 @@ struct FavoriteTracksView: View {
                             Task { await library.toggleFavorite(track) }
                         } label: {
                             Label(
-                                track.isFavorite ? "お気に入りから削除" : "お気に入りに追加",
-                                systemImage: track.isFavorite ? "heart.slash" : "heart")
+                                library.isFavorite(for: track) ? "お気に入りから削除" : "お気に入りに追加",
+                                systemImage: library.isFavorite(for: track) ? "heart.slash" : "heart")
                         }
                     }
                     .accessibilityIdentifier("track-list.menu.\(track.id)")
@@ -74,8 +83,8 @@ struct FavoriteTracksView: View {
                         Task { await library.toggleFavorite(track) }
                     } label: {
                         Label(
-                            track.isFavorite ? "お気に入りから削除" : "お気に入りに追加",
-                            systemImage: track.isFavorite ? "heart.slash" : "heart")
+                            library.isFavorite(for: track) ? "お気に入りから削除" : "お気に入りに追加",
+                            systemImage: library.isFavorite(for: track) ? "heart.slash" : "heart")
                     }
                     .tint(.pink)
                 }
@@ -92,7 +101,9 @@ struct FavoriteTracksView: View {
         .librarySearchable(text: $query, prompt: "検索", horizontalMargin: horizontalMargin)
         .libraryNavigationMargins(horizontalMargin)
         .overlay {
-            if !source.isEmpty, tracks.isEmpty {
+            if tracks.isEmpty, isFavorites, search.isPending(query) {
+                ProgressView()
+            } else if !source.isEmpty, tracks.isEmpty {
                 ContentUnavailableView.search(text: query)
             } else if tracks.isEmpty {
                 switch library.homeState {
@@ -109,6 +120,34 @@ struct FavoriteTracksView: View {
             }
         }
         .task { await library.loadHome() }
+        .task(id: query) {
+            guard isFavorites else { return }
+            let found = await ServerTrackSearch.load(query: query) {
+                try await library.searchTracks(query: $0, favoriteOnly: true)
+            }
+            if let found { search = found }
+        }
         .refreshable { await library.loadHome(force: true) }
+    }
+
+    private func shuffle() {
+        let displayed = tracks
+        guard isFavorites, ServerTrackSearch.term(for: query).isEmpty else {
+            player.play(items: displayed, shuffled: true)
+            return
+        }
+        isPreparingShuffle = true
+        Task {
+            defer { isPreparingShuffle = false }
+            var drawn: [MediaItem] = []
+            do {
+                drawn = try await library.fetchRandomTracks(favoriteOnly: true)
+            } catch is CancellationError {
+                return
+            } catch {
+                // 通信できないときは、下で読み込み済みの分を使う。
+            }
+            player.play(items: drawn.isEmpty ? displayed : drawn, shuffled: true)
+        }
     }
 }

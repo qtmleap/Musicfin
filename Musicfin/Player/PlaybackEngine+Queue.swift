@@ -3,10 +3,51 @@ import os
 
 /// キューの構築・編集と、利用者による曲の切り替え、キューに追従する先読み。
 extension PlaybackEngine {
+    enum RepeatMode: CaseIterable {
+        case off
+        case all
+        case one
+
+        var systemImage: String {
+            switch self {
+            case .off, .all: "repeat"
+            case .one: "repeat.1"
+            }
+        }
+
+        var next: RepeatMode {
+            switch self {
+            case .off: .all
+            case .all: .one
+            case .one: .off
+            }
+        }
+
+        /// Jellyfin が定める名前。
+        var reportValue: String {
+            switch self {
+            case .off: "RepeatNone"
+            case .all: "RepeatAll"
+            case .one: "RepeatOne"
+            }
+        }
+    }
+
+    /// 再生器へ先に積んだ次の曲。キューの編集後も「まだ次の曲か」を `entryID` で確かめられる。
+    struct LookaheadEntry {
+        let handle: UUID
+        let entryID: UUID
+        let trackID: String
+        let queueIndex: Int
+        let playMethod: String
+    }
+
     // MARK: - 再生開始
 
-    /// キューを差し替えて指定位置から再生する。通常の入口は毎回元順から始め、シャッフル入口だけ明示する。
-    func play(items: [MediaItem], startingAt index: Int = 0, shuffled: Bool = false) {
+    /// キューを差し替えて再生する。通常の入口は毎回元順から始め、シャッフル入口だけ明示する。
+    ///
+    /// `index` は利用者が曲を選んだときだけ渡す。省略すると、シャッフルでは最初の曲も抽選し、通常再生では先頭から始める。
+    func play(items: [MediaItem], startingAt index: Int? = nil, shuffled: Bool = false) {
         guard
             let order = PlaybackQueueOrder.make(
                 items: items.map { PlaybackQueueEntry(item: $0) },
@@ -31,6 +72,10 @@ extension PlaybackEngine {
         guard !items.isEmpty else { return }
         settleAdvancedLookahead()
         let entries = items.map { PlaybackQueueEntry(item: $0) }
+        guard !queueEntries.isEmpty else {
+            prepareEmptyQueue(with: entries)
+            return
+        }
         queueEntries.append(contentsOf: entries)
         unshuffledEntries.append(contentsOf: entries)
         syncQueueProjection(currentIndex: currentIndex, isShuffled: isShuffled)
@@ -43,6 +88,10 @@ extension PlaybackEngine {
         guard !items.isEmpty else { return }
         settleAdvancedLookahead()
         let entries = items.map { PlaybackQueueEntry(item: $0) }
+        guard !queueEntries.isEmpty else {
+            prepareEmptyQueue(with: entries)
+            return
+        }
         let playingEntryID = currentEntry?.entryID
         queueEntries.insert(contentsOf: entries, at: min(currentIndex + 1, queueEntries.count))
 
@@ -55,6 +104,14 @@ extension PlaybackEngine {
         }
         syncQueueProjection(currentIndex: currentIndex, isShuffled: isShuffled)
         rebuildLookahead()
+    }
+
+    /// 空のキューへ積まれた曲は「今の曲」になる。勝手には鳴らさず、再生ボタンですぐ始められる状態まで用意する。
+    private func prepareEmptyQueue(with entries: [PlaybackQueueEntry]) {
+        queueEntries = entries
+        unshuffledEntries = entries
+        syncQueueProjection(currentIndex: 0, isShuffled: false)
+        loadCurrentTrack(shouldPlay: false, initialPosition: 0)
     }
 
     func cycleRepeatMode() {
@@ -118,9 +175,31 @@ extension PlaybackEngine {
 
     private func switchToIndex(_ index: Int, shouldPlay: Bool) {
         resumeAfterInterruption = false
+        if shouldPlay, skipToLookahead(at: index) { return }
         finishCurrentTrackSession()
         setCurrentIndex(index)
         loadCurrentTrack(shouldPlay: shouldPlay, initialPosition: 0)
+    }
+
+    /// 選ばれた曲が先読み済みなら、URL の解決からやり直さずにそのまま鳴らす。使えなければ `false`。
+    private func skipToLookahead(at index: Int) -> Bool {
+        guard let active = activeHandle, let next = lookahead, isUsable(next, at: index) else { return false }
+        let driverCurrent = driver.currentItemHandle
+        guard driverCurrent == active || driverCurrent == next.handle else { return false }
+
+        // 再生器を進めると現在曲の変化が届く。自然な曲送りと取り違えないよう、先にこちらの状態を移しておく。
+        adoptLookahead(next)
+        wantsToPlay = true
+        setPlaybackError(nil)
+        if driverCurrent == active {
+            // 鳴っている曲を外すと、再生器は止まらずに次の曲へ進む。
+            driver.remove(handle: active)
+        } else {
+            driver.retire(handle: active)
+        }
+        startPlaybackIfWanted()
+        refillLookahead()
+        return true
     }
 
     // MARK: - 先読み
@@ -132,6 +211,7 @@ extension PlaybackEngine {
         else { return }
         let next = queueEntries[nextIndex]
         let quality = streamQuality
+        lookaheadQuality = quality
 
         lookaheadTask?.cancel()
         lookaheadTask = Task { [weak self] in
@@ -154,7 +234,35 @@ extension PlaybackEngine {
             let inserted = driver.insert(url: url, after: handle)
         else { return }
         lookahead = LookaheadEntry(
-            handle: inserted, entryID: next.entryID, trackID: next.item.id, queueIndex: index)
+            handle: inserted, entryID: next.entryID, trackID: next.item.id, queueIndex: index,
+            playMethod: PlaybackReporter.playMethod(for: url))
+    }
+
+    func isUsable(_ lookahead: LookaheadEntry, at index: Int) -> Bool {
+        guard lookahead.queueIndex == index, queueEntries[index].entryID == lookahead.entryID else { return false }
+        if case .failed? = driver.itemStatus(for: lookahead.handle) { return false }
+        return true
+    }
+
+    /// 音質の設定変更を次の曲から反映する。監視は 1 度の変化で終わるので、そのつど登録し直す。
+    func observeStreamQuality(of settings: PlaybackSettings) {
+        withObservationTracking {
+            _ = (settings.wifiQuality, settings.cellularQuality)
+        } onChange: { [weak self, weak settings] in
+            // 知らせは値が変わる直前に届くため、変わった後の値を読めるよう 1 拍置く。
+            Task { @MainActor [weak self, weak settings] in
+                guard let self, let settings, settings === self.settings else { return }
+                observeStreamQuality(of: settings)
+                refreshLookaheadQuality()
+            }
+        }
+    }
+
+    /// 音質が変わっていたら、先読みした曲だけを新しい音質で積み直す。
+    func refreshLookaheadQuality() {
+        // 曲末で昇格を待っている間に外すと継ぎ目が途切れるので、その曲はそのまま使う。
+        guard lookaheadTask != nil, endedHandle == nil, lookaheadQuality != streamQuality else { return }
+        rebuildLookahead()
     }
 
     /// 先読み分だけを積み直す（キュー編集・リピート変更時）。現在再生中の曲は触らない。

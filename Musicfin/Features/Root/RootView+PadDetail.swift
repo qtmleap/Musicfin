@@ -15,10 +15,7 @@ extension RootView {
                 .background {
                     let shape = RoundedRectangle(
                         cornerRadius: PadShell.sidebarCornerRadius, style: .continuous)
-                    shape.fill(.ultraThinMaterial)
-                    // 素の material は黒地の上で白 12 % まで明るくなる。参照の板は実測 6 % なので、
-                    // 透け方は残したまま黒を重ねて明るさだけ合わせる。
-                    shape.fill(Color.black.opacity(0.5))
+                    PadSidebarSurface(shape: shape)
                     // `.navigationSplitViewColumnWidth` は `.balanced` では無視され、列幅が
                     // 320 pt に固定される。板を参照の 269.5 pt にできる唯一の経路がこれ。
                     PadSplitViewConfigurator(primaryColumnWidth: PadShell.sidebarWidth)
@@ -44,27 +41,43 @@ extension RootView {
         .sheet(isPresented: $showsAccount) { AccountView() }
     }
 
+    /// 帯は重ねずに safe area へ差し込む。重ねると再試行ボタンや一覧の末尾が帯の下に隠れる。
     private var padDetailColumn: some View {
-        ZStack(alignment: .bottom) {
-            padDetail
-            if showsMiniPlayer {
-                MiniPlayerView(
-                    onFrameChange: { miniPlayerSource.rect = $0 },
-                    forceExpanded: true
-                ) { showsPlayer = true }
-                .frame(maxWidth: 689)
-                .frame(height: 63.5)
-                .compatibleGlass(in: .rect(cornerRadius: 24, style: .continuous))
-                .padding(.horizontal, 16)
-                .background { PlayerZoomSource(source: miniPlayerSource) }
-                // 下端 25 pt は窓の下端から測る（仕様 6 章）。帯は高さが決まっているので
-                // `ignoresSafeArea` だけでは動かない。伸び縮みする枠でいったん包み、その枠を
-                // 窓の下端まで広げてから 25 pt 詰める。枠のままだとホームインジケータぶん浮く。
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 25)
-                .ignoresSafeArea(edges: .bottom)
+        padDetail
+            // `NavigationStack` の外の差し込みは中の一覧まで届かない（iOS 18.6 と 26.5 の iPhone で確認）。
+            // 環境を伝う余白も足さないと、末尾の行が帯の下に残る。
+            .contentMargins(.bottom, showsMiniPlayer ? padMiniPlayerClearance : nil, for: .scrollContent)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showsMiniPlayer { padMiniPlayer }
             }
-        }
+            .onGeometryChange(for: CGFloat.self) {
+                $0.safeAreaInsets.bottom
+            } action: {
+                padBottomSafeArea = $0
+            }
+    }
+
+    /// 下端は窓の下端から測る（仕様 6 章）。差し込みは safe area の上に載るので、そのぶんを引く。
+    private var padMiniPlayerBottomPadding: CGFloat { max(PadShell.miniPlayerBottom - padBottomSafeArea, 0) }
+
+    private var padMiniPlayerClearance: CGFloat {
+        PadShell.miniPlayerTopSpacing + PadShell.miniPlayerHeight + padMiniPlayerBottomPadding
+    }
+
+    private var padMiniPlayer: some View {
+        MiniPlayerView(
+            onFrameChange: { miniPlayerSource.rect = $0 },
+            forceExpanded: true,
+            onOpenPlayer: openPlayer
+        )
+        .frame(maxWidth: 689)
+        .frame(height: PadShell.miniPlayerHeight)
+        .compatibleGlass(in: .rect(cornerRadius: 24, style: .continuous))
+        .padding(.horizontal, 16)
+        .background { PlayerZoomSource(source: miniPlayerSource) }
+        .frame(maxWidth: .infinity)
+        .padding(.top, PadShell.miniPlayerTopSpacing)
+        .padding(.bottom, padMiniPlayerBottomPadding)
     }
 
     /// `List(selection:)` は選択解除のために optional を要求するが、参照の板は必ずどこかが
@@ -86,11 +99,6 @@ extension RootView {
             NavigationStack(path: $libraryPath) { RadioView() }
         case .favorites:
             NavigationStack(path: $libraryPath) { FavoriteTracksView() }
-        case .unavailable(let screen):
-            padUnavailableDetail(screen)
-        case .pinned:
-            // 固定そのものが Jellyfin に無いので、開くのは行の見た目ではなく「ピン」の未対応案内。
-            padUnavailableDetail(.pins)
         case .recentlyAdded:
             NavigationStack(path: $libraryPath) {
                 AlbumGridView(title: String(localized: "最近追加した項目"), feed: .recentlyAdded)
@@ -103,22 +111,29 @@ extension RootView {
             NavigationStack(path: $libraryPath) { LibraryCollectionView(kind: .artists) }
         case .songs:
             NavigationStack(path: $libraryPath) { SongsView() }
+        case .genres:
+            NavigationStack(path: $libraryPath) { GenreListView() }
         case .playlists:
             NavigationStack(path: $libraryPath) { LibraryCollectionView(kind: .playlists) }
         case .playlist(let playlist):
             NavigationStack(path: $libraryPath) { AlbumDetailView(album: playlist) }
         }
     }
+}
 
-    private func padUnavailableDetail(_ screen: PadUnavailable) -> some View {
-        NavigationStack {
-            ContentUnavailableView(
-                screen.title,
-                systemImage: screen.systemImage,
-                description: Text("この項目は Jellyfin では扱えません。")
-            )
-            .navigationTitle(screen.title)
-            .navigationBarTitleDisplayMode(.inline)
+/// sidebar の板の面。基準はダークだけなので黒を重ねるのもダークに限り、ライトは文字が読める標準の面にする。
+struct PadSidebarSurface<S: Shape>: View {
+    let shape: S
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if colorScheme == .dark {
+            shape.fill(.ultraThinMaterial)
+            // 素の material は黒地の上で白 12 % まで明るくなる。参照の板は実測 6 % なので、
+            // 透け方は残したまま黒を重ねて明るさだけ合わせる。
+            shape.fill(Color.black.opacity(0.5))
+        } else {
+            shape.fill(.regularMaterial)
         }
     }
 }

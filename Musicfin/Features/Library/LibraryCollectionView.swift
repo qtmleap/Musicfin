@@ -12,6 +12,9 @@ struct LibraryCollectionView: View {
     @State private var query = ""
 
     private var source: [MediaItem] { kind == .artists ? library.artists : library.playlists }
+    private var loadError: String? {
+        kind == .artists ? library.artistsLoadError : library.playlistsLoadError
+    }
     private var items: [MediaItem] {
         source.matching(query)
             .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
@@ -69,23 +72,12 @@ struct LibraryCollectionView: View {
         .navigationBarTitleDisplayMode(.large)
         .librarySearchable(text: $query, prompt: "検索", horizontalMargin: horizontalMargin)
         .libraryNavigationMargins(horizontalMargin)
-        .toolbar {
-            if kind == .artists {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Label("タイトル順", systemImage: "checkmark")
-                    } label: {
-                        // ツールバーの記号は白の primary（仕様 1.1 章）。tint を継がせない。
-                        Image(systemName: "line.3.horizontal.decrease")
-                            .foregroundStyle(Color.primary)
-                    }
-                    .accessibilityLabel("並べ替え")
-                }
-            }
-        }
         .overlay {
             if isLoading, source.isEmpty {
                 ProgressView()
+            } else if source.isEmpty, let loadError {
+                // 取れなかったことを「ありません」と伝えない。
+                LoadErrorView(message: loadError) { await load(force: true) }
             } else if items.isEmpty, !query.isEmpty {
                 ContentUnavailableView.search(text: query)
             } else if source.isEmpty {

@@ -7,6 +7,7 @@ struct HomeView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlaybackEngine.self) private var player
     @Environment(AlbumCatalog.self) private var catalog
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showsAccount = false
 
     private var favorites: [MediaItem] { library.favoriteTracks.filter(\.isFavorite) }
@@ -17,6 +18,11 @@ struct HomeView: View {
     private var isEmpty: Bool {
         library.recentlyAdded.isEmpty && library.recentlyPlayedAlbums.isEmpty
             && library.recentlyPlayedTracks.isEmpty && favorites.isEmpty && catalog.items.isEmpty
+    }
+    /// iPad の広い窓は sidebar の下端にアカウントがあり、右上にも置くと入口が 2 つ並ぶ。
+    /// iPhone の横向きも広い幅になるがタブの shell のままなので、端末の種類も併せて見る。
+    private var hasSidebarAccount: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
     }
     /// iPad は detail の本文左端を sidebar の板から 34.5 pt 離す（仕様 6 章）。
     /// ここを 20 pt のままにすると、同じ detail の一覧画面より本文だけ左に出てしまう。
@@ -68,16 +74,18 @@ struct HomeView: View {
         .tint(.pink)
         .tabNavigationTitle(Text("ホーム"))
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showsAccount = true
-                } label: {
-                    AccountAvatar(name: accountName, size: 44)
+            if !hasSidebarAccount {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showsAccount = true
+                    } label: {
+                        AccountAvatar(name: accountName, size: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("アカウント")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("アカウント")
+                .compatibleSharedBackgroundHidden()
             }
-            .compatibleSharedBackgroundHidden()
         }
         .sheet(isPresented: $showsAccount) { AccountView() }
         .task { await load() }

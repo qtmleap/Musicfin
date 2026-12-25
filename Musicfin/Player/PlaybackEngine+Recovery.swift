@@ -3,6 +3,32 @@ import os
 
 /// 再生の失敗・中断されたシーク・曲の切り替わりより遅れて届く失敗から、再試行できる状態へ戻す。
 extension PlaybackEngine {
+    /// 完奏か失敗かが分からないまま再生器から離れた曲。失敗が遅れて届いたら、この曲へ戻す。
+    struct DepartedItem {
+        let handle: UUID
+        let entryID: UUID
+        let position: TimeInterval
+    }
+
+    /// 回線の途切れで止まった曲を、つながり直したときに自動で鳴らし直すための控え。
+    struct NetworkRecovery {
+        var isConnected = true
+        /// つながり直したら鳴らし直すか。
+        var awaitsConnection = false
+        /// 再生を望まれたまま失敗した時刻。
+        var failedAt: ContinuousClock.Instant?
+        /// 音が進まないまま続けて自動で再試行した回数。
+        var retries = 0
+
+        /// 接続の有無は再生の操作とは関係なく続くので残す。
+        mutating func reset() { self = NetworkRecovery(isConnected: isConnected) }
+    }
+
+    /// 1 つの失敗に対して自動で再試行する回数。回線が不安定なときに延々と繰り返さないための上限。
+    private static let networkRetryLimit = 2
+    /// 失敗より後に届いた切断を、その失敗の原因とみなす幅。
+    private static let disconnectionNoticeDelay: Duration = .seconds(10)
+
     /// 中断されたシークをやり直す回数。原因が続いているときに無限に繰り返さないための上限。
     static let seekRetryLimit = 2
     /// 次の曲がここまで進めば、前の曲の失敗はもう届かないとみなす。
@@ -17,13 +43,26 @@ extension PlaybackEngine {
         enterFailedState(trackID: trackID, message: message)
     }
 
-    func handleLoadFailure(message: String) {
-        enterFailedState(trackID: currentItem?.id, message: message)
+    func handleLoadFailure(message: String, isNetworkFailure: Bool = false) {
+        enterFailedState(trackID: currentItem?.id, message: message, isNetworkFailure: isNetworkFailure)
+    }
+
+    /// 失敗した曲を、止まった位置から読み込み直す。
+    func retryCurrentTrack() {
+        guard currentItem != nil else { return }
+        resumeAfterInterruption = false
+        loadCurrentTrack(shouldPlay: true, initialPosition: pendingStartPosition ?? 0)
+    }
+
+    func clearPlaybackError() {
+        setPlaybackError(nil)
     }
 
     /// 次の曲へは進まず、止まった位置から再試行できる状態で止める。
-    private func enterFailedState(trackID: String?, message: String) {
+    private func enterFailedState(trackID: String?, message: String, isNetworkFailure: Bool = false) {
         logger.error("再生に失敗: \(message, privacy: .public)")
+        // 意図を下ろす前に、鳴らしたかった曲かどうかを確かめておく。
+        if wantsToPlay { planNetworkRecovery(isNetworkFailure: isNetworkFailure) }
         invalidatePendingLoads()
         driver.pause()
         driver.removeAllItems()
@@ -49,6 +88,43 @@ extension PlaybackEngine {
         pendingStartPosition = position
         syncPublishedState()
         updateNowPlaying()
+    }
+
+    // MARK: - 回線の復帰
+
+    /// 接続の有無が変わったときに呼ぶ。同じ値が続けて届いても構わない。
+    func handleConnectivityChange(_ isConnected: Bool) {
+        guard isConnected != networkRecovery.isConnected else { return }
+        networkRecovery.isConnected = isConnected
+        guard isConnected else {
+            if let failedAt = networkRecovery.failedAt, failedAt.duration(to: now()) < Self.disconnectionNoticeDelay {
+                networkRecovery.awaitsConnection = true
+            }
+            return
+        }
+        let retries = networkRecovery.retries + 1
+        guard networkRecovery.awaitsConnection, actualState == .failed, retries <= Self.networkRetryLimit
+        else { return }
+        loadCurrentTrack(shouldPlay: true, initialPosition: pendingStartPosition ?? 0)
+        // 読み込みは利用者の操作と同じ入口なので回数も消える。続けて失敗したときのために数え直す。
+        networkRecovery.retries = retries
+    }
+
+    /// 再生器の失敗は文言でしか届かず原因を区別できない。接続の有無と照らし、回線と無関係な失敗は待たない。
+    private func planNetworkRecovery(isNetworkFailure: Bool) {
+        networkRecovery.failedAt = now()
+        // 復帰直後の再試行の失敗は、回線がまだ落ち着いていないだけのことが多い。
+        networkRecovery.awaitsConnection =
+            isNetworkFailure || !networkRecovery.isConnected || networkRecovery.retries > 0
+    }
+
+    static func isNetworkFailure(_ error: any Error) -> Bool {
+        switch (error as? URLError)?.code {
+        case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost,
+            .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff:
+            true
+        default: false
+        }
     }
 
     // MARK: - 中断されたシーク
@@ -86,7 +162,7 @@ extension PlaybackEngine {
             // 音は元の位置で鳴り続けているので、表示と報告をそちらへ戻す。
             if let actual { setCurrentTime(actual) }
             updateNowPlaying()
-            reporter?.progress(itemID: activeTrackID, position: currentTime, isPaused: !isPlaying)
+            reportProgress(at: currentTime, isPaused: !isPlaying)
             handleTimeControlStateChange(driver.timeControlState)
         }
     }

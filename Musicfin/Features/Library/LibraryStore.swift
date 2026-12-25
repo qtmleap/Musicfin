@@ -3,7 +3,7 @@ import Observation
 import os
 
 /// ライブラリが必要とする取得と更新。通信層を差し替えて、応答の遅れや失敗を単体で再現できるようにする。
-nonisolated protocol LibraryDataSource: Sendable {
+nonisolated protocol LibraryDataSource: LibraryBrowsing {
     var userID: String? { get }
     func fetchFeed(_ feed: LibraryFeed, userID: String, startIndex: Int) async throws -> QueryResult<MediaItem>
     func fetchAlbumArtists(startIndex: Int, limit: Int) async throws -> QueryResult<MediaItem>
@@ -12,14 +12,6 @@ nonisolated protocol LibraryDataSource: Sendable {
     func fetchTracks(inPlaylist playlistID: String) async throws -> QueryResult<MediaItem>
     func fetchAlbums(byArtist artistID: String) async throws -> QueryResult<MediaItem>
     func setFavorite(_ isFavorite: Bool, itemID: String) async throws
-}
-
-/// 取得結果がどのアカウントのものかを見分ける値。どれか一つでも変われば中身を持ち越さない。
-nonisolated struct LibraryAccountKey: Equatable, Sendable {
-    let serverURL: URL
-    let deviceID: String
-    let userID: String?
-    let accessToken: String?
 }
 
 /// ライブラリの取得結果を保持し、画面から使いやすい形で公開する。
@@ -52,6 +44,11 @@ final class LibraryStore {
     var tracks: [MediaItem] { page(for: .tracks).items }
     private(set) var artists: [MediaItem] = []
     private(set) var playlists: [MediaItem] = []
+    /// 空の一覧と取得の失敗を画面で区別するための値。
+    private(set) var artistsLoadError: String?
+    private(set) var playlistsLoadError: String?
+    /// 失敗すると表示は黙って元へ戻るので、理由を画面で知らせるための値。閉じるときは nil を入れる。
+    var favoriteErrorMessage: String?
 
     /// アルバム詳細のトラック一覧。アルバム ID をキーにキャッシュする。
     private(set) var tracksByContainer: [String: [MediaItem]] = [:]
@@ -86,6 +83,9 @@ final class LibraryStore {
         lastPlayedAlbum = nil
         artists = []
         playlists = []
+        artistsLoadError = nil
+        playlistsLoadError = nil
+        favoriteErrorMessage = nil
         tracksByContainer = [:]
         favoriteOverrides = [:]
         favoriteMutations = [:]
@@ -135,6 +135,7 @@ final class LibraryStore {
     func loadArtists(force: Bool = false) async {
         guard let dataSource, force || artists.isEmpty else { return }
         let currentGeneration = generation
+        artistsLoadError = nil
         do {
             var loaded: [MediaItem] = []
             var total = 1
@@ -150,6 +151,9 @@ final class LibraryStore {
             artists = loaded
         } catch {
             logger.error("アーティストの取得に失敗: \(error.localizedDescription, privacy: .public)")
+            // 画面を離れた取消や、前のアカウントの失敗は案内しない。
+            guard generation == currentGeneration, !Task.isCancelled else { return }
+            artistsLoadError = error.localizedDescription
         }
     }
 
@@ -157,12 +161,15 @@ final class LibraryStore {
         guard let dataSource, force || playlists.isEmpty else { return }
         let currentGeneration = generation
         let clock = favoriteClock
+        playlistsLoadError = nil
         do {
             let items = try await dataSource.fetchPlaylists(limit: 200).items
             guard generation == currentGeneration else { return }
             playlists = reconcileFavorites(items, requestedAt: clock)
         } catch {
             logger.error("プレイリストの取得に失敗: \(error.localizedDescription, privacy: .public)")
+            guard generation == currentGeneration, !Task.isCancelled else { return }
+            playlistsLoadError = error.localizedDescription
         }
     }
 
@@ -181,45 +188,44 @@ final class LibraryStore {
     /// 並列取得の子タスクは、積まれてから動き出すまでの間にアカウントが替わることがある。
     /// 呼び出し元が見ていた世代を受け取り、キャッシュにも接続先にも触れる前に確かめる。
     private func tracks(for container: MediaItem, expectedGeneration: Int) async -> [MediaItem] {
-        guard generation == expectedGeneration else { return [] }
-        if let cached = tracksByContainer[container.id] { return cached }
-        guard let dataSource else { return [] }
-        let clock = favoriteClock
         do {
-            let result =
-                container.type == .playlist
-                ? try await dataSource.fetchTracks(inPlaylist: container.id)
-                : try await dataSource.fetchTracks(inAlbum: container.id)
-            // 前のアカウントの曲はキャッシュにも呼び出し元にも渡さない。
-            guard generation == expectedGeneration else { return [] }
-            // プレイリストは取得順がそのまま並び順なので触らない（仕様 8 章）。
-            let received = reconcileFavorites(result.items, requestedAt: clock)
-            let items = container.type == .playlist ? received : sortedAlbumTracks(received)
-            tracksByContainer[container.id] = items
-            return items
+            return try await fetchTracks(for: container, expectedGeneration: expectedGeneration)
         } catch {
             logger.error("トラックの取得に失敗: \(error.localizedDescription, privacy: .public)")
             return []
         }
     }
 
-    /// アルバムの収録曲をディスク→トラック番号→曲名で並べ直す。
-    /// 問い合わせには `sortBy` を付けているが、それに従わないサーバーがあるので受け取った側でも整える。
-    /// 番号のない曲は同じディスクの末尾へ送る。先頭に来ると番号の付いた曲を押しのけてしまう。
+    /// 失敗を画面で案内できる版。`tracks(for:)` は失敗を空として扱う呼び出し元のために残す。
+    func fetchTracks(for container: MediaItem) async throws -> [MediaItem] {
+        try await fetchTracks(for: container, expectedGeneration: generation)
+    }
+
+    private func fetchTracks(for container: MediaItem, expectedGeneration: Int) async throws -> [MediaItem] {
+        guard generation == expectedGeneration else { return [] }
+        if let cached = tracksByContainer[container.id] { return cached }
+        guard let dataSource else { return [] }
+        let clock = favoriteClock
+        let result =
+            container.type == .playlist
+            ? try await dataSource.fetchTracks(inPlaylist: container.id)
+            : try await dataSource.fetchTracks(inAlbum: container.id)
+        // 前のアカウントの曲はキャッシュにも呼び出し元にも渡さない。
+        guard generation == expectedGeneration else { return [] }
+        // プレイリストは取得順がそのまま並び順なので触らない（仕様 8 章）。
+        let received = reconcileFavorites(result.items, requestedAt: clock)
+        let items = container.type == .playlist ? received : sortedAlbumTracks(received)
+        tracksByContainer[container.id] = items
+        return items
+    }
+
+    /// アルバムの収録曲を並べ直す。番号の欠けは並びの崩れとして現れるので記録しておく。
     func sortedAlbumTracks(_ items: [MediaItem]) -> [MediaItem] {
         let missing = items.count { $0.indexNumber == nil }
         if missing > 0 {
             logger.debug("アルバムのトラック番号が未設定: \(missing, privacy: .public)/\(items.count, privacy: .public) 曲")
         }
-        return items.sorted { lhs, rhs in
-            let leftDisc = lhs.parentIndexNumber ?? 1
-            let rightDisc = rhs.parentIndexNumber ?? 1
-            if leftDisc != rightDisc { return leftDisc < rightDisc }
-            let leftIndex = lhs.indexNumber ?? .max
-            let rightIndex = rhs.indexNumber ?? .max
-            if leftIndex != rightIndex { return leftIndex < rightIndex }
-            return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
-        }
+        return items.inAlbumOrder()
     }
 
     /// 一覧に出ているアルバムの収録曲を、一覧の並び順のままつなげて返す。
@@ -256,12 +262,19 @@ final class LibraryStore {
     }
 
     func albums(byArtist artist: MediaItem) async -> [MediaItem] {
+        (try? await fetchForCurrentAccount { try await $0.fetchAlbums(byArtist: artist.id).items }) ?? []
+    }
+
+    /// ストアに溜めない都度の取得。アカウントが替わった後の応答は、空の結果と取り違えないよう取消にする。
+    func fetchForCurrentAccount(
+        _ request: (any LibraryDataSource) async throws -> [MediaItem]
+    ) async throws -> [MediaItem] {
         guard let dataSource else { return [] }
         let currentGeneration = generation
         let clock = favoriteClock
-        let items = try? await dataSource.fetchAlbums(byArtist: artist.id).items
-        guard generation == currentGeneration else { return [] }
-        return reconcileFavorites(items ?? [], requestedAt: clock)
+        let items = try await request(dataSource)
+        guard generation == currentGeneration else { throw CancellationError() }
+        return reconcileFavorites(items, requestedAt: clock)
     }
 
     // MARK: - お気に入り
@@ -280,6 +293,7 @@ final class LibraryStore {
         // 呼び出し元の写しは前の操作を知らないことがあるので、今の状態から反転させる。
         let current = isFavorite(for: item)
         let newValue = !current
+        favoriteErrorMessage = nil
         let previous = favoriteMutations[itemID]
         if previous == nil { page(for: .favoriteTracks).membershipChangeBegan() }
         applyFavorite(newValue, to: itemID)
@@ -287,23 +301,26 @@ final class LibraryStore {
             await previous?.request.value
             // 待つ間にアカウントが替わったら、前の一覧の ID を送らず、新しい一覧にも書き戻さない。
             guard generation == currentGeneration else { return }
-            var succeeded = false
+            var failure: String?
             do {
                 try await dataSource.setFavorite(newValue, itemID: itemID)
-                succeeded = true
             } catch {
+                failure = error.localizedDescription
                 logger.error("お気に入りの更新に失敗: \(error.localizedDescription, privacy: .public)")
             }
             guard generation == currentGeneration else { return }
-            settleFavorite(succeeded ? newValue : nil, itemID: itemID)
+            if let failure { favoriteErrorMessage = failure }
+            settleFavorite(failure == nil ? newValue : nil, item: item)
         }
         favoriteMutations[itemID] = FavoriteMutation(
-            confirmed: previous?.confirmed ?? current, remaining: (previous?.remaining ?? 0) + 1, request: request)
+            original: previous?.original ?? current, confirmed: previous?.confirmed ?? current,
+            remaining: (previous?.remaining ?? 0) + 1, request: request)
         await request.value
     }
 
     /// 1 件の送信結果を取り込む。`confirmed` はサーバーが受け付けた値で、失敗なら nil。
-    private func settleFavorite(_ confirmed: Bool?, itemID: String) {
+    private func settleFavorite(_ confirmed: Bool?, item: MediaItem) {
+        let itemID = item.id
         guard var mutation = favoriteMutations[itemID] else { return }
         if let confirmed { mutation.confirmed = confirmed }
         mutation.remaining -= 1
@@ -317,6 +334,10 @@ final class LibraryStore {
         favoriteSettledAt[itemID] = favoriteClock
         page(for: .favoriteTracks).membershipChangeSettled(isMember: mutation.confirmed)
         if favoriteOverrides[itemID] != mutation.confirmed { applyFavorite(mutation.confirmed, to: itemID) }
+        // 新しく登録した曲は取得済みの一覧に無いので手元で足す。元から登録済みの曲は、続きを読めば届く。
+        if mutation.confirmed, !mutation.original, item.type == .audio {
+            page(for: .favoriteTracks).insertMember(item.settingFavorite(true))
+        }
     }
 
     /// 届いた一覧と手元の切り替えを突き合わせる。確定前に作られた応答は手元の値で直し、
@@ -355,26 +376,11 @@ final class LibraryStore {
 
 /// 送信中のお気に入り。連打の途中で失敗しても、新しい操作を巻き戻さないために持つ。
 private struct FavoriteMutation {
+    /// 連打を始める前の値。ここから増えた曲だけを一覧へ足す。
+    let original: Bool
     /// サーバーが最後に受け付けた値。すべて送り終えた時点の表示はこれに揃える。
     var confirmed: Bool
     var remaining: Int
     /// 最後に積んだ送信。次の操作はこれが終わるのを待つ。
     var request: Task<Void, Never>
-}
-
-nonisolated extension MediaItem {
-    /// 再生回数などの他の利用状況は残し、お気に入りだけを差し替える。
-    fileprivate func settingFavorite(_ value: Bool) -> MediaItem {
-        var copy = self
-        copy.userData = userData ?? UserItemData()
-        copy.userData?.isFavorite = value
-        return copy
-    }
-}
-
-/// 並列取得の結果を一覧の並びへ戻すための添字付きの箱。
-/// タスクグループの外へ渡るので `MainActor` から切り離しておく。
-private nonisolated struct IndexedTracks: Sendable {
-    let index: Int
-    let tracks: [MediaItem]
 }

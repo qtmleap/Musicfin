@@ -80,6 +80,8 @@ extension PlaybackEngineTests {
     }
 
     static func fallsBackWithoutLookahead() async {
+        await reusesLookaheadForSkips()
+        await reloadsUnusableLookaheadForSkips()
         for failsInsertion in [true, false] {
             let rig = Rig()
             if failsInsertion {
@@ -109,6 +111,77 @@ extension PlaybackEngineTests {
         expect(
             emptied.driver.ids == ["B"] && emptied.engine.currentIndex == 1,
             "an emptied player must load the next track")
+    }
+
+    /// 先読み済みの曲を捨てて読み込み直すと、手動の曲送りのたびに無音と通信が挟まる。
+    private static func reusesLookaheadForSkips() async {
+        let skips: [(name: String, act: (Rig) -> Void)] = [
+            ("playing", { $0.engine.playNext() }),
+            ("chosen", { $0.engine.play(at: 1) }),
+            (
+                "paused",
+                {
+                    $0.engine.pause()
+                    $0.engine.playNext()
+                }
+            ),
+            (
+                "seeking",
+                {
+                    $0.driver.holdsSeeks = true
+                    $0.engine.seek(to: 60)
+                    $0.engine.playNext()
+                }
+            ),
+            (
+                "ended",
+                {
+                    $0.driver.end()
+                    $0.engine.playNext()
+                }
+            ),
+            // 再生器だけが先に進んでいたら、さらに 1 曲飛ばさず、鳴り始めた曲をそのまま使う。
+            (
+                "advanced",
+                {
+                    $0.driver.advance(notifies: false)
+                    $0.engine.playNext()
+                }
+            ),
+        ]
+        for (name, skip) in skips {
+            let rig = await Rig.playing(["A", "B", "C"])
+            let (first, next) = (rig.driver.items[0].handle, rig.driver.items[1].handle)
+            rig.driver.tick(8)
+            rig.driver.calls = []
+            skip(rig)
+            expect(rig.driver.currentItemHandle == next, "\(name): the preloaded item must be promoted")
+            expect(rig.engine.currentIndex == 1 && rig.engine.currentTime == 0, "\(name): B must be current")
+            expect(rig.engine.actualState == .playing && rig.driver.rate == 1, "\(name): B must play at once")
+            expect(!rig.driver.calls.contains("removeAll"), "\(name): the player must not be emptied")
+            await rig.settle()
+            expect(rig.driver.ids == ["B", "C"], "\(name): the lookahead must be refilled: \(rig.driver.ids)")
+            expect(rig.resolver.requests == ["A", "B", "C"], "\(name): B must not be resolved again")
+            expect(!rig.driver.tracked.contains(first), "\(name): the skipped item must be released")
+            // 選んで離れた曲の失敗は、もう利用者に関係がない。
+            rig.driver.onItemFailedToPlayToEnd?(first, "offline")
+            expect(rig.engine.playbackError == nil, "\(name): a late failure must be ignored")
+            await rig.engine.flushReporter()
+            let stop = ["ended": "stop A 100", "seeking": "stop A 60"][name] ?? "stop A 8"
+            let events = rig.client.events.filter { !$0.hasPrefix("pause") && !$0.hasPrefix("resume") }
+            expect(events == ["start A 0", stop, "start B 0"], "\(name): each side must report once: \(events)")
+            expect(Set(rig.client.sessions).count == 2, "\(name): the next track must open a new session")
+        }
+    }
+
+    private static func reloadsUnusableLookaheadForSkips() async {
+        let rig = await Rig.playing(["A", "B", "C"])
+        // 失敗の通知が届く前に選ばれても、壊れた曲を鳴らそうとしない。
+        rig.driver.statuses[rig.driver.items[1].handle] = .failed("offline")
+        rig.engine.playNext()
+        await rig.settle()
+        expect(rig.resolver.requests == ["A", "B", "B", "C"], "a broken lookahead must be resolved again")
+        expect(rig.driver.ids == ["B", "C"] && rig.engine.actualState == .playing, "the reloaded track must play")
     }
 
     static func stopsOnActiveItemFailure() async {
@@ -177,16 +250,17 @@ extension PlaybackEngineTests {
     }
 
     static func keepsIntentAcrossPlayerStates() async {
-        let rig = await Rig.playing(["A", "B"])
+        let rig = await Rig.playing(["A", "B", "C"])
         rig.driver.systemPause()
         expect(rig.engine.isPlaying && rig.engine.actualState == .paused, "a system pause must keep the intent")
         rig.session.onInterruptionBegan?()
         rig.session.onInterruptionEnded?(true)
         expect(rig.driver.rate == 1 && rig.engine.actualState == .playing, "the interruption must resume the intent")
 
-        rig.resolver.gated = ["B"]
+        // 隣の曲は先読み済みで読み込みを挟まないので、離れた曲を選ぶ。
+        rig.resolver.gated = ["C"]
         rig.driver.calls = []
-        rig.engine.playNext()
+        rig.engine.play(at: 2)
         expect(
             Array(rig.driver.calls.prefix(2)) == ["pause", "removeAll"],
             "loading must stop the rate before clearing")
@@ -195,7 +269,7 @@ extension PlaybackEngineTests {
         rig.engine.pause()
         rig.resolver.open()
         await rig.settle()
-        expect(rig.driver.rate == 0 && rig.driver.ids == ["B"], "a leftover rate must not start the loaded track")
+        expect(rig.driver.rate == 0 && rig.driver.ids == ["C"], "a leftover rate must not start the loaded track")
 
         rig.engine.play()
         rig.driver.end()

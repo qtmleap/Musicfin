@@ -8,6 +8,8 @@ extension PlaybackEngine {
     func loadCurrentTrack(shouldPlay: Bool, initialPosition: TimeInterval, keeping departed: DepartedItem? = nil) {
         finishCurrentTrackSession()
         invalidatePendingLoads()
+        // 曲を選び直した時点で、前の失敗に対する自動の再試行は意味を失う。
+        networkRecovery.reset()
         // 空にするだけでは再生レートが残り、次に積んだ曲が意図に関係なく鳴り始める。必ず先に止める。
         driver.pause()
         clearDriver(keeping: departed)
@@ -36,7 +38,8 @@ extension PlaybackEngine {
             } catch {
                 // 解決中に別の曲へ切り替わっていたら、その失敗は今の曲とは関係がない。
                 guard let self, generation == loadGeneration else { return }
-                handleLoadFailure(message: error.localizedDescription)
+                handleLoadFailure(
+                    message: error.localizedDescription, isNetworkFailure: Self.isNetworkFailure(error))
             }
         }
     }
@@ -49,6 +52,7 @@ extension PlaybackEngine {
         }
         activeHandle = handle
         activeTrackID = entry.item.id
+        activePlayMethod = PlaybackReporter.playMethod(for: url)
         // 読み込み中のシークは `pendingStartPosition` に入っているので、呼び出し時の位置より優先される。
         let target = pendingStartPosition ?? 0
         pendingStartPosition = nil
@@ -87,7 +91,7 @@ extension PlaybackEngine {
 
     /// 再生中の曲の報告を締める。直後に対象を手放すので、同じ曲の停止が 2 度送られることはない。
     func finishCurrentTrackSession(at position: TimeInterval? = nil) {
-        reporter?.stop(itemID: activeTrackID, position: position ?? currentTime)
+        reportStopped(at: position ?? currentTime)
         activeHandle = nil
         activeTrackID = nil
         endedHandle = nil
@@ -96,6 +100,25 @@ extension PlaybackEngine {
     /// リピート 1 曲では再生器に曲を手放させず、同じ曲を頭出しして使い続ける。
     func applyEndAction() {
         driver.setActionAtItemEnd(repeatMode == .one ? .none : .advance)
+    }
+
+    // MARK: - 報告
+
+    /// 再生の開始か再開を伝える。
+    func reportPlaying(at position: TimeInterval) {
+        reporter?.resumeOrStart(
+            itemID: activeTrackID, position: position, playMethod: activePlayMethod,
+            repeatMode: repeatMode.reportValue, playSessionID: playSessionID)
+    }
+
+    func reportProgress(at position: TimeInterval, isPaused: Bool) {
+        reporter?.progress(
+            itemID: activeTrackID, position: position, isPaused: isPaused, repeatMode: repeatMode.reportValue)
+    }
+
+    private func reportStopped(at position: TimeInterval) {
+        reporter?.stop(itemID: activeTrackID, position: position)
+        playSessionID = UUID().uuidString
     }
 
     // MARK: - シーク
@@ -166,31 +189,17 @@ extension PlaybackEngine {
         // 残るのは「曲末だがまだ進んでいない」場合。再生器が次の曲へ進むのを待つ。
     }
 
-    private func isUsable(_ lookahead: LookaheadEntry, at index: Int) -> Bool {
-        guard lookahead.queueIndex == index, queueEntries[index].entryID == lookahead.entryID else { return false }
-        if case .failed? = driver.itemStatus(for: lookahead.handle) { return false }
-        return true
-    }
-
     /// 先読みした曲が鳴り始めたので、論理位置だけを合わせる。
     private func promoteLookahead(_ next: LookaheadEntry, replacing active: UUID) {
         let startsNow = startsAfterSeek
         let departed = unconfirmedDeparture(of: active)
-        finishCurrentTrackSession(at: departurePosition)
-        forgetDepartedItem()
+        adoptLookahead(next)
         if let departed {
             // 失敗の通知が遅れて届いても見分けられるよう、追跡はまだやめない。
             departedItem = departed
         } else {
             driver.retire(handle: active)
         }
-        invalidatePendingSeek()
-        lookahead = nil
-        activeHandle = next.handle
-        activeTrackID = next.trackID
-        setCurrentIndex(next.queueIndex)
-        setCurrentTime(0)
-        pendingStartPosition = nil
 
         if startsNow {
             startPlaybackIfWanted()
@@ -202,9 +211,23 @@ extension PlaybackEngine {
             }
             syncPublishedState()
             updateNowPlaying()
-            if wantsToPlay { reporter?.resumeOrStart(itemID: activeTrackID, position: 0) }
+            if wantsToPlay { reportPlaying(at: 0) }
         }
         refillLookahead()
+    }
+
+    /// これまでの曲を締め、先読みした曲を今の曲として扱い始める。再生器には触れない。
+    func adoptLookahead(_ next: LookaheadEntry) {
+        finishCurrentTrackSession(at: departurePosition)
+        forgetDepartedItem()
+        invalidatePendingSeek()
+        lookahead = nil
+        activeHandle = next.handle
+        activeTrackID = next.trackID
+        activePlayMethod = next.playMethod
+        setCurrentIndex(next.queueIndex)
+        setCurrentTime(0)
+        pendingStartPosition = nil
     }
 
     /// 先読みが間に合わなかったときは、次の曲を改めて読み込む。
@@ -218,7 +241,7 @@ extension PlaybackEngine {
     private func handleSingleTrackRepeatEnd(_ handle: UUID) {
         let isStillLoaded = driver.currentItemHandle == handle
         let departed = unconfirmedDeparture(of: handle)
-        reporter?.stop(itemID: activeTrackID, position: departurePosition)
+        reportStopped(at: departurePosition)
         endedHandle = nil
 
         guard isStillLoaded else {
@@ -287,7 +310,10 @@ extension PlaybackEngine {
         forgetDepartedItem(afterPlaying: seconds)
         setCurrentTime(seconds)
         correctElapsedDrift()
-        reporter?.progressIfNeeded(itemID: activeTrackID, position: seconds, isPaused: !isPlaying)
+        // 実際に音が進んだので、次に途切れたら新しい失敗として数え直す。
+        if actualState == .playing { networkRecovery.retries = 0 }
+        reporter?.progressIfNeeded(
+            itemID: activeTrackID, position: seconds, isPaused: !isPlaying, repeatMode: repeatMode.reportValue)
     }
 
     func handleTimeControlStateChange(_ state: PlaybackTimeControlState) {
@@ -337,6 +363,13 @@ extension PlaybackEngine {
     // MARK: - オーディオセッションからの通知
 
     func handleInterruptionBegan() {
+        // 通話中に回線が戻って鳴り出さないよう、回線を待つ予定は中断の終わりへ引き継ぐ。
+        if networkRecovery.awaitsConnection {
+            networkRecovery.reset()
+            resumeAfterInterruption = true
+            return
+        }
+        networkRecovery.reset()
         // 二重に届いた中断や、もともと止まっていた場合は、復帰の予定に触れない。
         guard wantsToPlay else { return }
         resumeAfterInterruption = true

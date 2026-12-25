@@ -162,3 +162,12 @@
 "弾まないばね" = "Smooth Spring";
 "小さく弾むばね" = "Snappy Spring";
 "大きく弾むばね" = "Bouncy Spring";
+
+/* アプリの情報と iPad の帯 */
+"このアプリについて" = "About";
+"プライバシーポリシー" = "Privacy Policy";
+"サポート" = "Support";
+"オープンソースライセンス" = "Open Source Licenses";
+"バージョン" = "Version";
+"キュー" = "Queue";
+"最近追加した順" = "Recently Added";

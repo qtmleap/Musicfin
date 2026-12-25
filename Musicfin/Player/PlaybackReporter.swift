@@ -13,10 +13,14 @@ nonisolated protocol PlaybackReportingClient: Sendable {
 /// Jellyfin に再生状況を伝える。他のクライアントとの再生位置の共有や再生回数の集計に使われる。
 @MainActor
 final class PlaybackReporter {
+    static let defaultPlayMethod = "DirectStream"
+
     private let queue: ReportQueue
 
-    /// サーバーが 1 回の再生を識別するための ID。再生し直すたびに作り直す。
+    /// サーバーが 1 回の再生を識別するための ID。開始から停止まで同じ値を送る。
     private var playSessionID = UUID().uuidString
+    private var playMethod = PlaybackReporter.defaultPlayMethod
+    private var repeatMode = "RepeatNone"
     private var reportingItemID: String?
     private var lastProgressReport: TimeInterval = 0
 
@@ -33,37 +37,55 @@ final class PlaybackReporter {
         queue.finish()
     }
 
-    func start(itemID: String?, position: TimeInterval) {
+    /// 解決済みのストリーム URL から、サーバーが変換して配信しているかを見分ける。
+    /// Jellyfin への要求では変換時の配信に HLS を指定しているので、プレイリストなら変換中とみなせる。
+    static func playMethod(for url: URL) -> String {
+        url.pathExtension.lowercased() == "m3u8" ? "Transcode" : defaultPlayMethod
+    }
+
+    /// `playSessionID` を省くと、この再生のための ID をここで発番する。
+    func start(
+        itemID: String?, position: TimeInterval, playMethod: String = PlaybackReporter.defaultPlayMethod,
+        repeatMode: String = "RepeatNone", playSessionID: String? = nil
+    ) {
         guard let itemID else { return }
         // 同じ曲の再開で開始を送り直すと、サーバー側で再生回数が水増しされる。
         guard reportingItemID != itemID else {
-            progress(itemID: itemID, position: position, isPaused: false)
+            progress(itemID: itemID, position: position, isPaused: false, repeatMode: repeatMode)
             return
         }
-        playSessionID = UUID().uuidString
+        self.playSessionID = playSessionID ?? UUID().uuidString
+        self.playMethod = playMethod
+        self.repeatMode = repeatMode
         reportingItemID = itemID
         lastProgressReport = position
         queue.enqueue(.start(makeBody(itemID: itemID, position: position, isPaused: false)))
     }
 
     /// 報告中の曲なら再生中への復帰だけを伝え、そうでなければ新しいセッションを始める。
-    func resumeOrStart(itemID: String?, position: TimeInterval) {
+    func resumeOrStart(
+        itemID: String?, position: TimeInterval, playMethod: String = PlaybackReporter.defaultPlayMethod,
+        repeatMode: String = "RepeatNone", playSessionID: String? = nil
+    ) {
         if reportingItemID == itemID {
-            progress(itemID: itemID, position: position, isPaused: false)
+            progress(itemID: itemID, position: position, isPaused: false, repeatMode: repeatMode)
         } else {
-            start(itemID: itemID, position: position)
+            start(
+                itemID: itemID, position: position, playMethod: playMethod, repeatMode: repeatMode,
+                playSessionID: playSessionID)
         }
     }
 
     /// 一時停止・再開・シークの報告。状態の変化を失わないよう間引かない。
-    func progress(itemID: String?, position: TimeInterval, isPaused: Bool) {
-        report(itemID: itemID, position: position, isPaused: isPaused, coalescible: false)
+    /// 再生方式とセッションは途中で変わらないので開始時の値を使い、`repeatMode` は省くと前回の値を引き継ぐ。
+    func progress(itemID: String?, position: TimeInterval, isPaused: Bool, repeatMode: String? = nil) {
+        report(itemID: itemID, position: position, isPaused: isPaused, repeatMode: repeatMode, coalescible: false)
     }
 
     /// 定期的な進捗報告。前回から一定時間経っていなければ何もしない。
-    func progressIfNeeded(itemID: String?, position: TimeInterval, isPaused: Bool) {
+    func progressIfNeeded(itemID: String?, position: TimeInterval, isPaused: Bool, repeatMode: String? = nil) {
         guard abs(position - lastProgressReport) >= progressInterval else { return }
-        report(itemID: itemID, position: position, isPaused: isPaused, coalescible: true)
+        report(itemID: itemID, position: position, isPaused: isPaused, repeatMode: repeatMode, coalescible: true)
     }
 
     func stop(itemID: String?, position: TimeInterval) {
@@ -92,8 +114,11 @@ final class PlaybackReporter {
         queue.finish()
     }
 
-    private func report(itemID: String?, position: TimeInterval, isPaused: Bool, coalescible: Bool) {
+    private func report(
+        itemID: String?, position: TimeInterval, isPaused: Bool, repeatMode: String?, coalescible: Bool
+    ) {
         guard let itemID, reportingItemID == itemID else { return }
+        if let repeatMode { self.repeatMode = repeatMode }
         lastProgressReport = position
         let body = makeBody(itemID: itemID, position: position, isPaused: isPaused)
         queue.enqueue(.progress(body, coalescible: coalescible))
@@ -104,7 +129,9 @@ final class PlaybackReporter {
             itemId: itemID,
             playSessionId: playSessionID,
             positionTicks: position.ticks,
-            isPaused: isPaused
+            isPaused: isPaused,
+            playMethod: playMethod,
+            repeatMode: repeatMode
         )
     }
 }

@@ -138,6 +138,29 @@ jobs:
             --recursive --strict \
             --configuration .swift-format \
             Musicfin MusicfinUITests Tests
+      # ジョブ名は配信時の必須チェックとして固定されているので、新しいジョブにせずここへ加える。
+      - name: Check Swift file length
+        run: |
+          set -euo pipefail
+          max=400
+          checked=0
+          failed=0
+          while IFS= read -r -d '' file; do
+            checked=$((checked + 1))
+            # 末尾に改行がない最終行も数える。
+            lines=$(awk 'END { print NR }' "$file")
+            if [ "$lines" -gt "$max" ]; then
+              echo "::error file=${file}::${lines} lines exceeds the ${max}-line limit"
+              failed=1
+            fi
+          done < <(find Musicfin Tests MusicfinUITests -type f -name '*.swift' -print0)
+          # 対象の指定ミスで 0 件のまま成功しないようにする。
+          if [ "$checked" -eq 0 ]; then
+            echo "::error::No Swift files were checked"
+            exit 1
+          fi
+          echo "Checked ${checked} Swift files"
+          exit "$failed"
 
   build:
     name: Build
@@ -259,6 +282,33 @@ jobs:
           name: smoke-ui-tests-${{ github.sha }}
           path: smoke-ui-tests.xcresult
           if-no-files-found: warn
+          retention-days: 14
+
+      # `#if DEBUG` の外し忘れや最適化時だけの失敗は Debug では見つからず、マージ後の配信で初めて止まる。
+      - name: Verify Release build
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath .build \
+            -scmProvider system \
+            CODE_SIGNING_ALLOWED=NO \
+            build \
+            | tee build-release.log
+
+      - name: Verify bundled privacy manifest
+        run: plutil -lint .build/Build/Products/Release-iphoneos/Musicfin.app/PrivacyInfo.xcprivacy
+
+      - name: Upload Release build log
+        if: failure() && env.ACT != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-release-log-${{ github.sha }}
+          path: build-release.log
+          if-no-files-found: ignore
           retention-days: 14
 
   unit-tests:

@@ -22,6 +22,7 @@ extension PlaybackEngineTests {
     }
 
     static func reportsStopBeforeStart() async {
+        await reportsActualPlayback()
         let rig = await Rig.playing(["A", "B", "C"])
         rig.driver.tick(2)
         rig.engine.playNext()
@@ -44,6 +45,45 @@ extension PlaybackEngineTests {
                 "start A 0", "stop A 2", "start B 0", "stop B 3", "start A 0", "resume A 0", "stop A 0", "start C 0",
                 "stop C 0", "start D 0",
             ], "every switch must stop the old track first")
+    }
+
+    /// 配信の方式・リピート・セッションが、曲ごとの実態どおりに届く。
+    private static func reportsActualPlayback() async {
+        let rig = Rig()
+        let client = BodyRecordingClient()
+        rig.engine.configureDependencies(streamResolver: rig.resolver, reportingClient: client, nowPlaying: rig.sink)
+        // 偽の解決は ID をそのまま URL にするので、HLS で届く曲と直接届く曲を ID で作り分ける。
+        rig.engine.play(items: tracks(["A", "B.m3u8", "C"]))
+        await rig.settle()
+        rig.engine.pause()
+        rig.engine.play()
+        rig.engine.cycleRepeatMode()
+        await rig.settle()
+        rig.driver.tick(20)
+        rig.driver.end()
+        rig.driver.advance()
+        await rig.settle()
+        rig.engine.playNext()
+        await rig.settle()
+        rig.engine.cycleRepeatMode()
+        rig.driver.end()
+        rig.engine.play(at: 1)
+        await rig.settle()
+        rig.engine.stop()
+        await rig.engine.flushReporter()
+
+        let expected = [
+            "start A DirectStream RepeatNone", "progress A DirectStream RepeatNone",
+            "progress A DirectStream RepeatNone", "progress A DirectStream RepeatAll", "stop A",
+            "start B.m3u8 Transcode RepeatAll", "stop B.m3u8", "start C DirectStream RepeatAll", "stop C",
+            "start C DirectStream RepeatOne", "stop C", "start B.m3u8 Transcode RepeatOne", "stop B.m3u8",
+        ]
+        expect(client.reports.map(\.summary) == expected, "the metadata: \(client.reports.map(\.summary))")
+        // 開始から停止までは同じ ID で、同じ曲の繰り返しでも別の再生なら使い回さない。
+        let sessions = client.reports.split { $0.summary.hasPrefix("stop") }.map { Set($0.map(\.session)) }
+        let stops = client.reports.filter { $0.summary.hasPrefix("stop") }.map { Set([$0.session]) }
+        expect(sessions == stops, "a session must keep its ID until it stops")
+        expect(Set(stops).count == 5, "each playback must have its own ID")
     }
 
     static func handlesInterruptions() async {
@@ -109,5 +149,23 @@ extension PlaybackEngineTests {
         await rig.client.waitForEvents(2)
         expect(rig.client.events == ["start A 0", "stop A 7"], "signing out must finish the session")
         expect(rig.engine.queue.isEmpty && rig.driver.rate == 0 && rig.sink.isCleared, "signing out must stop playback")
+    }
+}
+
+/// 報告の本文まで照合するための送り先。
+@MainActor
+private final class BodyRecordingClient: PlaybackReportingClient {
+    private(set) var reports: [(summary: String, session: String)] = []
+
+    func reportPlaybackStart(_ body: PlaybackProgressBody) async throws { record("start", body) }
+
+    func reportPlaybackProgress(_ body: PlaybackProgressBody) async throws { record("progress", body) }
+
+    func reportPlaybackStopped(_ body: PlaybackStoppedBody) async throws {
+        reports.append(("stop \(body.itemId)", body.playSessionId))
+    }
+
+    private func record(_ kind: String, _ body: PlaybackProgressBody) {
+        reports.append(("\(kind) \(body.itemId) \(body.playMethod) \(body.repeatMode)", body.playSessionId))
     }
 }

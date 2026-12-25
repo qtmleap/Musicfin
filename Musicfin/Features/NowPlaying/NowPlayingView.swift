@@ -5,7 +5,8 @@ import UIKit
 /// ログイン・設定と同じ背景を保ち、再生操作の主従は塗りではなくグリフの大きさで示す。
 struct NowPlayingView: View {
     // 組み立てを `NowPlayingView+*.swift` に分けているので、そちらから読むものは `private` にできない。
-    enum ContentMode { case artwork, lyrics, queue }
+    enum DisplayMode { case artwork, lyrics, queue }
+    typealias ContentMode = DisplayMode
 
     @Environment(AuthStore.self) private var auth
     @Environment(LibraryStore.self) private var library
@@ -22,7 +23,7 @@ struct NowPlayingView: View {
     /// 提示している側の状態を落としてもらうしかない（仕様 4.1.1 章）。
     let close: () -> Void
 
-    @State var mode: ContentMode = .artwork
+    @State var mode: ContentMode
     /// 上部の切り替えが動いている間だけ true。歌詞の初回位置合わせをここが下りるまで待たせる（仕様 5.1 章）。
     /// 上部が動いている最中に本文まで自分でスクロールすると、二つの動きが重なって読む位置を見失う。
     @State var isTopTransitioning = false
@@ -78,6 +79,12 @@ struct NowPlayingView: View {
     private static let seekSettleTolerance: TimeInterval = 0.5
     /// 追いつきを待つ上限。回線や HLS の都合でシークが着地しないときの保険で、待ち時間ではなく上限。
     private static let seekSettleTimeout: Duration = .seconds(3)
+
+    init(isScrubbing: Binding<Bool>, initialMode: DisplayMode = .artwork, close: @escaping () -> Void) {
+        _isScrubbing = isScrubbing
+        _mode = State(initialValue: initialMode)
+        self.close = close
+    }
 
     /// アートワーク・歌詞・キューの 3 状態を 1 つのルートで囲み、そこへ背景を敷く（仕様 1.2 章）。
     /// 歌詞とキューに別の背景を持たせないのと、同じ曲のまま状態を切り替えても

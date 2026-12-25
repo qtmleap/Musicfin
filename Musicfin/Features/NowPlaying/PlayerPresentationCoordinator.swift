@@ -91,6 +91,10 @@ final class PlayerPresentationCoordinator: NSObject {
         else { return }
 
         let controller = UIHostingController(rootView: content)
+        // 地は常に暗い。SwiftUI の環境だけでは status bar まで届かず、暗い地に暗い文字が載る。
+        controller.overrideUserInterfaceStyle = .dark
+        // full screen でない提示は、指定しないと status bar の見た目を提示元が決め続ける。
+        controller.modalPresentationCapturesStatusBarAppearance = true
         usesSystemTransition = style == .systemZoom && validZoomSource() != nil
         if usesSystemTransition {
             // 標準 Zoom を custom presentation と混ぜると UIKit の遷移 delegate が勝ってしまう。

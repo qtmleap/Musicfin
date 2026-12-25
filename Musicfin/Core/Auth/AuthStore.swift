@@ -26,6 +26,8 @@ final class AuthStore {
     private(set) var client: JellyfinClient?
     private(set) var serverName: String?
     var lastError: String?
+    /// 使用中のセッションが失効してログイン画面へ戻ったときの案内。入力の誤りを伝える `lastError` とは分ける。
+    var sessionExpiredMessage: String?
 
     /// Quick Connect でユーザーに提示する 6 桁コード。
     private(set) var quickConnectCode: String?
@@ -33,6 +35,14 @@ final class AuthStore {
     private let logger = Logger(subsystem: "jp.qleap.musicfin", category: "AuthStore")
     private var quickConnectTask: Task<Void, Never>?
     private var quickConnectGeneration = 0
+
+    /// ログアウトした利用者のアートワークを端末から消す処理。テストで実際のキャッシュに触れないよう差し替えられる。
+    /// アプリは iOS 専用で、macOS 向けに組み立てるのは画像の保存先を含まない単体テストだけなので、そこでは何もしない。
+    @ObservationIgnored var clearArtworkCache: @Sendable () async -> Void = {
+        #if os(iOS)
+        await ArtworkDataStore.shared.clearAll()
+        #endif
+    }
 
     private let defaults: UserDefaults
     private let tokenStorage: any TokenStorage
@@ -88,7 +98,7 @@ final class AuthStore {
             let token = tokenStorage.get(KeychainKey.accessToken)
         else { return }
 
-        client = clientFactory(url, deviceID, token, userID)
+        client = makeSessionClient(serverURL: url, token: token, userID: userID)
         state = .signedIn(user: defaults.string(forKey: Defaults.userName) ?? "")
     }
 
@@ -99,6 +109,7 @@ final class AuthStore {
     func connect(to rawURL: String) async -> Bool {
         state = .connecting
         lastError = nil
+        sessionExpiredMessage = nil
 
         guard let url = Self.normalize(rawURL) else {
             lastError = JellyfinError.invalidServerURL.localizedDescription
@@ -113,7 +124,7 @@ final class AuthStore {
             client = probe
             state = .signedOut
             defaults.set(url.absoluteString, forKey: Defaults.serverURL)
-            logger.info("接続成功: \(info.serverName ?? "?", privacy: .public) v\(info.version ?? "?", privacy: .public)")
+            logger.info("接続成功: \(info.serverName ?? "?", privacy: .private) v\(info.version ?? "?", privacy: .private)")
             return true
         } catch is CancellationError {
             state = .signedOut
@@ -159,6 +170,7 @@ final class AuthStore {
         }
         state = .connecting
         lastError = nil
+        sessionExpiredMessage = nil
         do {
             let result = try await client.authenticate(username: username, password: password)
             try apply(result, serverURL: client.serverURL)
@@ -177,6 +189,7 @@ final class AuthStore {
         guard let client else { return }
         cancelQuickConnect()
         lastError = nil
+        sessionExpiredMessage = nil
 
         let generation = quickConnectGeneration
         let sleep = sleep
@@ -231,6 +244,24 @@ final class AuthStore {
     // MARK: - ログアウト
 
     func signOut() {
+        if let client, client.isAuthenticated {
+            // 圏外でもログアウトできるよう、サーバー側の無効化は待たず、失敗しても端末の状態は戻さない。
+            Task { try? await client.logout() }
+        }
+        endSession()
+        sessionExpiredMessage = nil
+    }
+
+    /// 使用中のトークンをサーバーが拒否した。残しても以降の要求がすべて失敗するので、ログイン画面へ戻して案内する。
+    /// 同時に送った複数の要求が続けて 401 になるので、2 回目以降は何もしない。
+    func handleUnauthorized() {
+        guard isSignedIn else { return }
+        endSession()
+        sessionExpiredMessage = JellyfinError.unauthorized.localizedDescription
+    }
+
+    private func endSession() {
+        if client?.isAuthenticated == true { Task { [clearArtworkCache] in await clearArtworkCache() } }
         cancelQuickConnect()
         tokenStorage.remove(KeychainKey.accessToken)
         defaults.removeObject(forKey: Defaults.userID)
@@ -241,16 +272,30 @@ final class AuthStore {
 
     // MARK: - 内部
 
+    /// 401 は切り替えの後に遅れて届くことがあるので、送ったクライアントが今も使用中のときだけ失効として扱う。
+    private func makeSessionClient(serverURL: URL, token: String, userID: String) -> JellyfinClient {
+        let sender = clientFactory(serverURL, deviceID, token, userID)
+        var client = sender
+        client.onUnauthorized = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.client == sender else { return }
+                self.handleUnauthorized()
+            }
+        }
+        return client
+    }
+
     private func apply(_ result: AuthenticationResult, serverURL: URL) throws {
         guard let token = result.accessToken, let user = result.user else {
             throw JellyfinError.unauthorized
         }
         // 保存に失敗したまま続けると半端なログイン情報が残るので、他のどの状態よりも先に確定させる。
         guard tokenStorage.set(token, for: KeychainKey.accessToken) else { throw StorageError.tokenSaveFailed }
-        client = clientFactory(serverURL, deviceID, token, user.id)
+        client = makeSessionClient(serverURL: serverURL, token: token, userID: user.id)
         defaults.set(user.id, forKey: Defaults.userID)
         defaults.set(user.name, forKey: Defaults.userName)
         defaults.set(serverURL.absoluteString, forKey: Defaults.serverURL)
+        sessionExpiredMessage = nil
         state = .signedIn(user: user.name ?? "")
     }
 }

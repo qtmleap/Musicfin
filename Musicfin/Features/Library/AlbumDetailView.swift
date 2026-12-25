@@ -10,6 +10,7 @@ struct AlbumDetailView: View {
     @Environment(PlaybackEngine.self) var player
     @State var tracks: [MediaItem] = []
     @State private var isLoading = true
+    @State private var loadError: String?
     /// 罫線の左端は `TrackRow` の番号列と同じ基準で拡大させ、文字拡大時も曲名の左端に揃える。
     @ScaledMetric(relativeTo: .body) private var numberWidth: CGFloat = TrackRow.numberColumnWidth
     /// 再生カプセルの基準寸法。通常サイズでは仕様 7 章の 160×48 pt になる。
@@ -27,9 +28,11 @@ struct AlbumDetailView: View {
     }
 
     var body: some View {
-        GeometryReader { _ in
-            let usesWideLayout = UIDevice.current.userInterfaceIdiom == .pad
-            // iPhone は従来のアートワーク配色、iPad は Apple Music の表形式を使う。
+        GeometryReader { geometry in
+            // 横並びのヘッダーは幅が要る。iPad でもサイドバーで本文が狭いときは縦積みにする。
+            let usesWideLayout =
+                UIDevice.current.userInterfaceIdiom == .pad && geometry.size.width >= 640
+            // 縦積みはアートワーク配色、横並びは Apple Music の表形式を使う。
             ArtworkBackdrop(item: album, band: .detail, artworkSize: 257) { palette in
                 list(palette: palette, usesWideLayout: usesWideLayout)
             }
@@ -37,7 +40,14 @@ struct AlbumDetailView: View {
     }
 
     private func list(palette: ArtworkPalette, usesWideLayout: Bool) -> some View {
-        List {
+        // 横並びはアートワーク由来の地を使わないので、行の色も外観（ライト・ダーク）に従わせる。
+        let colors =
+            usesWideLayout
+            ? RowColors(
+                foreground: .primary, background: Color(.systemBackground), separator: Color(.separator))
+            : RowColors(
+                foreground: palette.foreground, background: palette.background, separator: palette.separator)
+        return List {
             header(palette: palette, usesWideLayout: usesWideLayout)
                 .listRowInsets(EdgeInsets())
                 // 収録曲の始まりを示す区切り線を 1 本だけ残す（Apple 実機に合わせる）。
@@ -49,27 +59,31 @@ struct AlbumDetailView: View {
                 }
                 .listRowBackground(Color.clear)
                 // 収録曲の上の 1 本はこのヘッダー行が引くので、色もここで渡す。
-                .listRowSeparatorTint(palette.separator)
-                .id(palette.separator)
+                .listRowSeparatorTint(colors.separator)
+                .id(colors.separator)
 
             if isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity)
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
+            } else if let loadError, tracks.isEmpty {
+                LoadErrorView(message: loadError) { await load() }
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             } else {
-                trackList(palette: palette)
+                trackList(colors: colors)
             }
         }
         .listStyle(.plain)
         // 行の地を透明にしないと `List` の黒が残って背景が見えない（仕様 1.2 章）。
         .scrollContentBackground(.hidden)
         // 文字と記号は前景色に従わせる。`TrackRow` などの `.primary` / `.secondary` はここから派生する。
-        .foregroundStyle(usesWideLayout ? Color.white : palette.foreground)
-        .background(usesWideLayout ? Color.black : Color.clear)
+        .foregroundStyle(colors.foreground)
+        .background(usesWideLayout ? Color(.systemBackground) : Color.clear)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { toolbarContent(palette: palette) }
+        .toolbar { toolbarContent(foreground: colors.foreground) }
         .task { await load() }
         .prefetchArtwork(isPlaylist ? tracks : [], size: Self.playlistArtworkSize)
     }
@@ -79,20 +93,27 @@ struct AlbumDetailView: View {
     /// 罫線の色を `List` ではなく行ごとに渡すのは、`listRowSeparatorTint` が行の修飾子で、
     /// `List` 全体に掛けても無視されるため。黒を渡して 1 階調も動かないことを撮って確かめた。
     @ViewBuilder
-    private func trackList(palette: ArtworkPalette) -> some View {
-        let separator = palette.separator
+    private func trackList(colors: RowColors) -> some View {
+        let separator = colors.separator
+        let current = currentRow
+        // プレイリストには同じ曲が何度も入るので、行の同一性と再生開始は位置で決める。
+        let numbered = Array(tracks.enumerated())
         if isPlaylist {
             // 取得した順がプレイリストの並び順そのもの。ディスク番号で組み替えると
             // 再生は元の順のまま走るので、表示順と再生順が食い違う（仕様 8 章）。
-            ForEach(tracks) { trackRow($0, palette: palette).id(RowKey($0.id, separator)) }
+            ForEach(numbered, id: \.offset) { index, track in
+                trackRow(track, at: index, isCurrent: index == current, colors: colors)
+                    .id(RowKey(index, track.id, separator))
+            }
         } else {
-            let grouped = Dictionary(grouping: tracks) { $0.parentIndexNumber ?? 1 }
+            let grouped = Dictionary(grouping: numbered) { $0.element.parentIndexNumber ?? 1 }
             let discs = grouped.keys.sorted()
 
             ForEach(discs, id: \.self) { disc in
                 Section {
-                    ForEach(grouped[disc] ?? []) {
-                        trackRow($0, palette: palette).id(RowKey($0.id, separator))
+                    ForEach(grouped[disc] ?? [], id: \.offset) { index, track in
+                        trackRow(track, at: index, isCurrent: index == current, colors: colors)
+                            .id(RowKey(index, track.id, separator))
                     }
                 } header: {
                     // ディスクが 1 枚だけならヘッダーは出さない。
@@ -107,12 +128,20 @@ struct AlbumDetailView: View {
         }
     }
 
-    private func trackRow(_ track: MediaItem, palette: ArtworkPalette) -> some View {
+    /// 再生中として示す行。ID だけで比べると、同じ曲の行がすべて再生中になる。
+    private var currentRow: Int? {
+        guard let id = player.currentItem?.id else { return nil }
+        // キューがこの一覧そのものなら位置まで分かる。混ぜた後などは最初の 1 件を指す。
+        if tracks.map(\.id) == player.queue.map(\.id) { return player.currentIndex }
+        return tracks.firstIndex { $0.id == id }
+    }
+
+    private func trackRow(
+        _ track: MediaItem, at index: Int, isCurrent: Bool, colors: RowColors
+    ) -> some View {
         HStack(spacing: 0) {
             Button {
-                if let index = tracks.firstIndex(where: { $0.id == track.id }) {
-                    player.play(items: tracks, startingAt: index)
-                }
+                player.play(items: tracks, startingAt: index)
             } label: {
                 // プレイリストの番号は収録アルバム内の位置なので出さず、代わりに画像と
                 // 曲ごとのアーティストで一覧と同じ見分け方にする（仕様 8 章）。
@@ -122,10 +151,10 @@ struct AlbumDetailView: View {
                     track: track,
                     showsArtwork: isPlaylist,
                     artworkSize: Self.playlistArtworkSize,
-                    isCurrent: player.currentItem?.id == track.id,
+                    isCurrent: isCurrent,
                     isPlaying: player.isPlaying,
-                    currentStyle: AnyShapeStyle(palette.foreground),
-                    currentArtworkScrim: palette.background
+                    currentStyle: AnyShapeStyle(colors.foreground),
+                    currentArtworkScrim: colors.background
                 )
             }
             .buttonStyle(.plain)
@@ -157,7 +186,7 @@ struct AlbumDetailView: View {
             .accessibilityIdentifier("track.menu.\(track.id)")
         }
         .listRowBackground(Color.clear)
-        .listRowSeparatorTint(palette.separator)
+        .listRowSeparatorTint(colors.separator)
         // 行送り 52 pt。区切り線から曲名の中心までが Apple 実機と同じ 26 pt になる。
         // プレイリストは画像 48 pt なので同じ上下 4 pt で 56 pt になる。
         .listRowInsets(
@@ -190,7 +219,7 @@ struct AlbumDetailView: View {
     }
 
     @ToolbarContentBuilder
-    private func toolbarContent(palette: ArtworkPalette) -> some ToolbarContent {
+    private func toolbarContent(foreground: Color) -> some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Button {
@@ -212,10 +241,15 @@ struct AlbumDetailView: View {
                     )
                 }
             } label: {
-                // ツールバーの記号はアクセント色にしない（仕様 1.1 章）。
-                // `Color.primary` は固定のラベル色で背景に追従しないので、前景色を直に渡す（仕様 1.2 章）。
-                Image(systemName: "ellipsis")
-                    .foregroundStyle(palette.foreground)
+                if #available(iOS 26, *) {
+                    // ガラスが戻るボタンと同じ色を選ぶので、指定しない。
+                    Image(systemName: "ellipsis")
+                } else {
+                    // ツールバーの記号はアクセント色にしない（仕様 1.1 章）。
+                    // ガラスが無い旧 OS は地の上に直接描くので、前景色を渡す（仕様 1.2 章）。
+                    Image(systemName: "ellipsis")
+                        .foregroundStyle(foreground)
+                }
             }
             .accessibilityLabel(
                 isPlaylist ? String(localized: "プレイリストの操作") : String(localized: "アルバムの操作")
@@ -225,7 +259,15 @@ struct AlbumDetailView: View {
     }
 
     private func load() async {
-        tracks = await library.tracks(for: album)
+        loadError = nil
+        isLoading = tracks.isEmpty
+        do {
+            tracks = try await library.fetchTracks(for: album)
+        } catch {
+            // 画面を離れた取消は失敗ではない。次に現れたときに取り直す。
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            loadError = error.localizedDescription
+        }
         isLoading = false
     }
 }
@@ -235,13 +277,23 @@ struct AlbumDetailView: View {
 /// （アルバムを次々に開く経路で、既定の灰色のまま残るのを撮って確かめた）。
 /// 色が変わったら別の行として作り直させることで、指定した色が必ず出る。
 private struct RowKey: Hashable {
+    /// 同じ曲が 2 回入る一覧でも行が衝突しないよう、位置も含める。
+    let index: Int
     let id: String
     let separator: Color
 
-    init(_ id: String, _ separator: Color) {
+    init(_ index: Int, _ id: String, _ separator: Color) {
+        self.index = index
         self.id = id
         self.separator = separator
     }
+}
+
+/// 曲行が地に合わせて使う色。横並びと縦積みで出どころが違う。
+private struct RowColors {
+    let foreground: Color
+    let background: Color
+    let separator: Color
 }
 
 #Preview {

@@ -3,19 +3,9 @@ import UIKit
 
 extension RootView {
     var padSidebar: some View {
-        // 参照の板は bar を持たず、「編集」が板の左上に直に載る。`NavigationStack` を噛ませると
-        // 窓の safe area ぶんだけ下がり、板の中で位置が合わなくなるので、見出しは自分で並べる。
+        // 参照の板は bar を持たない。`NavigationStack` を噛ませると窓の safe area ぶんだけ下がり、
+        // 板の中で位置が合わなくなるので、上の余白は自分で持つ。
         VStack(spacing: 0) {
-            HStack {
-                Button("編集") {}
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(Color.primary)
-                Spacer()
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 6)
-
             List(selection: $padSelection) {
                 padSidebarRow("検索", systemImage: "magnifyingglass", destination: .search)
                 padSidebarRow("ホーム", systemImage: "house", destination: .home, accentsIcon: true)
@@ -24,7 +14,6 @@ extension RootView {
                     "ラジオ", systemImage: "dot.radiowaves.left.and.right", destination: .radio,
                     accentsIcon: true)
                 Section(isExpanded: $showsLibrarySection) {
-                    padPinsSidebarRow
                     padSidebarRow(
                         "最近追加した項目", systemImage: "clock", destination: .recentlyAdded,
                         accentsIcon: true)
@@ -35,7 +24,7 @@ extension RootView {
                         "アルバム", systemImage: "square.stack", destination: .albums,
                         accentsIcon: true)
                     padSidebarRow("曲", systemImage: "music.note", destination: .songs, accentsIcon: true)
-                    padSidebarRow(unavailable: .downloaded)
+                    padSidebarRow("ジャンル", systemImage: "guitars", destination: .genres, accentsIcon: true)
                 } header: {
                     padSidebarSectionHeader("ライブラリ")
                 }
@@ -44,11 +33,9 @@ extension RootView {
                         "すべてのプレイリスト", systemImage: "square.grid.3x3",
                         destination: .playlists, accentsIcon: true)
                     padFavoriteSongsSidebarRow
-                    padSidebarRow(unavailable: .purchased)
                     ForEach(library.playlists) { playlist in
                         padPlaylistSidebarRow(playlist)
                     }
-                    padSidebarRow(unavailable: .newPlaylist)
                 } header: {
                     padSidebarSectionHeader("プレイリスト")
                 }
@@ -61,7 +48,7 @@ extension RootView {
             .listSectionSpacing(.custom(8.5))
             // 板の material を見せるため、一覧が持つ地は外す。
             .scrollContentBackground(.hidden)
-            // 一覧の既定の上余白ぶんだけ「編集」から離れるので、板の中では自分で詰める。
+            // 一覧の既定の上余白は参照より広いので、板の中では自分で詰める。
             .contentMargins(.top, PadShell.sidebarListTopMargin, for: .scrollContent)
             // 基準の account 行は地を持たず、一覧の末尾がぼかし越しに透ける。`safeAreaInset` は
             // 場所を空けるだけで端の効果はそこまで伸びないので、帯として渡して効果の対象にする。
@@ -72,6 +59,7 @@ extension RootView {
                     bottomLeadingRadius: PadShell.sidebarCornerRadius,
                     bottomTrailingRadius: PadShell.sidebarCornerRadius, style: .continuous)
             ) { padSidebarFooter }
+            .padding(.top, PadShell.sidebarHeaderHeight)
             .task { await library.loadPlaylists() }
         }
     }
@@ -87,7 +75,7 @@ extension RootView {
     }
 
     /// `accentsIcon` は基準画像で記号だけ pink に塗られている行。文字は選ばれるまで白のままなので、
-    /// 行ごと色を変えずに記号だけ塗り分ける。検索・新着・ピン・ダウンロード済みは基準でも白い。
+    /// 行ごと色を変えずに記号だけ塗り分ける。検索・新着は基準でも白い。
     private func padSidebarRow(
         _ title: LocalizedStringKey, systemImage: String, destination: PadDestination,
         accentsIcon: Bool = false
@@ -102,47 +90,6 @@ extension RootView {
                             ? PadShell.sidebarAccent : Color.primary)
             }
         }
-    }
-
-    /// 未対応の項目も参照と同じ「選べる行」にする。静的な文字にすると選択の枠が出ず、
-    /// 行の高さと文字色も他と揃わないため、見た目まで別物になってしまう。
-    private func padSidebarRow(unavailable screen: PadUnavailable) -> some View {
-        padSidebarRow(.unavailable(screen)) {
-            Label(screen.title, systemImage: screen.systemImage)
-        }
-    }
-
-    /// 参照の「ピン」は単独の行ではなく開閉する入れ子で、中に作品画像付きの行が並ぶ。
-    /// Jellyfin に固定の概念は無いので、中身はライブラリ先頭のプレイリストを借りて並びだけ再現し、
-    /// 本文は他の未対応項目と同じ案内に送る。
-    private var padPinsSidebarRow: some View {
-        DisclosureGroup(isExpanded: $showsPinsSection) {
-            ForEach(pinnedItems) { item in
-                padSidebarRow(.pinned(item), usesFixedHeight: false) {
-                    HStack(spacing: 12) {
-                        ArtworkView(item: item, size: 28, cornerRadius: 5)
-                        Text(item.displayName)
-                            .lineLimit(1)
-                    }
-                }
-            }
-        } label: {
-            Label(PadUnavailable.pins.title, systemImage: PadUnavailable.pins.systemImage)
-                // 選択されない見出しなので、他の未選択行と同じ色にする。
-                // 指定しないと DisclosureGroup の label だけ tint の pink を拾い、参照の白と食い違う。
-                .foregroundStyle(Color.primary)
-                .accessibilityIdentifier("sidebar.pins")
-                .frame(minHeight: PadShell.sidebarRowHeight)
-        }
-        .listRowInsets(
-            EdgeInsets(
-                top: 0, leading: PadShell.sidebarRowInset, bottom: 0,
-                trailing: PadShell.sidebarRowInset)
-        )
-        // 参照の「ピン」は選ばれていない見出しなので地を持たない。指定しないと `DisclosureGroup` が
-        // 既定の矩形を敷き、参照に無い面が出る。
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
     }
 
     /// 参照の「お気に入りの曲」だけは記号ではなく、作品画像と同じ 28 pt の淡い角丸タイルに
@@ -163,9 +110,6 @@ extension RootView {
             }
         }
     }
-
-    /// 参照と同じく 1 件だけ固定する。件数まで合わせないと入れ子の高さが変わり、以降の行がすべてずれる。
-    private var pinnedItems: [MediaItem] { Array(library.playlists.prefix(1)) }
 
     /// プレイリストの行だけは参照どおり作品画像を出す。記号に置き換えるとどの一覧か見分けられない。
     private func padPlaylistSidebarRow(_ playlist: MediaItem) -> some View {
@@ -235,9 +179,23 @@ extension RootView {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Color.primary)
-        // 基準の account 行は板の下端から 48 pt 上が中心。地は敷かず、一覧側の端の効果に任せる。
+        // 基準の account 行は板の下端から 48 pt 上が中心。
         .padding(.bottom, PadShell.sidebarFooterBottomPadding)
+        // 端の効果だけでは下を通る行の文字が名前に重なって読めないので、板と同じ面を敷く。
+        // 旧 OS は `compatibleBottomBar` が地を敷くため、重ねない。
+        .background {
+            if #available(iOS 26, *) {
+                PadSidebarSurface(
+                    shape: .rect(
+                        bottomLeadingRadius: PadShell.sidebarCornerRadius,
+                        bottomTrailingRadius: PadShell.sidebarCornerRadius, style: .continuous)
+                )
+            }
+        }
         .accessibilityIdentifier("sidebar.account")
+        // Home の右上のアバターは iPad では出さないので、この行がアカウントの入口を名乗る。
+        .accessibilityLabel("アカウント")
+        .accessibilityValue(accountName ?? String(localized: "ユーザー"))
     }
 
     private var accountName: String? {

@@ -36,9 +36,11 @@ struct PlaybackQueueBoundaryTests {
         await repeatsSoleTrackManually()
         await skipsManuallyWhileRepeatingOne()
         await staysOnLastTrackWhileRepeatingOne()
-        await keepsEmptyQueueSilent()
-        await keepsStoppedQueueSilent()
-        print("PlaybackQueueBoundary: repeat all wrap, sole track, repeat one skip and empty queue passed")
+        await preparesEmptyQueue()
+        await preparesStoppedQueue()
+        await playsWhilePreparing()
+        await shufflesFirstTrack()
+        print("PlaybackQueueBoundary: repeat all wrap, sole track, repeat one skip, empty queue and shuffle passed")
     }
 
     // MARK: - 全曲リピートの折り返し
@@ -162,44 +164,82 @@ struct PlaybackQueueBoundaryTests {
         ("playNext", { $0.playNext($1) }), ("appendToQueue", { $0.appendToQueue($1) }),
     ]
 
-    private static func keepsEmptyQueueSilent() async {
+    private static func preparesEmptyQueue() async {
         for (name, add) in additions {
             for mode in PlaybackEngine.RepeatMode.allCases {
                 let context = "\(name) with repeat \(mode)"
+                let queued = mode == .one ? ["A"] : ["A", "B"]
                 let rig = Rig()
                 while rig.engine.repeatMode != mode { rig.engine.cycleRepeatMode() }
                 rig.driver.calls = []
                 add(rig.engine, [])
                 expect(rig.engine.queue.isEmpty, "\(context): adding nothing must keep the queue empty")
+                expect(rig.engine.loadTask == nil, "\(context): adding nothing must not load")
                 add(rig.engine, PlaybackEngineTests.tracks(["A", "B"]))
-                await expectSilent(rig, ["A", "B"], context)
-                expect(rig.resolver.requests.isEmpty, "\(context): nothing must be resolved")
+                await expectPrepared(rig, ["A", "B"], queued: queued, context)
                 expect(rig.session.activations == 0, "\(context): the audio session must not be taken")
                 await rig.expectReports([], "\(context): nothing must be reported")
 
-                // 鳴らさないだけでなく、利用者が再生を選べば先頭から始まる状態になっている。
                 rig.engine.play()
-                await rig.settle()
-                expectPlaying(rig, index: 0, queued: mode == .one ? ["A"] : ["A", "B"])
+                expectPlaying(rig, index: 0, queued: queued)
+                expect(rig.resolver.requests == queued, "\(context): playing must reuse the prepared track")
                 await rig.expectReports(["start A 0"], "\(context): playing on demand must start the first track")
             }
         }
     }
 
     /// 停止で空になったキューには前の再生の状態が残りうるので、初めから空の場合と分けて確かめる。
-    private static func keepsStoppedQueueSilent() async {
+    private static func preparesStoppedQueue() async {
         for (name, add) in additions {
             let rig = await Rig.playing(["X", "Y"])
             rig.driver.tick(5)
             rig.engine.stop()
             rig.driver.calls = []
-            rig.resolver.requests = []
             add(rig.engine, PlaybackEngineTests.tracks(["A"]))
-            await expectSilent(rig, ["A"], "\(name) after stopping")
-            expect(rig.resolver.requests.isEmpty, "\(name) after stopping: nothing must be resolved")
+            await expectPrepared(rig, ["A"], queued: ["A"], "\(name) after stopping")
             expect(rig.session.activations == 1, "\(name) after stopping: the audio session must not be taken again")
             await rig.expectReports(["start X 0", "stop X 5"], "\(name) after stopping: no session must open")
         }
+    }
+
+    /// 準備が終わる前に再生を押しても、取りこぼさずに一度だけ読み込んで始める。
+    private static func playsWhilePreparing() async {
+        let rig = Rig()
+        rig.resolver.gated = ["A"]
+        rig.engine.appendToQueue(PlaybackEngineTests.tracks(["A"]))
+        rig.engine.appendToQueue(PlaybackEngineTests.tracks(["B"]))
+        await rig.resolver.waitForRequest("A")
+        rig.engine.play()
+        rig.resolver.open()
+        await rig.settle()
+        expectPlaying(rig, index: 0, queued: ["A", "B"])
+        expect(rig.resolver.requests == ["A", "B"], "each track must be resolved once: \(rig.resolver.requests)")
+        await rig.expectReports(["start A 0"], "the prepared track must start once")
+    }
+
+    // MARK: - 選んだ曲のないシャッフル
+
+    private static func shufflesFirstTrack() async {
+        let ids = ["A", "B", "C"]
+        // 偽の並べ替えは逆順なので、先頭の曲も対象なら C、固定されたままなら A から始まる。
+        for (index, expected) in [(nil, ["C", "B", "A"]), (0, ["A", "C", "B"])] {
+            let rig = Rig()
+            rig.engine.play(items: PlaybackEngineTests.tracks(ids), startingAt: index, shuffled: true)
+            await rig.settle()
+            expect(rig.engine.queue.map(\.id) == expected, "the shuffled order: \(rig.engine.queue.map(\.id))")
+            expect(rig.engine.isShuffled, "the shuffled state must be published")
+            expectPlaying(rig, index: 0, queued: Array(expected.prefix(2)))
+            rig.engine.toggleShuffle()
+            expect(rig.engine.queue.map(\.id) == ids, "the original order must be restored")
+            expect(rig.engine.currentItem?.id == expected[0], "the audible track must stay current")
+        }
+        let omitted = Rig()
+        omitted.engine.play(items: PlaybackEngineTests.tracks(ids), shuffled: true)
+        await omitted.settle()
+        expect(omitted.engine.currentItem?.id == "C", "omitting the position must draw the first track")
+        omitted.engine.play(items: PlaybackEngineTests.tracks(ids))
+        await omitted.settle()
+        expectPlaying(omitted, index: 0, queued: ["A", "B"])
     }
 
     // MARK: - 検証の補助
@@ -220,15 +260,16 @@ struct PlaybackQueueBoundaryTests {
             "playback must continue: \(engine.actualState)", line: line)
     }
 
-    private static func expectSilent(_ rig: Rig, _ ids: [String], _ context: String, line: UInt = #line) async {
+    private static func expectPrepared(
+        _ rig: Rig, _ ids: [String], queued: [String], _ context: String, line: UInt = #line
+    ) async {
         let engine = rig.engine
-        expect(engine.loadTask == nil && engine.lookaheadTask == nil, "\(context): nothing must load", line: line)
+        expect(engine.currentItem?.id == ids.first, "\(context): the first track must show at once", line: line)
         await rig.settle()
         expect(engine.queue.map(\.id) == ids && engine.currentIndex == 0, "\(context): the order", line: line)
-        expect(engine.currentItem?.id == ids.first, "\(context): the first track must be selected", line: line)
         expect(!engine.isPlaying && !engine.isBuffering, "\(context): the indicators must stay off", line: line)
-        expect(engine.actualState == .idle && !engine.wantsToPlay, "\(context): no intent to play", line: line)
-        expect(rig.driver.ids.isEmpty && rig.driver.rate == 0, "\(context): the player must stay empty", line: line)
-        expect(!rig.driver.calls.contains("play"), "\(context): the player must not be started", line: line)
+        expect(engine.actualState == .paused && !engine.wantsToPlay, "\(context): no intent to play", line: line)
+        expect(rig.driver.ids == queued, "\(context): the player must hold \(queued)", line: line)
+        expect(rig.driver.rate == 0 && !rig.driver.calls.contains("play"), "\(context): no sound", line: line)
     }
 }

@@ -11,6 +11,9 @@ struct ArtistDetailView: View {
     @State private var albums: [MediaItem] = []
     @State private var tracks: [MediaItem] = []
     @State private var isLoading = true
+    /// 曲や iPad の関連項目まで含め、取得を終えた。撮影テストはこれを待つ。
+    @State private var isFinished = false
+    @State private var loadError: String?
 
     private var usesWideLayout: Bool {
         UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
@@ -50,7 +53,7 @@ struct ArtistDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { artistToolbar }
         .overlay(alignment: .topLeading) {
-            if !isLoading {
+            if isFinished {
                 Color.clear
                     .frame(width: 1, height: 1)
                     .accessibilityElement()
@@ -106,11 +109,14 @@ struct ArtistDetailView: View {
 
     @ViewBuilder
     private func compactAlbums(metrics: AlbumGridMetrics) -> some View {
+        errorCard
         if isLoading {
             ProgressView().padding(.top, 40)
         } else if albums.isEmpty {
-            ContentUnavailableView("アルバムがありません", systemImage: "square.stack")
-                .padding(.top, 40)
+            if loadError == nil {
+                ContentUnavailableView("アルバムがありません", systemImage: "square.stack")
+                    .padding(.top, 40)
+            }
         } else {
             LazyVGrid(
                 columns: metrics.gridItems, alignment: .leading,
@@ -148,11 +154,13 @@ struct ArtistDetailView: View {
                     .padding(.bottom, 8)
                 }
 
+                errorCard
+
                 if isLoading {
                     ProgressView()
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 50)
-                } else {
+                } else if loadError == nil || !albums.isEmpty {
                     mediaSection(title: "Albums", items: fullAlbums)
                     mediaSection(
                         title: "Artist Playlists", items: artistPlaylists,
@@ -170,6 +178,14 @@ struct ArtistDetailView: View {
             .padding(.bottom, 130)
         }
         .accessibilityIdentifier("artist.detail.viewport")
+    }
+
+    /// 曲だけ取れなかった場合も、アルバムを残したまま再試行できるようにする。
+    @ViewBuilder
+    private var errorCard: some View {
+        if let loadError {
+            LoadErrorView(message: loadError) { await load() }
+        }
     }
 
     private func mediaSection(
@@ -279,17 +295,36 @@ struct ArtistDetailView: View {
     }
 
     private func load() async {
-        async let fetchedAlbums = library.albums(byArtist: artist)
-        // iPad は compact 幅で生成されたあとに split view が展開し得るため、初期 size class では省かない。
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            await library.loadPlaylists()
-            await library.loadArtists()
+        loadError = nil
+        isLoading = albums.isEmpty
+        // 曲はアルバムを待たせずに並行して取り、先に届いたアルバムから見せる。
+        async let fetchedTracks = library.fetchArtistTracks(artistID: artist.id)
+        do {
+            albums = try await library.fetchAlbums(byArtist: artist)
+            isLoading = false
+            // iPad は compact 幅で生成されたあとに split view が展開し得るため、初期 size class では省かない。
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                await library.loadPlaylists()
+                await library.loadArtists()
+            }
+            let found = try await fetchedTracks
+            tracks = inDisplayOrder(found)
+        } catch {
+            // 画面を離れた取消は失敗ではない。次に現れたときに取り直す。
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            loadError = error.localizedDescription
         }
-        albums = await fetchedAlbums
-        // 専用の全曲APIを増やさず、表示に必要なアルバム取得結果から再生キューを組み立てる。
-        // 完了順につなぐと開くたびに曲順が変わるので、並びを保つ経路に任せる。
-        tracks = await library.tracks(forAll: albums)
         isLoading = false
+        isFinished = true
+    }
+
+    /// サーバーはアルバム名順で返すので、画面の並びに合わせて組み直す。
+    /// 客演などアルバム一覧に無い曲は末尾へ残す。
+    private func inDisplayOrder(_ found: [MediaItem]) -> [MediaItem] {
+        let byAlbum = Dictionary(grouping: found) { $0.albumId ?? "" }
+        let listed = Set(albums.map(\.id))
+        return albums.flatMap { (byAlbum[$0.id] ?? []).inAlbumOrder() }
+            + found.filter { !listed.contains($0.albumId ?? "") }
     }
 }
 
