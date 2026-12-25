@@ -24,13 +24,15 @@ final class PerformanceLoadUITests: StubUITestCase {
         signInToStub()
 
         // 1 つのテストで計測できる区間は 1 つなので、アルバムは全ページを読めることの確認に留める。
+        // 先頭のページはホームと共有していて取得済みのことがあるので、続きの 2 ページだけを数える。
         let albumRequests = itemRequestCount
         openLibrary("library.albums")
-        let lastPage = Set(server.library.albumsByName.dropFirst(Self.pageSize * 2).map { "album.card.\($0.id)" })
-        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "album.card."))
-        require(cards.firstMatch, "アルバムが並ばなかった")
-        scroll(upTo: 30, until: { cards.allElementsBoundByIndex.contains { lastPage.contains($0.identifier) } })
-        XCTAssertGreaterThanOrEqual(itemRequestCount - albumRequests, 3, "アルバムの続きを読んでいない")
+        require(anyElement(prefix: "album.card."), "アルバムが並ばなかった")
+        let lastPage = server.library.albumsByName.dropFirst(Self.pageSize * 2).map { "album.card.\($0.id)" }
+        // 1 枚ずつ識別子を読むと送るたびに数秒掛かるので、1 回の照会で済ませる。
+        let deepCard = app.buttons.matching(NSPredicate(format: "identifier IN %@", lastPage)).firstMatch
+        scroll(upTo: 30, until: { deepCard.exists })
+        XCTAssertGreaterThanOrEqual(itemRequestCount - albumRequests, 2, "アルバムの続きを読んでいない")
         goBack()
 
         let songRequests = itemRequestCount
@@ -44,9 +46,11 @@ final class PerformanceLoadUITests: StubUITestCase {
         let pages = itemRequestCount - songRequests
         XCTAssertGreaterThanOrEqual(pages, 4, "スクロール中に続きのページを読んでいない")
         // 要求だけ届いて表示へ反映されない不具合を見逃さないよう、画面の行が 2 ページ目以降であることも見る。
-        let positions = try visibleSongPositions()
-        XCTAssertGreaterThan(positions.max() ?? 0, Self.pageSize, "2 ページ目以降の曲が表示されていない")
-        report("scroll", notes: ["songPages=\(pages)", "deepestVisibleSong=\(positions.max() ?? 0)"])
+        let rows = songRows
+        let label = rows.element(boundBy: rows.count - 1).label
+        let position = try XCTUnwrap(server.library.tracksByName.firstIndex { label.hasPrefix($0.name) })
+        XCTAssertGreaterThan(position, Self.pageSize, "2 ページ目以降の曲が表示されていない")
+        report("scroll", notes: ["songPages=\(pages)", "deepestVisibleSong=\(position + 1)"])
     }
 
     // MARK: - [PERF-P0-2] タブ切り替えとアルバム
@@ -277,13 +281,5 @@ final class PerformanceLoadUITests: StubUITestCase {
     @MainActor
     private func anyElement(prefix: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).firstMatch
-    }
-
-    /// いま木にある行が、全曲の並びの何番目かを返す。
-    @MainActor
-    private func visibleSongPositions() throws -> [Int] {
-        let names = server.library.tracksByName.map(\.name)
-        let labels = try songRows.allElementsBoundByIndex.map { try $0.snapshot().label }
-        return labels.compactMap { label in names.firstIndex { label.hasPrefix($0) } }
     }
 }
