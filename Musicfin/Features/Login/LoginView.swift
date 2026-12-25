@@ -4,7 +4,7 @@ struct LoginView: View {
     @Environment(AuthStore.self) private var auth
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var serverURL = UserDefaults.standard.string(forKey: "server.url") ?? ""
+    @State private var serverURL = ""
     @State private var username = ""
     @State private var password = ""
     @State private var isConnected = false
@@ -59,6 +59,10 @@ struct LoginView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isConnected)
         .onChange(of: auth.lastError) { _, error in
             if error != nil && isQuickConnecting { cancelQuickConnect() }
+        }
+        // 保存値は環境の AuthStore が持つので、初期値ではなく表示時に入れる。入力中の値は上書きしない。
+        .onAppear {
+            if serverURL.isEmpty { serverURL = auth.savedServerURL ?? "" }
         }
         .onDisappear {
             cancelQuickConnect()

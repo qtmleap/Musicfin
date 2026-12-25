@@ -64,6 +64,9 @@ final class AuthStore {
         self.sleep = sleep
     }
 
+    /// 前回接続した URL。画面が保存先を直接読むと、差し替えた保存先が反映されないのでここを通す。
+    var savedServerURL: String? { defaults.string(forKey: Defaults.serverURL) }
+
     /// サーバー側でセッションを識別する ID。初回起動時に生成して以後変えない。
     private var deviceID: String {
         if let existing = defaults.string(forKey: Defaults.deviceID) { return existing }

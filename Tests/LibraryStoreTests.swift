@@ -93,7 +93,7 @@ private nonisolated final class FakeDataSource: LibraryDataSource {
     }
 
     func setFavorite(_ isFavorite: Bool, itemID: String) async throws {
-        _ = try await perform("favorite:\(itemID)")
+        _ = try await perform("favorite:\(itemID):\(isFavorite)")
     }
 }
 
@@ -137,12 +137,14 @@ struct LibraryStoreTests {
         await dropsStaleArtistsAndPlaylists()
         await dropsStaleTracksAndAlbums()
         await dropsStaleHome()
+        await sendsRequestedFavoriteValue()
         await rollsBackFavoriteOnlyForSameAccount()
         sortsAlbumTracks()
         await keepsPlaylistOrder()
         await keepsAlbumOrderAcrossChunks()
         await stopsCollectingAfterAccountSwitch()
         await dropsQueuedAlbumsAfterAccountSwitch()
+        await dropsFetchedAlbumsAfterAccountSwitch()
         await pagesAndForceReloads()
         print("LibraryStore: stale responses, favorite rollback, ordering and reload passed")
     }
@@ -225,19 +227,32 @@ struct LibraryStoreTests {
         expect(feeds.allSatisfy { store.page(for: $0).items.isEmpty })
     }
 
+    /// 画面の表示だけでは送った値の取り違えに気付けないので、送信内容も両方向で確かめる。
+    private static func sendsRequestedFavoriteValue() async {
+        for (original, fails) in [(false, false), (true, false), (false, true), (true, true)] {
+            let source = FakeDataSource()
+            let song = item("song", favorite: original)
+            source.set("album:one", [song])
+            let request = "favorite:song:\(!original)"
+            if fails { source.fail(request) }
+            let store = makeStore(source)
+            await store.tracks(for: item("one", type: .musicAlbum))
+            await store.toggleFavorite(song)
+            expect(source.requests == ["album:one", request], "wrong favorite request: \(source.requests)")
+            let shown = store.tracksByContainer["one"]?.first?.isFavorite
+            expect(shown == (fails ? original : !original), "wrong value after \(original), failing: \(fails)")
+        }
+    }
+
     private static func rollsBackFavoriteOnlyForSameAccount() async {
         let container = item("one", type: .musicAlbum)
         let old = FakeDataSource()
         old.set("album:one", [item("song", favorite: false)])
-        old.fail("favorite:song")
         let store = makeStore(old)
         await store.tracks(for: container)
-        await store.toggleFavorite(item("song", favorite: false))
-        expect(store.tracksByContainer["one"]?.first?.isFavorite == false, "rollback was lost")
-
-        old.gate("favorite:song")
+        old.gate("favorite:song:true")
         let toggle = Task { await store.toggleFavorite(item("song", favorite: false)) }
-        await old.waitUntilHeld("favorite:song")
+        await old.waitUntilHeld("favorite:song:true")
         expect(store.tracksByContainer["one"]?.first?.isFavorite == true, "optimistic update was lost")
 
         // 新しいアカウントでは同じ ID の曲が既にお気に入り。古い失敗の巻き戻しで外れてはいけない。
@@ -245,7 +260,7 @@ struct LibraryStoreTests {
         new.set("album:one", [item("song", favorite: true)])
         store.configure(dataSource: new, accountKey: key("b"))
         await store.tracks(for: container)
-        old.release("favorite:song", failing: true)
+        old.release("favorite:song:true", failing: true)
         await toggle.value
         expect(store.tracksByContainer["one"]?.first?.isFavorite == true, "stale rollback applied")
     }
@@ -321,15 +336,37 @@ struct LibraryStoreTests {
             new.set("album:\(id)", [item("new-\(id)")])
         }
         let store = makeStore(old)
-        // 間に中断を挟まず続けて積む。子タスクは一覧の処理が始まってから積まれるので、必ず切り替えの後になる。
-        let all = Task { await store.tracks(forAll: ids.map { item($0, type: .musicAlbum) }) }
-        let accountSwitch = Task { store.configure(dataSource: new, accountKey: key("b")) }
-        await accountSwitch.value
-        let result = await all.value
+        var switches = 0
+        store.onAlbumFetchesQueued = {
+            switches += 1
+            store.configure(dataSource: new, accountKey: key("b"))
+        }
+        let result = await store.tracks(forAll: ids.map { item($0, type: .musicAlbum) })
+        store.onAlbumFetchesQueued = nil
+        expect(switches == 1, "the switch did not land between queueing and running")
         expect(old.requests.isEmpty, "the switch did not land before the children ran")
         expect(new.requests.isEmpty, "queued children sent old album IDs to the new account")
         expect(store.tracksByContainer.isEmpty, "queued children wrote to the new account's cache")
         expect(result.isEmpty, "tracks were returned across accounts")
+    }
+
+    /// 束が一つだけだと次の束の手前の確認は通らず、取得済みの曲を捨てられるのは最後の確認だけになる。
+    private static func dropsFetchedAlbumsAfterAccountSwitch() async {
+        let old = FakeDataSource()
+        let ids = (0..<3).map { "\($0)" }
+        for id in ids { old.set("album:\(id)", [item("old-\(id)")]) }
+        old.gate("album:2")
+        let store = makeStore(old)
+        let all = Task { await store.tracks(forAll: ids.map { item($0, type: .musicAlbum) }) }
+        await old.waitUntilHeld("album:2")
+        while store.tracksByContainer.count < 2 { await Task.yield() }
+
+        let new = FakeDataSource()
+        store.configure(dataSource: new, accountKey: key("b"))
+        old.release("album:2")
+        let result = await all.value
+        expect(result.isEmpty, "already fetched tracks leaked: \(result.map(\.id))")
+        expect(new.requests.isEmpty && store.tracksByContainer.isEmpty, "the new account was touched")
     }
 
     private static func pagesAndForceReloads() async {

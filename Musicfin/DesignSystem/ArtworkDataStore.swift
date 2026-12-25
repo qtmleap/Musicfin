@@ -12,6 +12,8 @@ actor ArtworkDataStore {
     private let directory: URL
     private let byteLimit: Int
     private let transport: Transport
+    /// 枠が空かず待ち行列に残った要求ごとに呼ばれる。待ちに入った後の取り消しを、時間待ちなしで検証するために使う。
+    private let onWaiting: (@Sendable () -> Void)?
     private var inFlight: [String: Flight] = [:]
     private var activeFlights: Set<UUID> = []
     private var active = 0
@@ -50,11 +52,13 @@ actor ArtworkDataStore {
     init(
         directory: URL,
         byteLimit: Int = 512 * 1024 * 1024,
-        transport: @escaping Transport = ArtworkDataStore.fetch
+        transport: @escaping Transport = ArtworkDataStore.fetch,
+        onWaiting: (@Sendable () -> Void)? = nil
     ) {
         self.directory = directory
         self.byteLimit = max(0, byteLimit)
         self.transport = transport
+        self.onWaiting = onWaiting
     }
 
     func data(for request: ArtworkRequest, priority: Priority = .visible) async -> Result<Data, ArtworkFailure> {
@@ -182,6 +186,7 @@ actor ArtworkDataStore {
                     key: key, flightID: flightID, priority: inFlight[key]?.priority ?? priority,
                     continuation: continuation))
             drain()
+            if waiting.contains(where: { $0.flightID == flightID }) { onWaiting?() }
         }
     }
 

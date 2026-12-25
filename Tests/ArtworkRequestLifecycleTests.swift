@@ -73,6 +73,12 @@ private actor RetryingArtworkServer {
 
 struct ArtworkRequestLifecycleTests {
     static func run(root: URL, bytes: Data) async throws {
+        // 枠待ちに入らない不具合はハングになるので、見張りで失敗にする。
+        let watchdog = Task.detached {
+            try await Task.sleep(for: .seconds(30))
+            expect(false, "Artwork request tests timed out")
+        }
+        defer { watchdog.cancel() }
         try await authenticationScopes(root: root, bytes: bytes)
         try await cancelledWaiters(root: root, bytes: bytes)
         await sharedRetries(root: root, bytes: bytes)
@@ -119,9 +125,10 @@ struct ArtworkRequestLifecycleTests {
 
     private static func cancelledWaiters(root: URL, bytes: Data) async throws {
         let server = CancellationArtworkServer(bytes: bytes)
-        let cache = ArtworkDataStore(directory: root.appendingPathComponent("cancelled-waiters")) {
-            try await server.fetch($0)
-        }
+        let (waiting, joined) = AsyncStream.makeStream(of: Void.self)
+        let cache = ArtworkDataStore(
+            directory: root.appendingPathComponent("cancelled-waiters"),
+            transport: { try await server.fetch($0) }, onWaiting: { joined.yield() })
         let blockers = (0..<2).map { ArtworkRequest(url: URL(string: "https://one.example/blocker/\($0)")!) }
         let queued = (0..<2).map { ArtworkRequest(url: URL(string: "https://one.example/cancelled/\($0)")!) }
         let first = Task { await cache.prefetch(blockers) }
@@ -132,8 +139,9 @@ struct ArtworkRequestLifecycleTests {
         let blockedPaths = await server.paths
         expect(blockedPaths.count == 2)
         let abandoned = Task { await cache.prefetch(queued) }
-        // 二つ目の一覧が枠待ちへ入った後、枠解放と取消通知が競合する順番で進める。
-        try await Task.sleep(for: .milliseconds(30))
+        // 二つ目の一覧が両方とも枠待ちへ入った後、枠解放と取消通知が競合する順番で進める。
+        var waiters = waiting.makeAsyncIterator()
+        for _ in queued { await waiters.next() }
         abandoned.cancel()
         await server.open()
         await first.value

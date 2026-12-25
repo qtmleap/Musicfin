@@ -30,6 +30,13 @@ nonisolated final class StubJellyfinServer: Sendable {
         var body: Data
     }
 
+    private enum ParseResult {
+        /// ヘッダーか本文の続きを待つ。
+        case incomplete
+        case request(Request)
+        case rejected(status: Int)
+    }
+
     private struct Response {
         var status = 200
         var headers: [String: String] = [:]
@@ -135,40 +142,63 @@ nonisolated final class StubJellyfinServer: Sendable {
             guard let self else { return }
             var buffer = buffer
             if let data { buffer.append(data) }
-            if let request = Self.parse(buffer) {
-                send(respond(to: request), for: request, on: connection)
-            } else if isComplete || error != nil {
+            switch Self.parse(buffer) {
+            case .request(let request):
+                send(respond(to: request), includesBody: request.method != "HEAD", on: connection)
+            case .rejected(let status):
+                send(.empty(status), includesBody: false, on: connection)
+            case .incomplete where isComplete || error != nil:
                 connection.cancel()
-            } else {
+            case .incomplete:
                 receive(on: connection, buffer: buffer)
             }
         }
     }
 
-    /// ヘッダーと本文がそろうまでは nil を返し、続きの受信を待たせる。
-    private static func parse(_ data: Data) -> Request? {
-        guard let end = data.range(of: Data("\r\n\r\n".utf8)),
-            let head = String(data: data[data.startIndex..<end.lowerBound], encoding: .utf8)
-        else { return nil }
+    /// 解釈できない要求を本文なしとして通すとテストが誤って成功するので、明示して断る。
+    private static func parse(_ data: Data) -> ParseResult {
+        guard let end = data.range(of: Data("\r\n\r\n".utf8)) else { return .incomplete }
+        guard let head = String(data: data[data.startIndex..<end.lowerBound], encoding: .utf8) else {
+            return .rejected(status: 400)
+        }
         var lines = head.components(separatedBy: "\r\n")
         let requestLine = lines.removeFirst().components(separatedBy: " ")
-        guard requestLine.count >= 2, let components = URLComponents(string: requestLine[1]) else { return nil }
+        guard requestLine.count >= 2, let components = URLComponents(string: requestLine[1]) else {
+            return .rejected(status: 400)
+        }
 
         var headers: [String: String] = [:]
         for line in lines {
-            guard let colon = line.firstIndex(of: ":") else { continue }
+            guard let colon = line.firstIndex(of: ":"), !line[..<colon].contains(where: \.isWhitespace) else {
+                return .rejected(status: 400)
+            }
+            let name = line[..<colon].lowercased()
             let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            headers[line[..<colon].lowercased()] = value
+            // 重複した指定は後勝ちにせず連結し、下の検査で不正として弾けるようにする。
+            headers[name] = headers[name].map { "\($0), \(value)" } ?? value
         }
-        let body = Data(data[end.upperBound...])
-        guard body.count >= Int(headers["content-length"] ?? "") ?? 0 else { return nil }
+        // chunked などは組み立て直せないので受け付けない。
+        guard headers["transfer-encoding"] == nil else { return .rejected(status: 501) }
+        var length = 0
+        if let value = headers["content-length"] {
+            // `Int` は符号付きも受け付けるので、先に数字だけであることを確かめる。
+            guard value.wholeMatch(of: /[0-9]+/) != nil, let parsed = Int(value) else {
+                return .rejected(status: 400)
+            }
+            length = parsed
+        }
+        let body = data[end.upperBound...]
+        guard body.count >= length else { return .incomplete }
 
         let query = (components.queryItems ?? []).reduce(into: [:]) { $0[$1.name] = $1.value ?? "" }
         let segments = components.path.split(separator: "/").map(String.init)
-        return Request(method: requestLine[0], segments: segments, query: query, headers: headers, body: body)
+        return .request(
+            Request(
+                method: requestLine[0], segments: segments, query: query, headers: headers,
+                body: Data(body.prefix(length))))
     }
 
-    private func send(_ response: Response, for request: Request, on connection: NWConnection) {
+    private func send(_ response: Response, includesBody: Bool, on connection: NWConnection) {
         var head = "HTTP/1.1 \(response.status) \(HTTPURLResponse.localizedString(forStatusCode: response.status))\r\n"
         var headers = response.headers
         headers["Content-Length"] = String(response.body.count)
@@ -178,7 +208,7 @@ nonisolated final class StubJellyfinServer: Sendable {
         head += "\r\n"
 
         var data = Data(head.utf8)
-        if request.method != "HEAD" { data.append(response.body) }
+        if includesBody { data.append(response.body) }
         connection.send(
             content: data, contentContext: .finalMessage, isComplete: true,
             completion: .contentProcessed { _ in connection.cancel() })
@@ -274,23 +304,27 @@ nonisolated final class StubJellyfinServer: Sendable {
     private func audioResponse(range: String?) -> Response {
         if shouldFailAudio { return .empty(500) }
         var headers = ["Content-Type": "audio/wav", "Accept-Ranges": "bytes"]
-        guard let range, range.hasPrefix("bytes=") else { return Response(headers: headers, body: audio) }
-
-        let bounds = range.dropFirst("bytes=".count).split(separator: "-", omittingEmptySubsequences: false)
+        guard let range else { return Response(headers: headers, body: audio) }
         let size = audio.count
-        var start = 0
-        var end = size - 1
-        if bounds.count == 2, let first = Int(bounds[0]) {
-            start = first
-            end = min(Int(bounds[1]) ?? end, end)
-        } else if bounds.count == 2, let suffix = Int(bounds[1]) {
-            start = max(size - suffix, 0)
-        }
-        guard start >= 0, start <= end else {
+        guard let bytes = Self.byteRange(range, size: size) else {
             return Response(status: 416, headers: ["Content-Range": "bytes */\(size)"])
         }
-        headers["Content-Range"] = "bytes \(start)-\(end)/\(size)"
-        return Response(status: 206, headers: headers, body: audio.subdata(in: start..<(end + 1)))
+        headers["Content-Range"] = "bytes \(bytes.lowerBound)-\(bytes.upperBound)/\(size)"
+        return Response(status: 206, headers: headers, body: audio.subdata(in: Range(bytes)))
+    }
+
+    /// 単一の `a-`・`a-b`・`-n` だけを受け付ける。終端の超過は AVPlayer が使うので末尾へ丸める。
+    private static func byteRange(_ header: String, size: Int) -> ClosedRange<Int>? {
+        guard let match = header.wholeMatch(of: /bytes=([0-9]*)-([0-9]*)/) else { return nil }
+        let (first, last) = (match.1, match.2)
+        if first.isEmpty {
+            guard let suffix = Int(last), suffix > 0 else { return nil }
+            return max(size - suffix, 0)...(size - 1)
+        }
+        guard let start = Int(first), start < size else { return nil }
+        if last.isEmpty { return start...(size - 1) }
+        guard let end = Int(last), end >= start else { return nil }
+        return start...min(end, size - 1)
     }
 
     // MARK: - 固定データ

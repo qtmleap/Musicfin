@@ -136,18 +136,60 @@ final class SystemNowPlayingInfoStore: NowPlayingInfoStoring {
     }
 }
 
+/// リモコン操作 1 種類分の受け口。
+///
+/// `MPRemoteCommandEvent` は外から作れず、実物の受け口へ操作を届ける手段もない。登録の中身を
+/// 検証できるよう、必要な値だけを受け取る形にして差し替えられるようにする。
+nonisolated protocol RemoteCommandSlot: AnyObject {
+    var isEnabled: Bool { get set }
+    /// 再生位置を持たない操作では `positionTime` が nil になる。戻り値は解除に使う。
+    func addHandler(_ handler: @escaping (_ positionTime: TimeInterval?) -> MPRemoteCommandHandlerStatus) -> Any
+    func removeTarget(_ target: Any?)
+}
+
+/// 受け口の一覧。
+///
+/// 名前を `MPRemoteCommandCenter` と揃えて実物をそのまま準拠させる。間に対応表を挟むと、
+/// その表の取り違えだけが検証から漏れてしまう。
+nonisolated protocol RemoteCommandSlots: AnyObject {
+    associatedtype Command: RemoteCommandSlot
+    associatedtype PositionCommand: RemoteCommandSlot
+    associatedtype SkipCommand: RemoteCommandSlot
+
+    var playCommand: Command { get }
+    var pauseCommand: Command { get }
+    var togglePlayPauseCommand: Command { get }
+    var nextTrackCommand: Command { get }
+    var previousTrackCommand: Command { get }
+    var changePlaybackPositionCommand: PositionCommand { get }
+    var skipForwardCommand: SkipCommand { get }
+    var skipBackwardCommand: SkipCommand { get }
+}
+
+nonisolated extension MPRemoteCommand: RemoteCommandSlot {
+    func addHandler(_ handler: @escaping (_ positionTime: TimeInterval?) -> MPRemoteCommandHandlerStatus) -> Any {
+        addTarget { event in handler((event as? MPChangePlaybackPositionCommandEvent)?.positionTime) }
+    }
+}
+
+nonisolated extension MPRemoteCommandCenter: RemoteCommandSlots {}
+
 /// `MPRemoteCommandCenter` への登録と解除を受け持つ。
 ///
 /// 登録先はアプリ全体で 1 つしかなく、外さない限り積み重なる。再ログインで作り直されたときに
 /// 1 回の操作が二重に届かないよう、自分の寿命とともに解除する。
 @MainActor
 final class SystemRemoteCommandRegistrar: RemoteCommandRegistering {
+    private let center: any RemoteCommandSlots
     private var cleanup = CleanupBox()
+
+    init(center: any RemoteCommandSlots = MPRemoteCommandCenter.shared()) {
+        self.center = center
+    }
 
     func register(_ commands: NowPlayingCenter.Commands) {
         // 同じ実体へ登録し直したときも重ならないよう、箱ごと替えて前の登録を外す。
         cleanup = CleanupBox()
-        let center = MPRemoteCommandCenter.shared()
 
         // 登録先が処理を持ち続けるため、`self` は捕捉しない。捕捉すると解除の機会が来なくなる。
         add(to: center.playCommand) { _ in
@@ -170,9 +212,9 @@ final class SystemRemoteCommandRegistrar: RemoteCommandRegistering {
             MainActor.assumeIsolated { commands.previous() }
             return .success
         }
-        add(to: center.changePlaybackPositionCommand) { event in
-            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            MainActor.assumeIsolated { commands.seek(event.positionTime) }
+        add(to: center.changePlaybackPositionCommand) { positionTime in
+            guard let positionTime else { return .commandFailed }
+            MainActor.assumeIsolated { commands.seek(positionTime) }
             return .success
         }
 
@@ -182,10 +224,10 @@ final class SystemRemoteCommandRegistrar: RemoteCommandRegistering {
     }
 
     private func add(
-        to command: MPRemoteCommand,
-        handler: @escaping (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus
+        to command: any RemoteCommandSlot,
+        handler: @escaping (_ positionTime: TimeInterval?) -> MPRemoteCommandHandlerStatus
     ) {
-        let token = command.addTarget(handler: handler)
+        let token = command.addHandler(handler)
         cleanup.add { command.removeTarget(token) }
         command.isEnabled = true
     }

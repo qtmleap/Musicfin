@@ -95,6 +95,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
   Musicfin/Player/PlaybackReporter.swift \
   Musicfin/Core/Auth/AuthStore.swift \
+  Tests/AuthStoreTestSupport.swift \
   Tests/AuthStoreTests.swift -o "$test_dir/auth-store-tests"
 "$test_dir/auth-store-tests"
 

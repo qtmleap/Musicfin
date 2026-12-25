@@ -136,15 +136,9 @@ final class FunctionalSmokeUITests: XCTestCase {
         // iPad は sidebar の構成が違うので、この手順は iPhone だけを対象にする。
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "iPhone の画面構成を前提にする")
         app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-UITestResetSession"]
+        // 端末に残る実際のログイン状態を読みも消しもしないよう、アプリ側の保存先を丸ごと差し替える。
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-UITestIsolatedSession"]
         app.launch()
-        // 代役へのログイン状態を残すと、後で走る撮影テストが止まったサーバーを見に行く。
-        addTeardownBlock { @MainActor in
-            let app = XCUIApplication()
-            app.launchArguments = ["-UITestResetSession"]
-            app.launch()
-            app.terminate()
-        }
     }
 
     @MainActor

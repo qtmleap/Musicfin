@@ -5,7 +5,14 @@ import UIKit
 @main
 struct NowPlayingCenterTests {
     static func main() async {
-        forwardsRemoteCommands()
+        // 終わらない読み込みを待つ不具合はハングになるので、見張りで失敗にする。
+        let watchdog = Task.detached {
+            try await Task.sleep(for: .seconds(30))
+            fail("timed out", line: #line)
+        }
+        defer { watchdog.cancel() }
+
+        bindsEachSystemCommand()
         publishesTrackInformation()
         omitsMissingFields()
         updatesElapsedTimeOnly()
@@ -19,25 +26,35 @@ struct NowPlayingCenterTests {
 
     // MARK: - リモートコマンド
 
-    private static func forwardsRemoteCommands() {
+    /// 実物の登録役に偽の受け口を渡し、どの操作がどの処理へ届くかを本番の対応付けのまま確かめる。
+    private static func bindsEachSystemCommand() {
         var events: [String] = []
-        let registrar = FakeRemoteCommandRegistrar()
+        let slots = FakeRemoteCommandSlots()
+        let skips = [slots.skipForwardCommand, slots.skipBackwardCommand]
+        // 無効化の漏れが見えるよう、有効な状態から始める。
+        for skip in skips { skip.isEnabled = true }
         let center = NowPlayingCenter(
-            commands: commands { events.append($0) },
-            infoStore: FakeNowPlayingInfoStore(), commandRegistrar: registrar)
+            commands: commands { events.append($0) }, infoStore: FakeNowPlayingInfoStore(),
+            commandRegistrar: SystemRemoteCommandRegistrar(center: slots))
         withExtendedLifetime(center) {
-            expect(registrar.registered.count == 1, "the commands must be registered exactly once")
-            let registered = registrar.registered[0]
-            registered.play()
-            registered.pause()
-            registered.toggle()
-            registered.next()
-            registered.previous()
-            registered.seek(42.5)
+            let bindings: [(slot: FakeRemoteCommandSlot, position: TimeInterval?, event: String)] = [
+                (slots.playCommand, nil, "play"), (slots.pauseCommand, nil, "pause"),
+                (slots.togglePlayPauseCommand, nil, "toggle"), (slots.nextTrackCommand, nil, "next"),
+                (slots.previousTrackCommand, nil, "previous"),
+                (slots.changePlaybackPositionCommand, 42.5, "seek 42.5"),
+            ]
+            for (slot, position, event) in bindings {
+                events = []
+                expect(slot.isEnabled, "\(event) must be enabled")
+                expect(slot.send(position) == [.success], "\(event) must be handled exactly once")
+                expect(events == [event], "\(event) reached the wrong handler: \(events)")
+            }
+            events = []
+            expect(
+                slots.changePlaybackPositionCommand.send(nil) == [.commandFailed] && events.isEmpty,
+                "an event without a position must be refused without seeking: \(events)")
+            expect(skips.allSatisfy { !$0.isEnabled }, "skipping must give way to track changes")
         }
-        expect(
-            events == ["play", "pause", "toggle", "next", "previous", "seek 42.5"],
-            "each command must reach its own handler: \(events)")
     }
 
     /// 解除の漏れは、登録先が処理を持ち続けること、つまり処理が捕捉した物の生存として現れる。
@@ -154,7 +171,7 @@ struct NowPlayingCenterTests {
     // MARK: - アートワーク
 
     private static func loadsArtworkOncePerTrack() async {
-        let rig = Rig()
+        let rig = Rig(expecting: ["/A"])
         rig.center.update(item: track("A"), isPlaying: true, position: 0, duration: 180)
         await rig.loader.waitForRequests(1)
         rig.center.updateElapsed(4, isPlaying: true)
@@ -167,12 +184,12 @@ struct NowPlayingCenterTests {
         rig.center.update(item: track("A"), isPlaying: false, position: 9, duration: 180)
         rig.center.update(item: track("A"), isPlaying: true, position: 9, duration: 180)
         await rig.center.waitForArtworkTask()
-        expect(rig.loader.requests == ["/A"], "the same track must not be loaded again: \(rig.loader.requests)")
         expect(artwork != nil && rig.artwork === artwork, "the same track must keep its artwork")
+        rig.expectSettled()
     }
 
     private static func ignoresArtworkOfPreviousTrack() async {
-        let rig = Rig()
+        let rig = Rig(expecting: ["/A", "/B"])
         rig.center.update(item: track("A"), isPlaying: true, position: 0, duration: 180)
         await rig.loader.waitForRequests(1)
         let stale = await rig.pendingArtworkTask()
@@ -181,17 +198,17 @@ struct NowPlayingCenterTests {
         await rig.loader.waitForRequests(2)
         rig.loader.finish(1, with: image(side: 3))
         await rig.center.waitForArtworkTask()
-        expect(rig.loader.requests == ["/A", "/B"], "each track must load its own artwork")
         expect(rig.artwork?.bounds.width == 3, "the current artwork must be published")
 
         rig.loader.finish(0, with: image(side: 2))
         await stale.value
         expect(rig.artwork?.bounds.width == 3, "a late artwork must not replace the current one")
         expect(rig.string(MPMediaItemPropertyTitle) == "Title B", "a late artwork must not touch the track")
+        rig.expectSettled()
     }
 
     private static func discardsArtworkAfterClear() async {
-        let rig = Rig()
+        let rig = Rig(expecting: ["/A", "/A", "/A"])
         rig.center.update(item: track("A"), isPlaying: true, position: 0, duration: 180)
         await rig.loader.waitForRequests(1)
         let cleared = await rig.pendingArtworkTask()
@@ -215,10 +232,11 @@ struct NowPlayingCenterTests {
         rig.loader.finish(2, with: image(side: 3))
         await rig.center.waitForArtworkTask()
         expect(rig.artwork?.bounds.width == 3, "the restarted track must load its own artwork")
+        rig.expectSettled()
     }
 
     private static func toleratesMissingArtwork() async {
-        let rig = Rig()
+        let rig = Rig(expecting: ["/A"])
         rig.center.update(item: track("A"), isPlaying: true, position: 0, duration: 180)
         await rig.loader.waitForRequests(1)
         rig.loader.finish(0, with: nil)
@@ -228,21 +246,16 @@ struct NowPlayingCenterTests {
         rig.center.updateArtworkURLProvider(nil)
         rig.center.update(item: track("B"), isPlaying: true, position: 0, duration: 180)
         await rig.center.waitForArtworkTask()
-        expect(rig.loader.requests == ["/A"], "a track without a URL must not be loaded")
         expect(rig.string(MPMediaItemPropertyTitle) == "Title B", "a track without a URL must still be published")
+        rig.expectSettled()
     }
 
     // MARK: - 補助
 
     private static func commands(_ record: @escaping (String) -> Void) -> NowPlayingCenter.Commands {
         NowPlayingCenter.Commands(
-            play: { record("play") },
-            pause: { record("pause") },
-            toggle: { record("toggle") },
-            next: { record("next") },
-            previous: { record("previous") },
-            seek: { record("seek \($0)") }
-        )
+            play: { record("play") }, pause: { record("pause") }, toggle: { record("toggle") },
+            next: { record("next") }, previous: { record("previous") }, seek: { record("seek \($0)") })
     }
 
     private static func track(_ id: String) -> MediaItem {
@@ -256,20 +269,17 @@ struct NowPlayingCenterTests {
         let context = CGContext(
             data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        guard let image = context?.makeImage() else {
-            expect(false, "the fixture image must be created")
-            return UIImage()
-        }
+        guard let image = context?.makeImage() else { fail("the fixture image must be created", line: #line) }
         return UIImage(cgImage: image)
     }
 
-    fileprivate static func expect(
-        _ condition: @autoclosure () -> Bool, _ message: String, line: UInt = #line
-    ) {
-        guard condition() else {
-            FileHandle.standardError.write(Data("NowPlayingCenter failed (line \(line)): \(message)\n".utf8))
-            exit(1)
-        }
+    fileprivate static func expect(_ condition: @autoclosure () -> Bool, _ message: String, line: UInt = #line) {
+        guard condition() else { fail(message, line: line) }
+    }
+
+    fileprivate nonisolated static func fail(_ message: String, line: UInt) -> Never {
+        FileHandle.standardError.write(Data("NowPlayingCenter failed (line \(line)): \(message)\n".utf8))
+        exit(1)
     }
 }
 
@@ -286,14 +296,17 @@ private func waitUntil(_ message: String, _ condition: () -> Bool) async {
 
 private final class Rig {
     let store = FakeNowPlayingInfoStore()
-    let loader = GatedArtworkLoader()
+    let loader: GatedArtworkLoader
     let center: NowPlayingCenter
 
-    init() {
+    /// 画像を扱わない検証に終わらない取得を残さないよう、期待する取得を挙げたときだけ URL を渡す。
+    init(expecting artworkPaths: [String] = []) {
+        loader = GatedArtworkLoader(expecting: artworkPaths)
         center = NowPlayingCenter(
             commands: .init(play: {}, pause: {}, toggle: {}, next: {}, previous: {}, seek: { _ in }),
-            infoStore: store, commandRegistrar: FakeRemoteCommandRegistrar(),
+            infoStore: store, commandRegistrar: SystemRemoteCommandRegistrar(center: FakeRemoteCommandSlots()),
             artworkLoader: { [loader] in await loader.load($0) })
+        guard !artworkPaths.isEmpty else { return }
         center.updateArtworkURLProvider { URL(filePath: "/\($0.id)") }
     }
 
@@ -301,6 +314,10 @@ private final class Rig {
 
     func string(_ key: String) -> String? { store.nowPlayingInfo?[key] as? String }
     func number(_ key: String) -> Double? { (store.nowPlayingInfo?[key] as? NSNumber)?.doubleValue }
+
+    func expectSettled(line: UInt = #line) {
+        NowPlayingCenterTests.expect(loader.isSettled, "every expected artwork must be loaded once", line: line)
+    }
 
     /// 曲が変わると今の取得は差し替わって待てなくなるため、待ち始めたことを確かめてから渡す。
     func pendingArtworkTask() async -> Task<Void, Never> {
@@ -325,19 +342,49 @@ private final class FakeNowPlayingInfoStore: NowPlayingInfoStoring {
     var playbackState = MPNowPlayingPlaybackState.unknown
 }
 
-private final class FakeRemoteCommandRegistrar: RemoteCommandRegistering {
-    var registered: [NowPlayingCenter.Commands] = []
+private final class FakeRemoteCommandSlot: RemoteCommandSlot {
+    var isEnabled = false
+    private var handlers: [(TimeInterval?) -> MPRemoteCommandHandlerStatus] = []
 
-    func register(_ commands: NowPlayingCenter.Commands) { registered.append(commands) }
+    func addHandler(_ handler: @escaping (TimeInterval?) -> MPRemoteCommandHandlerStatus) -> Any {
+        handlers.append(handler)
+        return handlers.count
+    }
+
+    /// 解除の検証は実物の側で行うので、ここでは 1 件ずつの区別をしない。
+    func removeTarget(_ target: Any?) { handlers = [] }
+
+    func send(_ positionTime: TimeInterval?) -> [MPRemoteCommandHandlerStatus] { handlers.map { $0(positionTime) } }
+}
+
+private final class FakeRemoteCommandSlots: RemoteCommandSlots {
+    let playCommand = FakeRemoteCommandSlot()
+    let pauseCommand = FakeRemoteCommandSlot()
+    let togglePlayPauseCommand = FakeRemoteCommandSlot()
+    let nextTrackCommand = FakeRemoteCommandSlot()
+    let previousTrackCommand = FakeRemoteCommandSlot()
+    let changePlaybackPositionCommand = FakeRemoteCommandSlot()
+    let skipForwardCommand = FakeRemoteCommandSlot()
+    let skipBackwardCommand = FakeRemoteCommandSlot()
 }
 
 /// 取り消しに応じず、指示した順にだけ完了する読み込み。遅れて届く結果を時間待ちなしで再現する。
 private final class GatedArtworkLoader {
-    private(set) var requests: [String] = []
+    private let expected: [String]
+    private var requests: [String] = []
+    private var unfinished = 0
     private var waiters: [CheckedContinuation<UIImage?, Never>] = []
+
+    init(expecting expected: [String]) { self.expected = expected }
+
+    var isSettled: Bool { requests == expected && unfinished == 0 }
 
     func load(_ url: URL) async -> UIImage? {
         requests.append(url.path())
+        // 余分な読み込みは誰も完了させないので、待ち続ける前にその場で失敗にする。
+        NowPlayingCenterTests.expect(expected.starts(with: requests), "unexpected artwork requests: \(requests)")
+        unfinished += 1
+        defer { unfinished -= 1 }
         return await withCheckedContinuation { waiters.append($0) }
     }
 

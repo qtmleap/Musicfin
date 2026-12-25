@@ -61,6 +61,9 @@ final class LibraryStore {
     private var dataSource: (any LibraryDataSource)?
     private var accountKey: LibraryAccountKey?
     private let logger = Logger(subsystem: "jp.qleap.musicfin", category: "LibraryStore")
+    /// 束の子タスクを積み終え、まだ一つも動き出していない時点で呼ばれる。
+    /// この隙間でのアカウント切り替えを、タスクの実行順に頼らずテストから起こすために使う。
+    @ObservationIgnored var onAlbumFetchesQueued: (() -> Void)?
 
     func configure(dataSource: (any LibraryDataSource)?, accountKey: LibraryAccountKey?) {
         guard self.accountKey != accountKey else { return }
@@ -219,6 +222,8 @@ final class LibraryStore {
                             index: index, tracks: self.tracks(for: container, expectedGeneration: currentGeneration))
                     }
                 }
+                // 子タスクは `MainActor` を必要とするので、ここで中断するまで先へ進めない。
+                onAlbumFetchesQueued?()
                 var items: [IndexedTracks] = []
                 for await item in group { items.append(item) }
                 return items
