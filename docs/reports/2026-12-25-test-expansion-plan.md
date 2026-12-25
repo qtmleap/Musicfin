@@ -24,13 +24,13 @@
 ## 2. テスト拡充チェックリスト（Phase 4 実装対象）
 
 ### Batch 1 — Unit / Integration P0
-- [x]  ()`[UT-P0-1]` **お気に入り解除後のページ継続**（`MediaPageCollection` / `LibraryStore`, Cost: S）: 30 曲中 20 曲取得後に 1 曲解除→次ページ取得で残り 29 曲の期待 ID 集合と欠落・重複なく一致（失敗時も同様）。
-- [x]  ()`[UT-P0-2]` **お気に入りの全コピー横断同期と連打競合**（`LibraryStore`, `AlbumDetailView`, `SearchView`, Cost: M）: 曲一覧・履歴・Favorites・アルバム・重複曲プレイリスト全箇所の楽観更新・成功・500 復元・他 `userData` 保持、および 2 連打両方失敗・3 連打遅延失敗の整合性。
-- [x]  ()`[UT-P0-3]` **認証失敗・トークン削除失敗・欠落応答の整合性**（`AuthStore`, Cost: S）: 認証応答の `AccessToken` / `User` 欠落、Quick Connect の `Secret` 欠落、接続・ログイン取消、トークン削除失敗後の再生成・別ユーザーログイン。
-- [x]  ()`[UT-P0-4]` **ログアウト・アカウント切替・401 現行契約のストア横断結合**（`MusicfinApp` 接続処理抽出 + `AuthStore` / `LibraryStore` / `PlaybackEngine`, Cost: L）: A で再生・取得中にログアウト→同一曲 ID を持つ B へ移行。旧停止報告 1 回、キュー・表示情報消去、旧応答・遅延 401 破棄、復元後 401 の現行失敗状態と明示復旧。
-- [x]  ()`[UT-P0-5]` **検索デバウンスと世代競合**（`SearchView` から `SearchModel` を抽出, Cost: M）: 仮想時計で 299ms 未送信・300ms で最終語のみ送信、A→B→A、旧成功/失敗の遅延破棄、空白クリア、取消、同一語再試行。
-- [x]  ()`[UT-P0-6]` **復号済み画像の共有・認証分離・回復**（`ArtworkLoader`, Cost: M）: 同一要求 20 並列で取得・復号各 1 回、正常画像再利用、破損画像・一時失敗後の回復、匿名/異認証間の分離。
-- [x]  ()`[UT-P0-7]` **Keychain の `SecItem*` 更新/追加/削除/エラー経路**（`Keychain`, Cost: S）: テスト側 `SecItem*` 差し替えにより実 Keychain に触れず、`errSecItemNotFound`→`SecItemAdd`、既存更新、権限エラー時 `false`、日本語値、`set(nil)`、二重削除を検証。
+- [x] (`935f30e`) `[UT-P0-1]` **お気に入り解除後のページ継続**（`MediaPageCollection` / `LibraryStore`, Cost: S）: 30 曲中 20 曲取得後に 1 曲解除→次ページ取得で残り 29 曲の期待 ID 集合と欠落・重複なく一致（失敗時も同様）。
+- [x] (`935f30e`) `[UT-P0-2]` **お気に入りの全コピー横断同期と連打競合**（`LibraryStore`, `AlbumDetailView`, `SearchView`, Cost: M）: 曲一覧・履歴・Favorites・アルバム・重複曲プレイリスト全箇所の楽観更新・成功・500 復元・他 `userData` 保持、および 2 連打両方失敗・3 連打遅延失敗の整合性。
+- [x] (`935f30e`) `[UT-P0-3]` **認証失敗・トークン削除失敗・欠落応答の整合性**（`AuthStore`, Cost: S）: 認証応答の `AccessToken` / `User` 欠落、Quick Connect の `Secret` 欠落、接続・ログイン取消、トークン削除失敗後の再生成・別ユーザーログイン。
+- [x] (`935f30e`) `[UT-P0-4]` **ログアウト・アカウント切替・401 現行契約のストア横断結合**（`MusicfinApp` 接続処理抽出 + `AuthStore` / `LibraryStore` / `PlaybackEngine`, Cost: L）: A で再生・取得中にログアウト→同一曲 ID を持つ B へ移行。旧停止報告 1 回、キュー・表示情報消去、旧応答・遅延 401 破棄、復元後 401 の現行失敗状態と明示復旧。
+- [x] (`935f30e`) `[UT-P0-5]` **検索デバウンスと世代競合**（`SearchView` から `SearchModel` を抽出, Cost: M）: 仮想時計で 299ms 未送信・300ms で最終語のみ送信、A→B→A、旧成功/失敗の遅延破棄、空白クリア、取消、同一語再試行。
+- [x] (`935f30e`) `[UT-P0-6]` **復号済み画像の共有・認証分離・回復**（`ArtworkLoader`, Cost: M）: 同一要求 20 並列で取得・復号各 1 回、正常画像再利用、破損画像・一時失敗後の回復、匿名/異認証間の分離。
+- [x] (`935f30e`) `[UT-P0-7]` **Keychain の `SecItem*` 更新/追加/削除/エラー経路**（`Keychain`, Cost: S）: テスト側 `SecItem*` 差し替えにより実 Keychain に触れず、`errSecItemNotFound`→`SecItemAdd`、既存更新、権限エラー時 `false`、日本語値、`set(nil)`、二重削除を検証。
 
 ### Batch 2 — Unit / Integration P1
 - [x]  ()`[UT-P1-1]` **再生・報告・Now Playing の実物結合**（`PlaybackEngine` + `PlaybackReporter` + `NowPlayingCenter` + `JellyfinClient`, Cost: L）: 偽 Driver/Transport/InfoStore で接続し、リモート操作・曲 ID・位置・停止順・セッション ID・同一アカウントのトークン更新時の再生維持＆コマンド非重複を検証。

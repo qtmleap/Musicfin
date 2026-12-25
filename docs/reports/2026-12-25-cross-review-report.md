@@ -29,21 +29,21 @@
 ## 3. Non-UI Execution Checklist（`UI: No` のみ、Phase 4 実行順）
 
 ### Batch R1 — 信頼性・通信・性能リファクタリング（P1）
-- [ ] `[R-P1-1]` **対話的 REST / HLS セッションの有限タイムアウト化**（Cost: M / ~4h, Core）— `JellyfinClient.swift` の `waitsForConnectivity` と `timeoutIntervalForResource` を用途別ポリシーへ整理し、圏外 7 日待機を解消 | DoD: セッション構成とタイムアウト・取消テスト合格
-- [ ] `[R-P1-2]` **HLS 解決のキャンセル伝播**（Cost: S / ~1h, Core）— `JellyfinClient+HLS.swift` の `try?` を置換し、`CancellationError` / `URLError.cancelled` は伝播、通常の先読み失敗のみ元 URL へフォールバック | DoD: 取消・失敗・非 HLS・正常マスターの 4 経路テスト合格
-- [ ] `[R-P1-3]` **ロック画面アートワークの認証付き `ArtworkRequest` 統一**（Cost: S / ~2h, Player）— `PlaybackEngine+Production.swift` を認証付き `ArtworkRequest` 経由へ統一し、匿名二重取得と認証必須サーバー失敗を解消 | DoD: 認証付き要求とキャッシュ共有を検証
-- [ ] `[R-P1-4]` **ロック画面 `MPNowPlayingInfoCenter` の過剰更新削減**（Cost: S / ~2h, Player）— `PlaybackEngine` / `NowPlayingCenter` の 0.2 秒毎（毎秒 5 回）更新をやめ、再生/停止/シーク/曲変更/バッファ遷移時のみ更新（経過時間は OS 補間） | DoD: 再生中の不要な `updateElapsed` 呼出 0 回、停止/シーク/再開時の正確性を検証
-- [ ] `[R-P1-5]` **`SongsView` のスナップショット単位ソート＆セクションキャッシュ**（Cost: M / ~3h, Perf）— `LibraryView.swift` の `SongsView` で行ごと全件ソートを廃止し、同一スナップショットからソート済み配列・セクション・再生キューを共有 | DoD: 既存表示・索引・再生順不変、単体テストでスナップショット一致確認
-- [ ] `[R-P1-6]` **画像キャッシュ増分容量管理・先読み最適化・ジャンル集約キャッシュ**（Cost: M / ~4h, Perf）— `ArtworkDataStore` の使用量増分管理（上限超過時のみソート）、`ArtworkPrefetch` の再評価差分抑止、`AlbumCatalog` の完了時ジャンルキャッシュ | DoD: 上限内保存で全件ソート 0 回、既存キャッシュ/カタログテスト全合格
+- [x] `[R-P1-1]` (`cbf07c5`) **対話的 REST / HLS セッションの有限タイムアウト化**（Cost: M / ~4h, Core）— `JellyfinClient.swift` の `waitsForConnectivity` と `timeoutIntervalForResource` を用途別ポリシーへ整理し、圏外 7 日待機を解消 | DoD: セッション構成とタイムアウト・取消テスト合格
+- [x] `[R-P1-2]` (`cbf07c5`) **HLS 解決のキャンセル伝播**（Cost: S / ~1h, Core）— `JellyfinClient+HLS.swift` の `try?` を置換し、`CancellationError` / `URLError.cancelled` は伝播、通常の先読み失敗のみ元 URL へフォールバック | DoD: 取消・失敗・非 HLS・正常マスターの 4 経路テスト合格
+- [x] `[R-P1-3]` (`cbf07c5`) **ロック画面アートワークの認証付き `ArtworkRequest` 統一**（Cost: S / ~2h, Player）— `PlaybackEngine+Production.swift` を認証付き `ArtworkRequest` 経由へ統一し、匿名二重取得と認証必須サーバー失敗を解消 | DoD: 認証付き要求とキャッシュ共有を検証
+- [x] `[R-P1-4]` (`cbf07c5`) **ロック画面 `MPNowPlayingInfoCenter` の過剰更新削減**（Cost: S / ~2h, Player）— `PlaybackEngine` / `NowPlayingCenter` の 0.2 秒毎（毎秒 5 回）更新をやめ、再生/停止/シーク/曲変更/バッファ遷移時のみ更新（経過時間は OS 補間） | DoD: 再生中の不要な `updateElapsed` 呼出 0 回、停止/シーク/再開時の正確性を検証
+- [x] `[R-P1-5]` (`cbf07c5`) **`SongsView` のスナップショット単位ソート＆セクションキャッシュ**（Cost: M / ~3h, Perf）— `LibraryView.swift` の `SongsView` で行ごと全件ソートを廃止し、同一スナップショットからソート済み配列・セクション・再生キューを共有 | DoD: 既存表示・索引・再生順不変、単体テストでスナップショット一致確認
+- [x] `[R-P1-6]` (`cbf07c5`) **画像キャッシュ増分容量管理・先読み最適化・ジャンル集約キャッシュ**（Cost: M / ~4h, Perf）— `ArtworkDataStore` の使用量増分管理（上限超過時のみソート）、`ArtworkPrefetch` の再評価差分抑止、`AlbumCatalog` の完了時ジャンルキャッシュ | DoD: 上限内保存で全件ソート 0 回、既存キャッシュ/カタログテスト全合格
 
 ### Batch R2 — 400 行超ファイル分割 & 負債整理（P1 / P2）
 - [ ] `[R-P1-7]` **`NowPlayingView.swift`（1,213 行）& `PlayerPresentation.swift`（1,078 行）の責務分割**（Cost: L / ~1d, Architecture）— シークバー・上部レイアウト・音量/出力・提示ブリッジ・終了 Pan・アニメーターへ分割 | DoD: 全分割ファイル ≤ 400 行、iOS 18/26 ビルド＆UI スモーク不変
 - [ ] `[R-P1-8]` **`LibraryView.swift`（885 行）・`BrowseComponents.swift`（683 行）・`AlbumDetailView.swift`（489 行）の責務分割**（Cost: L / ~1d, Architecture）— 画面単位・行部品・グリッド・検索欄・ヘッダーへ分割 | DoD: 全分割ファイル ≤ 400 行、既存全テスト＆ビルド合格
 - [ ] `[R-P1-9]` **`RootView.swift`（701 行）& `LyricsView.swift`（574 行）の責務分割**（Cost: M / ~0.5d, Architecture）— iPhone タブ / iPad サイドバー / 前奏 / 行描画へ分割 | DoD: 全分割ファイル ≤ 400 行、既存全テスト＆ビルド合格
 - [ ] `[R-P1-10]` **400 行超テストファイル 3 本の分割**（Cost: M / ~0.5d, Infra）— `PlaybackEngineTests.swift`（1,141 行）・`CaptureScreensUITests+ReplyPlayer.swift`（441 行）・`CaptureScreensUITests+AppScreens.swift`（440 行）を分割し `run-unit-tests.sh` 更新 | DoD: 全テストファイル ≤ 400 行、全テスト合格
-- [ ] `[R-P2-1]` **未使用 API の削除**（Cost: S / ~1h, Core）— `JellyfinClient+Music.swift` の未使用旧取得関数を削除 | DoD: 参照 0 件確認、全テスト＆ビルド合格
-- [ ] `[R-P2-2]` **動的パスセグメント防御と共通余白ヘルパー整理**（Cost: S / ~2h, Core / Architecture）— 空・`.`・`..`・`/` のパスセグメント拒否と `34.5 : 20` 余白判定の共通化 | DoD: 不正 ID 拒否テスト合格、表示不変
-- [ ] `[R-P2-3]` **CI commitlint 隔離と古い内部コメント更新**（Cost: S / ~1h, Infra）— `.github/workflows/integration.yaml` の commitlint を `$RUNNER_TEMP/commitlint` へ隔離、`RootView` / `HomeView` の旧コメント更新 | DoD: `actionlint` 合格
+- [x] `[R-P2-1]` (`cbf07c5`) **未使用 API の削除**（Cost: S / ~1h, Core）— `JellyfinClient+Music.swift` の未使用旧取得関数を削除 | DoD: 参照 0 件確認、全テスト＆ビルド合格
+- [x] `[R-P2-2]` (`cbf07c5`) **動的パスセグメント防御と共通余白ヘルパー整理**（Cost: S / ~2h, Core / Architecture）— 空・`.`・`..`・`/` のパスセグメント拒否と `34.5 : 20` 余白判定の共通化 | DoD: 不正 ID 拒否テスト合格、表示不変
+- [x] `[R-P2-3]` (`cbf07c5`) **CI commitlint 隔離と古い内部コメント更新**（Cost: S / ~1h, Infra）— `.github/workflows/integration.yaml` の commitlint を `$RUNNER_TEMP/commitlint` へ隔離、`RootView` / `HomeView` の旧コメント更新 | DoD: `actionlint` 合格
 
 ---
 
