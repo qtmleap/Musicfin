@@ -58,6 +58,7 @@ struct QueueView: View {
             modeCapsule(
                 symbol: "shuffle",
                 isOn: player.isShuffled,
+                identifier: "queue.shuffle",
                 label: "シャッフル",
                 value: player.isShuffled ? String(localized: "オン") : String(localized: "オフ"),
                 action: { player.toggleShuffle() }
@@ -65,6 +66,7 @@ struct QueueView: View {
             modeCapsule(
                 symbol: player.repeatMode.systemImage,
                 isOn: player.repeatMode != .off,
+                identifier: "queue.repeat",
                 label: "リピート",
                 value: repeatDescription,
                 action: { player.cycleRepeatMode() }
@@ -76,6 +78,7 @@ struct QueueView: View {
     private func modeCapsule(
         symbol: String,
         isOn: Bool,
+        identifier: String,
         label: LocalizedStringResource,
         value: String,
         action: @escaping () -> Void
@@ -91,6 +94,8 @@ struct QueueView: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        // 「シャッフル」は下の画面にも同じ名前のボタンがあるので、UI テストは識別子で掴む。
+        .accessibilityIdentifier(identifier)
         .accessibilityLabel(label)
         .accessibilityValue(value)
         .accessibilityAddTraits(isOn ? .isSelected : [])

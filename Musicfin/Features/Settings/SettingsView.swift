@@ -108,6 +108,7 @@ struct AccountView: View {
             Text("音質").font(.title3.bold())
             VStack(spacing: 0) {
                 QualityPicker(title: "Wi-Fi", systemImage: "wifi", selection: wifi)
+                    .accessibilityIdentifier("account.quality.wifi")
                     .padding(16)
                 Divider().padding(.horizontal, 16)
                 QualityPicker(
@@ -133,6 +134,7 @@ struct AccountView: View {
             Text("プレイヤー").font(.title3.bold())
             VStack(spacing: 16) {
                 PlayerStylePicker(selection: $playerStyle)
+                    .accessibilityIdentifier("account.player-style")
                 Divider()
                 LyricsAnimationPicker(selection: $lyricsAnimation)
             }

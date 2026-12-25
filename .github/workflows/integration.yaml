@@ -239,14 +239,16 @@ jobs:
             -derivedDataPath .build \
             -scmProvider system \
             -only-testing:MusicfinUITests/FunctionalSmokeUITests \
+            -only-testing:MusicfinUITests/FunctionalJourneyUITests \
+            -only-testing:MusicfinUITests/PlayerAndSettingsUITests \
             -parallel-testing-enabled NO \
             -resultBundlePath smoke-ui-tests.xcresult \
             CODE_SIGNING_ALLOWED=NO
           # 対象の指定ミスやスキップでも xcodebuild は成功するので、実行件数を結果から確かめる。
           summary=$(xcrun xcresulttool get test-results summary --path smoke-ui-tests.xcresult)
           printf '%s\n' "$summary"
-          if ! printf '%s' "$summary" | jq -e '.passedTests >= 5 and .failedTests == 0 and .skippedTests == 0'; then
-            echo "::error::Expected at least 5 passed UI smoke tests with no skips"
+          if ! printf '%s' "$summary" | jq -e '.passedTests >= 13 and .failedTests == 0 and .skippedTests == 0'; then
+            echo "::error::Expected at least 13 passed UI smoke tests with no skips"
             exit 1
           fi
 
