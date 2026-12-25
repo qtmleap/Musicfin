@@ -157,7 +157,7 @@ def verify_signed_ipa(ipa, build_number)
   sh(
     "python3", File.join(REPO_ROOT, "scripts", "verify-ipa.py"), ipa,
     "--bundle-id", APP_IDENTIFIER, "--version", version, "--build", build_number.to_s,
-    "--min-os", "26.0", "--platform", "ios", "--families", "1,2", "--team", TEAM_ID
+    "--min-os", "18.0", "--platform", "ios", "--families", "1,2", "--team", TEAM_ID
   )
 end
 

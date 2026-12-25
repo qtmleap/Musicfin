@@ -177,31 +177,73 @@ struct RootView: View {
         }
     }
 
+    @ViewBuilder
     private var phoneTabs: some View {
+        if #available(iOS 26, *) {
+            phoneTabView
+                .tabBarMinimizeBehavior(.onScrollDown)
+                .tabViewBottomAccessory {
+                    if showsMiniPlayer {
+                        TabAccessoryMiniPlayerView(onFrameChange: { miniPlayerSource.rect = $0 }) {
+                            showsPlayer = true
+                        }
+                        .background { PlayerZoomSource(source: miniPlayerSource) }
+                    }
+                }
+        } else {
+            phoneTabView
+        }
+    }
+
+    private var phoneTabView: some View {
         TabView(selection: $selection) {
             Tab("ホーム", systemImage: "house", value: .home) {
-                homeNavigation
+                legacyMiniPlayerInset(for: .home) { homeNavigation }
             }
             Tab("新着", systemImage: "square.grid.2x2", value: .new) {
-                NavigationStack {
-                    AlbumGridView(title: String(localized: "新着"), albums: library.recentlyAdded, isTabRoot: true)
+                legacyMiniPlayerInset(for: .new) {
+                    NavigationStack {
+                        AlbumGridView(
+                            title: String(localized: "新着"), albums: library.recentlyAdded, isTabRoot: true)
+                    }
                 }
             }
             Tab("ラジオ", systemImage: "dot.radiowaves.left.and.right", value: .radio) {
-                NavigationStack { RadioView() }
+                legacyMiniPlayerInset(for: .radio) {
+                    NavigationStack { RadioView() }
+                }
             }
             Tab("ライブラリ", systemImage: "square.stack", value: .library) {
-                libraryNavigation
+                legacyMiniPlayerInset(for: .library) { libraryNavigation }
             }
             Tab("検索", systemImage: "magnifyingglass", value: .search, role: .search) {
-                searchNavigation
+                legacyMiniPlayerInset(for: .search) { searchNavigation }
             }
         }
-        .tabBarMinimizeBehavior(.onScrollDown)
-        .tabViewBottomAccessory {
-            if showsMiniPlayer {
-                MiniPlayerView(onFrameChange: { miniPlayerSource.rect = $0 }) { showsPlayer = true }
-                    .background { PlayerZoomSource(source: miniPlayerSource) }
+    }
+
+    /// `tabViewBottomAccessory` が無い旧 OS で、タブバーのすぐ上に帯を浮かせる。
+    /// `TabView` へ重ねずにタブの中身へ差し込むのは、中身の safe area がタブバーの高さを既に含み、
+    /// 高さを数で持たずに済むため。
+    /// 既知の制限: この余白は `NavigationStack` の中の一覧まで届かず、末尾の行が帯の下に残る
+    /// （iOS 18.6 の Simulator で確認）。
+    @ViewBuilder
+    private func legacyMiniPlayerInset(
+        for tab: RootTab, @ViewBuilder content: () -> some View
+    ) -> some View {
+        if #available(iOS 26, *) {
+            content()
+        } else {
+            content().safeAreaInset(edge: .bottom, spacing: 0) {
+                // 一度開いたタブは裏でも生き続ける。帯を全部に置くと、見えていない帯が
+                // `miniPlayerSource` を上書きして展開の出発点が狂うので、選択中のタブだけに置く。
+                if showsMiniPlayer, selection == tab {
+                    MiniPlayerView(onFrameChange: { miniPlayerSource.rect = $0 }) { showsPlayer = true }
+                        .legacyGlass(.ultraThinMaterial, in: .capsule)
+                        .background { PlayerZoomSource(source: miniPlayerSource) }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
+                }
             }
         }
     }
@@ -313,9 +355,12 @@ struct RootView: View {
             // 基準の account 行は地を持たず、一覧の末尾がぼかし越しに透ける。`safeAreaInset` は
             // 場所を空けるだけで端の効果はそこまで伸びないので、帯として渡して効果の対象にする。
             // 末尾の行が隠れない余白もこれで確保されるため、`contentMargins` は足さない。
-            .safeAreaBar(edge: .bottom, spacing: 0) { padSidebarFooter }
-            // 端の効果は既定（hard）だと地を敷いたように見える。参照のぼかしは soft のほう。
-            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .compatibleBottomBar(
+                // 旧 OS で敷く地が板の角からはみ出さないよう、下 2 角を板と同じ半径にする。
+                legacyShape: .rect(
+                    bottomLeadingRadius: PadShell.sidebarCornerRadius,
+                    bottomTrailingRadius: PadShell.sidebarCornerRadius, style: .continuous)
+            ) { padSidebarFooter }
             .task { await library.loadPlaylists() }
         }
     }
@@ -330,7 +375,7 @@ struct RootView: View {
                 ) { showsPlayer = true }
                 .frame(maxWidth: 689)
                 .frame(height: 63.5)
-                .glassEffect(.regular, in: .rect(cornerRadius: 24, style: .continuous))
+                .compatibleGlass(in: .rect(cornerRadius: 24, style: .continuous))
                 .padding(.horizontal, 16)
                 .background { PlayerZoomSource(source: miniPlayerSource) }
                 // 下端 25 pt は窓の下端から測る（仕様 6 章）。帯は高さが決まっているので

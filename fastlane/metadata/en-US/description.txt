@@ -12,7 +12,7 @@ Musicfin is a native music player for iPhone and iPad that streams the music on 
 
 ■ Requirements
 
-- iOS 26.0 or later
+- iOS 18.0 or later
 - Jellyfin Server 10.9 or later
 
 ■ Please note

@@ -12,7 +12,7 @@ Musicfin は Jellyfin サーバー上の音楽を再生する iPhone / iPad 向�
 
 ■ 動作要件
 
-- iOS 26.0 以上
+- iOS 18.0 以上
 - Jellyfin Server 10.9 以上
 
 ■ ご注意

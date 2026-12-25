@@ -56,8 +56,6 @@ extension CaptureScreensUITests {
     func dismissSheet(revealing target: XCUIElement, attempts maxAttempts: Int = 3) -> Bool {
         var attempts = 0
         while !target.isHittable, attempts < maxAttempts, isRunning {
-            // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-            print("DISMISS_DEBUG dismissSheet: attempt=\(attempts)")
             // sheet の上端を掴んで下まで引く。中央からの swipeDown では中身がスクロールするだけで閉じない。
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08))
             let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97))
@@ -65,8 +63,6 @@ extension CaptureScreensUITests {
             settle()
             attempts += 1
         }
-        // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-        print("DISMISS_DEBUG dismissSheet: ループ終了 attempts=\(attempts) target.isHittable=\(target.isHittable)")
         return target.isHittable
     }
 

@@ -146,3 +146,18 @@
 "さらに読み込む" = "Load More";
 
 "最近再生した曲がありません" = "No Recently Played Songs";
+
+/* 再生エラーと、実機比較用の切り替え */
+"再生できませんでした" = "Couldn’t Play";
+"エラーを閉じる" = "Dismiss Error";
+"プレイヤー" = "Player";
+"実機比較用の一時的な切り替えです。" = "Temporary toggle for on-device comparison.";
+"開き方" = "Presentation Style";
+"せり上がり" = "Slide Up";
+"ミニプレイヤーから展開" = "Expand from Mini Player";
+"システムZoom" = "System Zoom";
+"歌詞の行送り" = "Lyrics Scroll";
+"加減速" = "Ease In-Out";
+"弾まないばね" = "Smooth Spring";
+"小さく弾むばね" = "Snappy Spring";
+"大きく弾むばね" = "Bouncy Spring";

@@ -49,6 +49,17 @@ nonisolated struct JellyfinClient: Sendable, Equatable {
         return URLSession(configuration: config)
     }()
 
+    /// 再生報告専用。報告は 1 件ずつ順に送るので、接続回復を長く待つと後続がすべて詰まる。
+    /// 回復を待たず、短い期限で諦めて次へ進む。
+    private static let reportingSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
+        config.waitsForConnectivity = false
+        config.httpAdditionalHeaders = ["Accept": "application/json"]
+        return URLSession(configuration: config)
+    }()
+
     init(serverURL: URL, deviceID: String, accessToken: String? = nil, userID: String? = nil) {
         self.serverURL = serverURL
         self.deviceID = deviceID
@@ -115,15 +126,6 @@ nonisolated struct JellyfinClient: Sendable, Equatable {
         return try await send(request)
     }
 
-    /// レスポンス本文を必要としない POST（再生状況の報告など）。
-    @concurrent
-    func post(_ path: String, body: some Encodable & Sendable, query: [String: String?] = [:]) async throws {
-        var request = try makeRequest(path, method: "POST", query: query)
-        request.httpBody = try JellyfinCoding.encoder.encode(body)
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        _ = try await sendRaw(request)
-    }
-
     /// 本文なしでレスポンスだけ受け取る POST（Quick Connect の開始など）。
     @concurrent
     func post<Response: Decodable & Sendable>(
@@ -143,6 +145,15 @@ nonisolated struct JellyfinClient: Sendable, Equatable {
     @concurrent
     func delete(_ path: String, query: [String: String?] = [:]) async throws {
         _ = try await sendRaw(makeRequest(path, method: "DELETE", query: query))
+    }
+
+    /// 再生状況の報告。画面の取得とは期限の方針が違うので、専用のセッションで送る。
+    @concurrent
+    func postReport(_ path: String, body: some Encodable & Sendable) async throws {
+        var request = try makeRequest(path, method: "POST", query: [:])
+        request.httpBody = try JellyfinCoding.encoder.encode(body)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        _ = try await sendRaw(request, via: Self.reportingSession)
     }
 
     // MARK: - 内部実装
@@ -167,11 +178,11 @@ nonisolated struct JellyfinClient: Sendable, Equatable {
     }
 
     @discardableResult
-    private func sendRaw(_ request: URLRequest) async throws -> Data {
+    private func sendRaw(_ request: URLRequest, via session: URLSession = Self.session) async throws -> Data {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await Self.session.data(for: request)
+            (data, response) = try await session.data(for: request)
         } catch {
             throw JellyfinError.transport(underlying: error.localizedDescription)
         }

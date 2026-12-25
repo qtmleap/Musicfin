@@ -1,14 +1,18 @@
-import AVFoundation
-import Network
+import Foundation
 import Observation
 import os
 
 /// キュー管理・再生制御・Jellyfin への再生報告をまとめた再生エンジン。
+///
+/// 再生意図（`wantsToPlay`）と再生器の実状態（`actualState`）を分けて持ち、公開状態はその 2 つから導く。
+/// 片方だけで表すと、中断や読み込みの間に「再生したい」という意図が失われてしまう。
 @MainActor
 @Observable
 final class PlaybackEngine {
     enum RepeatMode: CaseIterable {
-        case off, all, one
+        case off
+        case all
+        case one
 
         var systemImage: String {
             switch self {
@@ -26,6 +30,36 @@ final class PlaybackEngine {
         }
     }
 
+    nonisolated struct PlaybackError: Equatable, Sendable {
+        let trackID: String
+        let message: String
+    }
+
+    enum ActualState: Equatable {
+        case idle
+        case loading
+        case buffering
+        case playing
+        case paused
+        case ended
+        case failed
+    }
+
+    /// 再生器へ先に積んだ次の曲。キューの編集後も「まだ次の曲か」を `entryID` で確かめられる。
+    struct LookaheadEntry {
+        let handle: UUID
+        let entryID: UUID
+        let trackID: String
+        let queueIndex: Int
+    }
+
+    /// 完奏か失敗かが分からないまま再生器から離れた曲。失敗が遅れて届いたら、この曲へ戻す。
+    struct DepartedItem {
+        let handle: UUID
+        let entryID: UUID
+        let position: TimeInterval
+    }
+
     // MARK: - 公開状態
 
     private(set) var queue: [MediaItem] = []
@@ -34,7 +68,8 @@ final class PlaybackEngine {
     private(set) var isBuffering = false
     private(set) var currentTime: TimeInterval = 0
     private(set) var isShuffled = false
-    var repeatMode: RepeatMode = .off
+    private(set) var repeatMode: RepeatMode = .off
+    private(set) var playbackError: PlaybackError?
 
     var currentItem: MediaItem? {
         queue.indices.contains(currentIndex) ? queue[currentIndex] : nil
@@ -43,8 +78,7 @@ final class PlaybackEngine {
     /// Jellyfin のメタデータ由来の尺。HLS では AVPlayer 側が不定値を返すためこちらを正とする。
     var duration: TimeInterval {
         if let metadataDuration = currentItem?.duration, metadataDuration > 0 { return metadataDuration }
-        let playerDuration = player.currentItem?.duration.seconds ?? 0
-        return playerDuration.isFinite ? playerDuration : 0
+        return driver.currentItemDuration ?? 0
     }
 
     var progress: Double {
@@ -60,395 +94,294 @@ final class PlaybackEngine {
         return queue[(currentIndex + 1)...]
     }
 
-    // MARK: - 内部状態
+    // MARK: - 依存
 
-    private let player = AVQueuePlayer()
-    private let audioSession = AudioSessionManager()
-    private let logger = Logger(subsystem: "jp.qleap.musicfin", category: "PlaybackEngine")
-
-    private var client: JellyfinClient?
-    private var settings: PlaybackSettings?
-    private var nowPlaying: NowPlayingCenter?
-    private var reporter: PlaybackReporter?
+    @ObservationIgnored let driver: any PlaybackQueueDriver
+    @ObservationIgnored let audioSession: any PlaybackAudioSession
+    @ObservationIgnored let entryShuffler: ([PlaybackQueueEntry]) -> [PlaybackQueueEntry]
+    @ObservationIgnored let logger = Logger(subsystem: "jp.qleap.musicfin", category: "PlaybackEngine")
+    @ObservationIgnored private let networkMonitor: (any NetworkPathMonitoring)?
+    @ObservationIgnored private var settings: PlaybackSettings?
+    @ObservationIgnored private(set) var streamResolver: (any PlaybackStreamResolving)?
+    @ObservationIgnored private(set) var nowPlaying: (any PlaybackNowPlayingSink)?
+    @ObservationIgnored private(set) var reporter: PlaybackReporter?
+    @ObservationIgnored private var account: PlaybackAccount?
 
     /// 経路がモバイル回線かどうか。音質の選択にだけ使うので、変化しても再生中の曲は差し替えない。
-    private var isOnCellular = false
-    private let pathMonitor = NWPathMonitor()
+    @ObservationIgnored private var isOnCellular = false
 
-    /// シャッフル解除時に元の並びへ戻すための控え。
-    private var unshuffledQueue: [MediaItem] = []
-    /// AVPlayerItem から Jellyfin のアイテム ID を引くための対応表。
-    private var trackIDByPlayerItem: [ObjectIdentifier: String] = [:]
-    private let cleanup = CleanupBox()
-    private var statusObservation: NSKeyValueObservation?
+    // MARK: - 内部状態（extension 群と共有する）
+
+    @ObservationIgnored var actualState: ActualState = .idle
+    /// 利用者が再生を望んでいるか。再生器の都合による停止では落とさない。
+    @ObservationIgnored var wantsToPlay = false
+    @ObservationIgnored var resumeAfterInterruption = false
+
+    @ObservationIgnored var activeHandle: UUID?
+    @ObservationIgnored var activeTrackID: String?
+    /// 曲末に達したが、再生器がまだ次の曲へ進んでいない曲。
+    @ObservationIgnored var endedHandle: UUID?
+    @ObservationIgnored var lookahead: LookaheadEntry?
+    /// 溜め込まないよう直前の 1 曲だけを持つ。
+    @ObservationIgnored var departedItem: DepartedItem?
 
     /// ストリーム URL の解決は非同期なので、解決中に曲が切り替わった古い結果を捨てるための世代番号。
-    private var loadGeneration = 0
-    private var lookaheadTask: Task<Void, Never>?
+    @ObservationIgnored var loadGeneration = 0
+    @ObservationIgnored var loadTask: Task<Void, Never>?
+    @ObservationIgnored var lookaheadTask: Task<Void, Never>?
 
-    init() {
-        player.automaticallyWaitsToMinimizeStalling = true
-        player.actionAtItemEnd = .advance
-        setUpObservers()
-        audioSession.onShouldPause = { [weak self] in self?.pause() }
-        audioSession.onShouldResume = { [weak self] in self?.play() }
-        startPathMonitor()
-    }
+    @ObservationIgnored var seekGeneration = 0
+    @ObservationIgnored var pendingSeekGeneration: Int?
+    /// シークの完了を待って再生を始めるか。再生中の通常のシークと区別し、余計な再開報告を避ける。
+    @ObservationIgnored var startsAfterSeek = false
+    /// 曲が装填されていない間に指定された位置。次の装填で使う。
+    @ObservationIgnored var pendingStartPosition: TimeInterval?
 
-    /// 音質設定を差し替える。次に作る AVPlayerItem から反映される。
-    func configure(settings: PlaybackSettings) {
-        self.settings = settings
-    }
+    @ObservationIgnored var queueEntries: [PlaybackQueueEntry] = []
+    /// シャッフル解除時に元の並びへ戻すための控え。
+    @ObservationIgnored var unshuffledEntries: [PlaybackQueueEntry] = []
 
-    private func startPathMonitor() {
-        pathMonitor.pathUpdateHandler = { [weak self] path in
-            let cellular = path.usesInterfaceType(.cellular)
-            Task { @MainActor [weak self] in self?.isOnCellular = cellular }
-        }
-        pathMonitor.start(queue: DispatchQueue(label: "jp.qleap.musicfin.pathMonitor"))
+    var currentEntry: PlaybackQueueEntry? {
+        queueEntries.indices.contains(currentIndex) ? queueEntries[currentIndex] : nil
     }
 
     /// 現在の経路に応じた音質。設定が未注入なら高音質で再生する。
-    private var streamQuality: StreamQuality {
+    var streamQuality: StreamQuality {
         guard let settings else { return .high }
         return isOnCellular ? settings.cellularQuality : settings.wifiQuality
     }
 
-    /// ログイン状態が変わったときに呼ぶ。未ログインなら再生を止める。
-    func configure(client: JellyfinClient?) {
-        self.client = client
-        guard let client, client.isAuthenticated else {
-            stop()
-            nowPlaying = nil
-            reporter = nil
+    init(
+        driver: any PlaybackQueueDriver,
+        audioSession: any PlaybackAudioSession,
+        networkMonitor: (any NetworkPathMonitoring)? = nil,
+        shuffle: @escaping ([PlaybackQueueEntry]) -> [PlaybackQueueEntry] = { $0.shuffled() }
+    ) {
+        self.driver = driver
+        self.audioSession = audioSession
+        self.networkMonitor = networkMonitor
+        entryShuffler = shuffle
+
+        driver.onCurrentItemChange = { [weak self] _ in self?.reconcileTrackTransition() }
+        driver.onItemDidPlayToEnd = { [weak self] in self?.handleItemDidPlayToEnd($0) }
+        driver.onItemFailed = { [weak self] in self?.handleItemFailed($0, message: $1) }
+        driver.onItemFailedToPlayToEnd = { [weak self] in self?.handleItemFailedToPlayToEnd($0, message: $1) }
+        driver.onTimeUpdate = { [weak self] in self?.handleTimeUpdate($0, seconds: $1) }
+        driver.onTimeControlStateChange = { [weak self] in self?.handleTimeControlStateChange($0) }
+
+        audioSession.onInterruptionBegan = { [weak self] in self?.handleInterruptionBegan() }
+        audioSession.onInterruptionEnded = { [weak self] in self?.handleInterruptionEnded(shouldResume: $0) }
+        audioSession.onRouteUnavailable = { [weak self] in self?.handleRouteUnavailable() }
+
+        networkMonitor?.onCellularChange = { [weak self] in self?.isOnCellular = $0 }
+        networkMonitor?.start()
+    }
+
+    // MARK: - 設定
+
+    /// 音質設定を差し替える。次に作るストリームから反映される。
+    func configure(settings: PlaybackSettings) {
+        self.settings = settings
+    }
+
+    /// 接続先を差し替える。同じアカウントなら再生を続け、違えば古いサーバーの曲を持ち越さないよう止める。
+    /// `account` が無いと同じ相手か判断できないので、別のアカウントとして扱う。
+    func configureDependencies(
+        account: PlaybackAccount? = nil,
+        streamResolver: (any PlaybackStreamResolving)?,
+        reportingClient: (any PlaybackReportingClient)?,
+        nowPlaying: (any PlaybackNowPlayingSink)?
+    ) {
+        if let account, account == self.account, let streamResolver, let reportingClient, let reporter {
+            // 再ログインでトークンだけが変わることがある。報告中のセッションは保ち、送り手だけを新しくする。
+            self.streamResolver = streamResolver
+            self.nowPlaying = nowPlaying
+            reporter.updateClient(reportingClient)
+            // 解決中・先読み済みの URL は古いトークンのものなので、鳴っている曲以外は取り直す。
+            if actualState == .loading {
+                loadCurrentTrack(shouldPlay: wantsToPlay, initialPosition: currentTime)
+            } else {
+                rebuildLookahead()
+            }
             return
         }
-        reporter = PlaybackReporter(client: client)
-        if nowPlaying == nil {
-            nowPlaying = NowPlayingCenter(
-                commands: .init(
-                    play: { [weak self] in self?.play() },
-                    pause: { [weak self] in self?.pause() },
-                    toggle: { [weak self] in self?.toggle() },
-                    next: { [weak self] in self?.playNext() },
-                    previous: { [weak self] in self?.playPrevious() },
-                    seek: { [weak self] time in self?.seek(to: time) }
-                ))
-        }
-        nowPlaying?.updateClient(client)
+        // 閉じた後は報告できないので、旧サーバーに残る再生セッションを先に終わらせる。
+        stop()
+        reporter?.close()
+
+        self.account = streamResolver == nil ? nil : account
+        self.streamResolver = streamResolver
+        self.nowPlaying = streamResolver == nil ? nil : nowPlaying
+        reporter = streamResolver == nil ? nil : reportingClient.map { PlaybackReporter(client: $0) }
     }
 
-    // MARK: - 再生開始
-
-    /// キューを差し替えて指定位置から再生する。通常の入口は毎回元順から始め、シャッフル入口だけ明示する。
-    func play(items: [MediaItem], startingAt index: Int = 0, shuffled: Bool = false) {
-        guard
-            let order = PlaybackQueueOrder.make(
-                items: items,
-                startingAt: index,
-                shuffled: shuffled,
-                shuffle: { $0.shuffled() }
-            )
-        else { return }
-        audioSession.activate()
-
-        reportStopIfNeeded()
-        unshuffledQueue = order.original
-        queue = order.queue
-        currentIndex = order.currentIndex
-        isShuffled = order.isShuffled
-        loadCurrentTrack(autoPlay: true)
+    func makeRemoteCommands() -> PlaybackRemoteCommands {
+        PlaybackRemoteCommands(
+            play: { [weak self] in self?.play() },
+            pause: { [weak self] in self?.pause() },
+            toggle: { [weak self] in self?.toggle() },
+            next: { [weak self] in self?.playNext() },
+            previous: { [weak self] in self?.playPrevious() },
+            seek: { [weak self] in self?.seek(to: $0) }
+        )
     }
 
-    /// 現在のキューの末尾に追加する。
-    func appendToQueue(_ items: [MediaItem]) {
-        guard !items.isEmpty else { return }
-        queue.append(contentsOf: items)
-        unshuffledQueue.append(contentsOf: items)
-        refillLookahead()
-    }
-
-    /// 現在の曲の直後に差し込む。
-    func playNext(_ items: [MediaItem]) {
-        guard !items.isEmpty else { return }
-        let insertionPoint = min(currentIndex + 1, queue.count)
-        queue.insert(contentsOf: items, at: insertionPoint)
-        unshuffledQueue = queue
-        rebuildLookahead()
+    /// 投入済みの再生報告が送り終わるまで待つ。送信順をテストから確かめるために使う。
+    func flushReporter() async {
+        await reporter?.flush()
     }
 
     // MARK: - トランスポート操作
 
     func play() {
         guard currentItem != nil else { return }
-        audioSession.activate()
-        player.play()
-        isPlaying = true
-        nowPlaying?.update(item: currentItem, isPlaying: true, position: currentTime, duration: duration)
-        reporter?.start(itemID: currentItem?.id, position: currentTime)
+        settleAdvancedLookahead()
+        resumeAfterInterruption = false
+        setPlaybackError(nil)
+
+        // 読み込み直すと進行中の解決を捨ててしまうので、意図だけを残して完了を待つ。
+        if actualState == .loading {
+            wantsToPlay = true
+            syncPublishedState()
+            updateNowPlaying()
+            return
+        }
+        guard isTrackLoaded else {
+            let startAt = pendingStartPosition ?? (actualState == .ended ? 0 : currentTime)
+            loadCurrentTrack(shouldPlay: true, initialPosition: startAt)
+            return
+        }
+
+        wantsToPlay = true
+        // 先に鳴らすとシーク前の位置の音が漏れるため、完了を待って始める。
+        if pendingSeekGeneration != nil {
+            startsAfterSeek = true
+            actualState = .buffering
+            syncPublishedState()
+            updateNowPlaying()
+            return
+        }
+        startPlaybackIfWanted()
     }
 
     func pause() {
-        player.pause()
-        isPlaying = false
-        nowPlaying?.update(item: currentItem, isPlaying: false, position: currentTime, duration: duration)
-        reporter?.progress(itemID: currentItem?.id, position: currentTime, isPaused: true)
+        resumeAfterInterruption = false
+        suspendPlayback()
     }
 
     func toggle() { isPlaying ? pause() : play() }
 
     func stop() {
-        reportStopIfNeeded()
+        finishCurrentTrackSession()
         invalidatePendingLoads()
-        player.pause()
-        player.removeAllItems()
-        trackIDByPlayerItem.removeAll()
-        queue = []
-        unshuffledQueue = []
-        currentIndex = 0
-        currentTime = 0
-        isPlaying = false
+        driver.pause()
+        driver.removeAllItems()
+        queueEntries = []
+        unshuffledEntries = []
+        syncQueueProjection(currentIndex: 0, isShuffled: false)
+        setCurrentTime(0)
+        setPlaybackError(nil)
+        pendingStartPosition = nil
+        wantsToPlay = false
+        resumeAfterInterruption = false
+        actualState = .idle
+        syncPublishedState()
         nowPlaying?.clear()
     }
 
-    func playNext() {
-        guard !queue.isEmpty else { return }
-        if currentIndex + 1 < queue.count {
-            currentIndex += 1
-        } else if repeatMode == .all {
-            currentIndex = 0
-        } else {
-            return
-        }
-        loadCurrentTrack(autoPlay: true)
-    }
-
-    /// 3 秒以上再生していれば曲の先頭へ、それ未満なら前の曲へ（Apple Music と同じ挙動）。
-    func playPrevious() {
-        guard !queue.isEmpty else { return }
-        if currentTime > 3 {
-            seek(to: 0)
-            return
-        }
-        if currentIndex > 0 {
-            currentIndex -= 1
-        } else if repeatMode == .all {
-            currentIndex = queue.count - 1
-        } else {
-            seek(to: 0)
-            return
-        }
-        loadCurrentTrack(autoPlay: true)
-    }
-
-    func play(at index: Int) {
-        guard queue.indices.contains(index) else { return }
-        currentIndex = index
-        loadCurrentTrack(autoPlay: true)
-    }
-
     func seek(to time: TimeInterval) {
+        guard currentItem != nil else { return }
+        settleAdvancedLookahead()
+        // 利用者が今の曲の位置を選んだ以上、前の曲の失敗でそこから引き戻さない。
+        forgetDepartedItem()
         let clamped = min(max(time, 0), max(duration, 0))
-        currentTime = clamped
-        player.seek(
-            to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-        nowPlaying?.update(item: currentItem, isPlaying: isPlaying, position: clamped, duration: duration)
-        reporter?.progress(itemID: currentItem?.id, position: clamped, isPaused: !isPlaying)
-    }
-
-    func cycleRepeatMode() {
-        repeatMode = repeatMode.next
-        // リピート 1 曲では先読みを止め、曲末で頭出しに切り替える。
-        rebuildLookahead()
-    }
-
-    func toggleShuffle() {
-        isShuffled.toggle()
-        if isShuffled {
-            applyShuffle(keepingCurrent: true)
-        } else {
-            let playingID = currentItem?.id
-            queue = unshuffledQueue
-            currentIndex = playingID.flatMap { id in queue.firstIndex { $0.id == id } } ?? 0
-        }
-        rebuildLookahead()
-    }
-
-    // MARK: - キュー構築
-
-    private func applyShuffle(keepingCurrent: Bool) {
-        guard !queue.isEmpty else { return }
-        let playing = keepingCurrent ? currentItem : nil
-        var shuffled = queue.shuffled()
-        if let playing, let position = shuffled.firstIndex(where: { $0.id == playing.id }) {
-            shuffled.swapAt(0, position)
-        }
-        queue = shuffled
-        currentIndex = 0
-    }
-
-    /// マスタープレイリストの補正のためサーバーへ 1 往復するので非同期。対応表への登録は積むときに行う。
-    private func makePlayerItem(for item: MediaItem) async -> AVPlayerItem? {
-        guard let client else {
-            logger.error("ストリーム URL を作れませんでした: \(item.id, privacy: .public)")
-            return nil
-        }
-        let url: URL
-        do {
-            url = try await client.resolvedAudioStreamURL(itemID: item.id, quality: streamQuality)
-        } catch {
-            logger.error("ストリーム URL を作れませんでした: \(item.id, privacy: .public)")
-            return nil
-        }
-        let playerItem = AVPlayerItem(asset: AVURLAsset(url: url))
-        // 曲間で途切れないよう十分にバッファする。
-        playerItem.preferredForwardBufferDuration = 10
-        return playerItem
-    }
-
-    private func enqueue(_ playerItem: AVPlayerItem, for item: MediaItem, after: AVPlayerItem?) {
-        trackIDByPlayerItem[ObjectIdentifier(playerItem)] = item.id
-        player.insert(playerItem, after: after)
-    }
-
-    /// 解決中の URL があっても、その結果をキューへ積ませない。
-    private func invalidatePendingLoads() {
-        loadGeneration += 1
-        lookaheadTask?.cancel()
-        lookaheadTask = nil
-    }
-
-    private func loadCurrentTrack(autoPlay: Bool) {
-        reportStopIfNeeded()
-        invalidatePendingLoads()
-        player.removeAllItems()
-        trackIDByPlayerItem.removeAll()
-        currentTime = 0
-
-        guard let item = currentItem else { return }
-        // URL の解決を待つ間も UI には選んだ曲を出しておく。
-        isBuffering = true
-        nowPlaying?.update(item: item, isPlaying: autoPlay, position: 0, duration: duration)
-
-        let generation = loadGeneration
-        Task { [weak self] in
-            guard let self else { return }
-            let playerItem = await makePlayerItem(for: item)
-            // 解決中に別の曲へ切り替わっていたら、この結果は捨てる。
-            guard generation == loadGeneration else { return }
-            guard let playerItem else {
-                isBuffering = false
-                return
-            }
-            enqueue(playerItem, for: item, after: nil)
-            observeStatus(of: playerItem)
-            refillLookahead()
-            if autoPlay { play() }
-        }
-    }
-
-    /// 先読み用に次の 1 曲だけを AVQueuePlayer に積む。これがギャップレス再生の肝。
-    private func refillLookahead() {
-        guard repeatMode != .one else { return }
-        guard player.items().count < 2 else { return }
-        let nextIndex = currentIndex + 1
-        guard queue.indices.contains(nextIndex) else { return }
-        let next = queue[nextIndex]
-
-        lookaheadTask?.cancel()
-        let generation = loadGeneration
-        lookaheadTask = Task { [weak self] in
-            guard let self else { return }
-            let playerItem = await makePlayerItem(for: next)
-            // 解決中に曲が進んだ・キューが変わった・別の先読みが積まれた場合は捨てる。
-            guard !Task.isCancelled, generation == loadGeneration, player.items().count < 2,
-                queue.indices.contains(currentIndex + 1), queue[currentIndex + 1].id == next.id,
-                let playerItem
-            else { return }
-            enqueue(playerItem, for: next, after: player.items().last)
-        }
-    }
-
-    /// 先読み分だけを積み直す（キュー編集・リピート変更時）。現在再生中の曲は触らない。
-    private func rebuildLookahead() {
-        lookaheadTask?.cancel()
-        let playing = player.currentItem
-        for queued in player.items() where queued !== playing {
-            trackIDByPlayerItem.removeValue(forKey: ObjectIdentifier(queued))
-            player.remove(queued)
-        }
-        refillLookahead()
-    }
-
-    // MARK: - 監視
-
-    private func setUpObservers() {
-        let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
-        let observer = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            let seconds = time.seconds
-            MainActor.assumeIsolated { self?.handleTimeUpdate(seconds) }
-        }
-        cleanup.add { [player] in player.removeTimeObserver(observer) }
-
-        // Notification から取り出せるのは非 Sendable な AVPlayerItem なので、
-        // 同一性の判定に使う ObjectIdentifier だけを境界の外へ渡す。
-        cleanup.observe(AVPlayerItem.didPlayToEndTimeNotification) { notification in
-            let identifier = (notification.object as? AVPlayerItem).map(ObjectIdentifier.init)
-            MainActor.assumeIsolated { [weak self] in self?.handleItemEnded(identifier) }
-        }
-    }
-
-    private func handleTimeUpdate(_ seconds: TimeInterval) {
-        guard seconds.isFinite else { return }
-        currentTime = seconds
-        isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-        nowPlaying?.updateElapsed(seconds, isPlaying: isPlaying)
-        reporter?.progressIfNeeded(itemID: currentItem?.id, position: seconds, isPaused: !isPlaying)
-    }
-
-    private func handleItemEnded(_ endedItem: ObjectIdentifier?) {
-        guard let endedItem, trackIDByPlayerItem[endedItem] != nil else { return }
-        reportStopIfNeeded(position: duration)
-
-        if repeatMode == .one {
-            player.seek(to: .zero)
-            player.play()
-            reporter?.start(itemID: currentItem?.id, position: 0)
+        setCurrentTime(clamped)
+        updateNowPlaying()
+        // 装填前や曲末ではシークする相手がいないので、次の装填に位置を引き継ぐ。
+        guard isTrackLoaded else {
+            pendingStartPosition = clamped
             return
         }
+        reporter?.progress(itemID: activeTrackID, position: clamped, isPaused: !isPlaying)
+        seekDriver(to: clamped, startingAfterwards: false)
+    }
 
-        let nextIndex = currentIndex + 1
-        if queue.indices.contains(nextIndex) {
-            // AVQueuePlayer は先読み分へ自動で進んでいるので、論理位置だけ合わせて先読みを補充する。
-            currentIndex = nextIndex
-            currentTime = 0
-            refillLookahead()
-            nowPlaying?.update(item: currentItem, isPlaying: true, position: 0, duration: duration)
-            reporter?.start(itemID: currentItem?.id, position: 0)
-        } else if repeatMode == .all, !queue.isEmpty {
-            currentIndex = 0
-            loadCurrentTrack(autoPlay: true)
-        } else {
-            isPlaying = false
-            nowPlaying?.update(item: currentItem, isPlaying: false, position: duration, duration: duration)
+    /// 失敗した曲を、止まった位置から読み込み直す。
+    func retryCurrentTrack() {
+        guard currentItem != nil else { return }
+        resumeAfterInterruption = false
+        loadCurrentTrack(shouldPlay: true, initialPosition: pendingStartPosition ?? 0)
+    }
+
+    func clearPlaybackError() {
+        setPlaybackError(nil)
+    }
+
+    // MARK: - 再生の開始と停止
+
+    /// 再生器が操作できる曲を抱えているか。
+    var isTrackLoaded: Bool {
+        guard let activeHandle, driver.currentItemHandle == activeHandle else { return false }
+        return ![.idle, .loading, .ended, .failed].contains(actualState)
+    }
+
+    /// 再生を始める唯一の入口。どの経路でもオーディオセッションの有効化と報告が漏れないようにする。
+    func startPlaybackIfWanted() {
+        startsAfterSeek = false
+        guard wantsToPlay, activeHandle != nil else {
+            syncPublishedState()
+            return
         }
+        audioSession.activate()
+        driver.play()
+        actualState = driver.timeControlState == .playing ? .playing : .buffering
+        syncPublishedState()
+        updateNowPlaying()
+        reporter?.resumeOrStart(itemID: activeTrackID, position: currentTime)
     }
 
-    private func observeStatus(of playerItem: AVPlayerItem) {
-        statusObservation = playerItem.observe(\.status, options: [.new]) { [weak self] observed, _ in
-            guard observed.status == .failed else { return }
-            let message = observed.error?.localizedDescription ?? String(localized: "不明なエラー")
-            Task { @MainActor in self?.handlePlaybackFailure(message) }
-        }
+    /// 利用者の一時停止と中断で共通の停止処理。
+    func suspendPlayback() {
+        wantsToPlay = false
+        startsAfterSeek = false
+        driver.pause()
+        if actualState == .playing || actualState == .buffering { actualState = .paused }
+        syncPublishedState()
+        guard ![.idle, .ended, .failed].contains(actualState) else { return }
+        updateNowPlaying()
+        guard activeHandle != nil else { return }
+        reporter?.progress(itemID: activeTrackID, position: currentTime, isPaused: true)
     }
 
-    private func handlePlaybackFailure(_ message: String) {
-        logger.error("再生に失敗: \(message, privacy: .public)")
-        isPlaying = false
+    // MARK: - 公開状態の書き込み口
+
+    // 公開状態を `private(set)` に保つため、別ファイルの extension からの更新はここを通す。
+
+    /// 再生中・読み込み中の表示を、意図と実状態から導き直す。
+    func syncPublishedState() {
+        let buffering = wantsToPlay && (actualState == .loading || actualState == .buffering)
+        if isPlaying != wantsToPlay { isPlaying = wantsToPlay }
+        if isBuffering != buffering { isBuffering = buffering }
     }
 
-    private func reportStopIfNeeded(position: TimeInterval? = nil) {
-        reporter?.stop(itemID: currentItem?.id, position: position ?? currentTime)
+    /// 編集したキューを公開側へ写す。位置と並びが食い違う瞬間を見せないよう一度に更新する。
+    func syncQueueProjection(currentIndex: Int, isShuffled: Bool) {
+        queue = queueEntries.map(\.item)
+        self.currentIndex = currentIndex
+        self.isShuffled = isShuffled
     }
 
+    func setCurrentIndex(_ index: Int) { currentIndex = index }
+
+    func setCurrentTime(_ time: TimeInterval) { currentTime = time }
+
+    func setRepeatMode(_ mode: RepeatMode) { repeatMode = mode }
+
+    func setPlaybackError(_ error: PlaybackError?) {
+        if playbackError != error { playbackError = error }
+    }
+
+    func updateNowPlaying() {
+        nowPlaying?.update(item: currentItem, isPlaying: isPlaying, position: currentTime, duration: duration)
+    }
 }

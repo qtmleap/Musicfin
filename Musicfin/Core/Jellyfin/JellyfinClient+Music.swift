@@ -249,33 +249,16 @@ nonisolated extension JellyfinClient {
 
 // MARK: - 再生状況の報告
 
-nonisolated struct PlaybackProgressBody: Encodable, Sendable {
-    var itemId: String
-    var playSessionId: String
-    var positionTicks: Int64
-    var isPaused: Bool
-    var isMuted: Bool = false
-    var canSeek: Bool = true
-    var playMethod: String = "DirectStream"
-    var repeatMode: String = "RepeatNone"
-}
-
-nonisolated struct PlaybackStoppedBody: Encodable, Sendable {
-    var itemId: String
-    var playSessionId: String
-    var positionTicks: Int64
-}
-
-nonisolated extension JellyfinClient {
+nonisolated extension JellyfinClient: PlaybackReportingClient {
     func reportPlaybackStart(_ body: PlaybackProgressBody) async throws {
-        try await post("/Sessions/Playing", body: body)
+        try await postReport("/Sessions/Playing", body: body)
     }
 
     func reportPlaybackProgress(_ body: PlaybackProgressBody) async throws {
-        try await post("/Sessions/Playing/Progress", body: body)
+        try await postReport("/Sessions/Playing/Progress", body: body)
     }
 
     func reportPlaybackStopped(_ body: PlaybackStoppedBody) async throws {
-        try await post("/Sessions/Playing/Stopped", body: body)
+        try await postReport("/Sessions/Playing/Stopped", body: body)
     }
 }

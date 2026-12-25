@@ -145,7 +145,7 @@ struct LibraryView: View {
                 .accessibilityLabel("アカウント")
                 .accessibilityIdentifier("library.account")
             }
-            .sharedBackgroundVisibility(.hidden)
+            .compatibleSharedBackgroundHidden()
         }
         .sheet(isPresented: $showsAccount) { AccountView() }
         .navigationDestination(for: LibraryRoute.self) { route in

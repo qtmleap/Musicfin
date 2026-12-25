@@ -70,7 +70,7 @@ struct LoginView: View {
                 .font(.system(size: 44, weight: .semibold))
                 .foregroundStyle(.tint)
                 .frame(width: 96, height: 96)
-                .glassEffect(.regular, in: .rect(cornerRadius: 26))
+                .compatibleGlass(in: .rect(cornerRadius: 26))
                 .accessibilityHidden(true)
             Text("Musicfin")
                 .font(.largeTitle.bold())
@@ -112,7 +112,7 @@ struct LoginView: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 32)
             }
-            .buttonStyle(.glassProminent)
+            .compatibleGlassProminentButton()
             .disabled(!canConnect)
         }
     }
@@ -134,7 +134,7 @@ struct LoginView: View {
                     isConnected = false
                     focusedField = .server
                 }
-                .buttonStyle(.glass)
+                .compatibleGlassButton()
                 .disabled(isBusy)
             }
             credentials
@@ -174,7 +174,7 @@ struct LoginView: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 32)
             }
-            .buttonStyle(.glassProminent)
+            .compatibleGlassProminentButton()
             .disabled(trimmedUsername.isEmpty)
         }
     }
@@ -201,7 +201,7 @@ struct LoginView: View {
                         : String(localized: "承認を待っています…")
                 )
                 Button("キャンセル", action: cancelQuickConnect)
-                    .buttonStyle(.glass)
+                    .compatibleGlassButton()
             } else {
                 Text("パスワードを入力せずにログイン")
                     .font(.footnote)
@@ -215,7 +215,7 @@ struct LoginView: View {
                     Label("Quick Connect を使う", systemImage: "number.square")
                         .frame(maxWidth: .infinity, minHeight: 32)
                 }
-                .buttonStyle(.glass)
+                .compatibleGlassButton()
                 .disabled(isBusy)
             }
         }

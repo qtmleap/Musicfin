@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// ミニプレイヤー。`tabViewBottomAccessory` に置き、`.expanded` / `.inline` で密度を変える（`docs/ui-spec.md` 3 章）。
+/// ミニプレイヤー。iOS 26 では `TabAccessoryMiniPlayerView` 越しに `tabViewBottomAccessory` へ置き、
+/// `.expanded` / `.inline` で密度を変える（`docs/ui-spec.md` 3 章）。
 /// ガラスの帯の上に塗りを重ねず、Apple Music と同じく裸のグリフだけを並べる。
 struct MiniPlayerView: View {
     /// 自分の矩形（窓座標）が変わったときに知らせる。フルプレイヤーを「ここから展開する」方式が
@@ -8,12 +9,12 @@ struct MiniPlayerView: View {
     var onFrameChange: (CGRect) -> Void = { _ in }
     /// iPad の detail 上では tab accessory の配置値を使わず、参照どおり 2 段表示へ固定する。
     var forceExpanded = false
+    /// 帯がタブバーと同じ行へ畳まれているか。環境値は iOS 26 にしか無いので、ここでは読まずに受け取る。
+    /// 旧 OS には畳む仕組みが無く、既定の「開いたまま」で使う。
+    var isInline = false
     let openPlayer: () -> Void
 
     @Environment(PlaybackEngine.self) private var player
-    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
-
-    private var isInline: Bool { !forceExpanded && placement == .inline }
 
     var body: some View {
         if let track = player.currentItem {
@@ -171,11 +172,34 @@ struct MiniPlayerView: View {
     }
 }
 
+/// `tabViewBottomAccessory` の配置値を読むためだけの包み。
+/// `@Environment` の宣言は実行時に分岐できないので、iOS 26 専用の型へ隔離する。
+@available(iOS 26, *)
+struct TabAccessoryMiniPlayerView: View {
+    var onFrameChange: (CGRect) -> Void = { _ in }
+    let openPlayer: () -> Void
+
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+
+    var body: some View {
+        MiniPlayerView(
+            onFrameChange: onFrameChange, isInline: placement == .inline, openPlayer: openPlayer)
+    }
+}
+
 #Preview {
-    Color.clear
-        .tabViewBottomAccessory {
+    Group {
+        if #available(iOS 26, *) {
+            Color.clear
+                .tabViewBottomAccessory {
+                    TabAccessoryMiniPlayerView {}
+                }
+        } else {
             MiniPlayerView {}
+                .legacyGlass(.ultraThinMaterial, in: .capsule)
+                .padding(.horizontal, 12)
         }
-        .environment(AuthStore())
-        .environment(PlaybackEngine())
+    }
+    .environment(AuthStore())
+    .environment(PlaybackEngine())
 }

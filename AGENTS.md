@@ -1,15 +1,18 @@
 # Musicfin — shared agent rules
 
 An iPhone / iPad-only app that plays the music on a Jellyfin server, aiming to
-feel like Apple Music. SwiftUI, iOS 26 only (Liquid Glass, used without version
-branches), Swift 6.2, `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`.
+feel like Apple Music. SwiftUI, iOS 18.0 and later with iOS 26 (Liquid Glass) as
+the primary design target, Swift 6.2, `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`.
 
 ## Rules
 
 - `docs/ui-spec.md` is the authority on UI. Build what it says; do not revisit
   the design.
 - Do not change `Musicfin/Core/` or `Musicfin/Player/` unless told to.
-- Never branch on `#available` (iOS 26 only).
+- Design for iOS 26 first, then gate every newer API with `#available(iOS 26, *)`
+  and give iOS 18 a native-feeling fallback. A fallback must not change what
+  iOS 26 shows. Put branches a modifier can hide in
+  `Musicfin/DesignSystem/CompatibilityModifiers.swift` rather than in each screen.
 - **Comments are written in Japanese.** Say **why**, not **what**, and match the
   density of the surrounding file.
 - Add `nonisolated` to file-scope `extension`s where it is needed.
@@ -104,6 +107,6 @@ so the prompt has to name what matters and this file is your standing brief.
 - Your job is mostly to **answer design questions and review requests**. Write
   code only when implementation is what was asked for.
 - Give design answers as decisions ("do this"), not as options ("you could also
-  …"). Ground them in the iOS 26 APIs and `docs/ui-spec.md`.
+  …"). Ground them in the iOS 26 APIs, their iOS 18 fallbacks and `docs/ui-spec.md`.
 - After implementing, always run the build command above, then report the
   changed files and your design decisions in five lines or fewer.

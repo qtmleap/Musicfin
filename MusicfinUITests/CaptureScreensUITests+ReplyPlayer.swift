@@ -332,14 +332,9 @@ extension CaptureScreensUITests {
                 // システムの対話的終了ではなく List のスクロールとして吸収されてしまう。
                 // アートワークへ戻ってから閉じれば、入れ子のスクロール可能な内容が無くなる。
                 let returnToArtwork = element(.button, "アートワークへ戻る")
-                // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-                print("DISMISS_DEBUG cleanupReplyCapture: returnToArtwork.exists=\(returnToArtwork.exists)")
                 if returnToArtwork.exists {
                     returnToArtwork.tap()
                     settle()
-                    // 一時診断: DISMISS_DEBUG。mode が .queue から戻っていない可能性の傍証
-                    let stillShowing = element(.button, "アートワークへ戻る").exists
-                    print("DISMISS_DEBUG cleanupReplyCapture: settle 後も returnToArtwork.exists=\(stillShowing)")
                 }
                 // iPhone の検索は新しい scene のルートから撮り直すので、ここで閉じ切れなくても
                 // 後続へは持ち越さない。閉じられない事象自体は player 側の課題として別に追う。

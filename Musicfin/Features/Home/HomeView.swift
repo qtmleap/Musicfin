@@ -75,7 +75,7 @@ struct HomeView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("アカウント")
             }
-            .sharedBackgroundVisibility(.hidden)
+            .compatibleSharedBackgroundHidden()
         }
         .sheet(isPresented: $showsAccount) { AccountView() }
         .task { await load() }

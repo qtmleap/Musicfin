@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import os
 
 // MARK: - 提示の方式
 
@@ -193,9 +192,7 @@ private final class PlayerPresentationCoordinator: NSObject {
     private var interaction: UIPercentDrivenInteractiveTransition?
     /// 終了 pan を始めた時点の本文の高さ。進行の分母に使う。
     private var dismissHeight: CGFloat = 1
-    // 一時診断: DISMISS_DEBUG。原因特定後に削除する。`PlayerDismissPan` からも同じ実体を
-    // 参照したいので、同一ファイル内に限り見える `fileprivate static` に広げてある。
-    fileprivate static let dismissDebugLogger = Logger(subsystem: "jp.qleap.musicfin", category: "dismiss-debug")
+
     override init() {
         super.init()
         transitioning.onPresentEnded = { [weak self] completed in
@@ -331,8 +328,6 @@ private final class PlayerPresentationCoordinator: NSObject {
     }
 
     private func dismissEnded(completed: Bool) {
-        // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-        Self.dismissDebugLogger.debug("DISMISS_DEBUG dismissEnded: 呼ばれた completed=\(completed, privacy: .public)")
         interaction = nil
         transitioning.interaction = nil
         if completed {
@@ -348,10 +343,6 @@ private final class PlayerPresentationCoordinator: NSObject {
         }
         // 取り消しの最中に来ていた「閉じる」要求は、ここで初めて処理できる。
         applyDesiredStage()
-        // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-        Self.dismissDebugLogger.debug(
-            "DISMISS_DEBUG dismissEnded: 処理後 stage=\(String(describing: self.stage), privacy: .public) wantsPresented=\(self.wantsPresented, privacy: .public)"
-        )
     }
 
     /// 橋渡しが捨てられたときに、所有している提示だけを畳む。SwiftUI 側へ書き戻す相手はもう居ないので、
@@ -382,10 +373,6 @@ private final class PlayerPresentationCoordinator: NSObject {
         let progress = min(max(pan.translation(in: view).y / dismissHeight, 0), 1)
         switch pan.state {
         case .began:
-            // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-            Self.dismissDebugLogger.debug(
-                "DISMISS_DEBUG handleDismissPan .began: dismissHeight=\(self.dismissHeight, privacy: .public)"
-            )
             beginInteractiveDismiss()
         case .changed:
             interaction?.update(progress)
@@ -394,27 +381,15 @@ private final class PlayerPresentationCoordinator: NSObject {
             let velocity = pan.velocity(in: view).y
             let isFlicked = velocity > Self.dismissVelocity
             if progress > Self.dismissProgress || isFlicked {
-                // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-                Self.dismissDebugLogger.debug(
-                    "DISMISS_DEBUG handleDismissPan .ended: progress=\(progress, privacy: .public) velocity=\(velocity, privacy: .public) isFlicked=\(isFlicked, privacy: .public) → finish()"
-                )
                 interaction?.finish()
             } else {
                 // 戻りだけは離した瞬間の速さを引き継いだばねに差し替える。既定の完了曲線は
                 // 残り時間が引いた割合に比例するので、浅く引いて離すとほぼ瞬間で戻ってしまう。
-                // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-                Self.dismissDebugLogger.debug(
-                    "DISMISS_DEBUG handleDismissPan .ended: progress=\(progress, privacy: .public) velocity=\(velocity, privacy: .public) isFlicked=\(isFlicked, privacy: .public) → cancel()"
-                )
                 transitioning.prepareCancel(velocity: velocity, distance: progress * dismissHeight)
                 interaction?.cancel()
             }
             interaction = nil
         case .cancelled, .failed:
-            // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-            Self.dismissDebugLogger.debug(
-                "DISMISS_DEBUG handleDismissPan: state=\(pan.state.rawValue, privacy: .public)"
-            )
             interaction?.cancel()
             interaction = nil
         default:
@@ -425,14 +400,8 @@ private final class PlayerPresentationCoordinator: NSObject {
     private func beginInteractiveDismiss() {
         // 復帰アニメーションの最中はまだ `.dismissing` なので、ここで再入が止まる。
         guard stage == .presented, let hosting, interaction == nil else {
-            // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-            Self.dismissDebugLogger.debug(
-                "DISMISS_DEBUG beginInteractiveDismiss: guard で弾かれた stage=\(String(describing: self.stage), privacy: .public) hosting=\(self.hosting != nil, privacy: .public) interaction=\(self.interaction != nil, privacy: .public)"
-            )
             return
         }
-        // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-        Self.dismissDebugLogger.debug("DISMISS_DEBUG beginInteractiveDismiss: 到達した")
         stage = .dismissing
         let interaction = UIPercentDrivenInteractiveTransition()
         // 追従中は `update(_:)` が進行を決め、指を離したあとの残りだけシステムの曲線に任せる。
@@ -483,40 +452,20 @@ extension PlayerPresentationCoordinator: UIAdaptivePresentationControllerDelegat
 extension PlayerPresentationCoordinator: UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let pan = gestureRecognizer as? PlayerDismissPan, let view = pan.view else {
-            // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-            Self.dismissDebugLogger.debug("DISMISS_DEBUG shouldBegin: pan/view が取れず false")
             return false
         }
-        var translation = CGPoint.zero
-        var hasScrollView = false
-        var result = false
         // 出入りの最中は終了を始めさせない。始めさせると進行中の遷移へ 2 つ目の終了が重なる。
-        if stage != .presented {
-            // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-            Self.dismissDebugLogger.debug("DISMISS_DEBUG shouldBegin: stage が .presented でないため終了を始めない")
-        } else {
-            pan.recordTouchStartIfNeeded(in: view)
-            // UIKit 自身が管理する `translation(in:)` は `touchesMoved` が独自に間引いている変位と
-            // 一致する保証がなく、実測で `(-4.0, 0.0)` のような横方向優勢の値が来て誤って拒否していた。
-            // 同じ独自計測 (`directionDisplacement`) を使うことで、間引き判定と方向判定を揃える。
-            translation = pan.directionDisplacement
-            // 下向きで縦が優勢な動きだけを終了に使う。横と上向きはシークと本文へ渡す。
-            if !(translation.y > 0 && translation.y > abs(translation.x)) {
-                // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-                Self.dismissDebugLogger.debug("DISMISS_DEBUG shouldBegin: translation の向きが下向き優勢でない")
-            } else {
-                // 本文の中なら、接触を始めた時点で先頭にいた場合だけ終了にする。
-                // 途中から始めたスクロールは先頭へ届いても終了へ取り替えない（仕様 4.1.1 章）。
-                let scrollView = pan.trackedScrollView
-                hasScrollView = scrollView != nil
-                result = scrollView == nil || pan.startedAtTop
-            }
-        }
-        // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-        Self.dismissDebugLogger.debug(
-            "DISMISS_DEBUG shouldBegin: stage=\(String(describing: self.stage), privacy: .public) translation=\(String(describing: translation), privacy: .public) hasScrollView=\(hasScrollView, privacy: .public) startedAtTop=\(pan.startedAtTop, privacy: .public) result=\(result, privacy: .public)"
-        )
-        return result
+        guard stage == .presented else { return false }
+        pan.recordTouchStartIfNeeded(in: view)
+        // UIKit 自身が管理する `translation(in:)` は `touchesMoved` が独自に間引いている変位と
+        // 一致する保証がなく、実測で `(-4.0, 0.0)` のような横方向優勢の値が来て誤って拒否していた。
+        // 同じ独自計測 (`directionDisplacement`) を使うことで、間引き判定と方向判定を揃える。
+        let translation = pan.directionDisplacement
+        // 下向きで縦が優勢な動きだけを終了に使う。横と上向きはシークと本文へ渡す。
+        guard translation.y > 0, translation.y > abs(translation.x) else { return false }
+        // 本文の中なら、接触を始めた時点で先頭にいた場合だけ終了にする。
+        // 途中から始めたスクロールは先頭へ届いても終了へ取り替えない（仕様 4.1.1 章）。
+        return pan.trackedScrollView == nil || pan.startedAtTop
     }
 
     func gestureRecognizer(
@@ -563,18 +512,10 @@ private final class PlayerDismissPan: UIPanGestureRecognizer {
     private(set) var directionDisplacement: CGPoint = .zero
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-        PlayerPresentationCoordinator.dismissDebugLogger.debug(
-            "DISMISS_DEBUG touchesBegan: view有無=\(self.view != nil, privacy: .public) touches数=\(touches.count, privacy: .public)"
-        )
         super.touchesBegan(touches, with: event)
         recordTouchStartIfNeeded(in: view)
         if let touch = touches.first, let view {
             initialTouchLocation = touch.location(in: view)
-            // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-            PlayerPresentationCoordinator.dismissDebugLogger.debug(
-                "DISMISS_DEBUG touchesBegan: 座標=(\(touch.location(in: view).x, privacy: .public),\(touch.location(in: view).y, privacy: .public))"
-            )
         }
     }
 
@@ -582,10 +523,6 @@ private final class PlayerDismissPan: UIPanGestureRecognizer {
         if state == .possible {
             guard let view, let initialTouchLocation, let touch = touches.first else {
                 // 基準点や座標が取れないと間引きも方向判定もできないので、素直に失敗させる。
-                // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-                PlayerPresentationCoordinator.dismissDebugLogger.debug(
-                    "DISMISS_DEBUG touchesMoved: 基準点が取れず state=.failed"
-                )
                 state = .failed
                 return
             }
@@ -596,18 +533,7 @@ private final class PlayerDismissPan: UIPanGestureRecognizer {
                 y: location.y - initialTouchLocation.y
             )
             let distance = hypot(directionDisplacement.x, directionDisplacement.y)
-            // 一時診断: DISMISS_DEBUG。原因特定後に削除する。間引きの判定そのものを毎回追うため間引かない。
-            PlayerPresentationCoordinator.dismissDebugLogger.debug(
-                "DISMISS_DEBUG touchesMoved: state=possible displacement=(\(self.directionDisplacement.x, privacy: .public),\(self.directionDisplacement.y, privacy: .public)) distance=\(distance, privacy: .public) slop超え=\(distance >= Self.directionSlop, privacy: .public)"
-            )
             guard distance >= Self.directionSlop else { return }
-            // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-            PlayerPresentationCoordinator.dismissDebugLogger.debug("DISMISS_DEBUG touchesMoved: super へ委譲開始")
-        } else {
-            // 一時診断: DISMISS_DEBUG。原因特定後に削除する。`.possible` を素通りするケースも同じ super 呼び出しへ合流するので、こちらの経路も記録する。
-            PlayerPresentationCoordinator.dismissDebugLogger.debug(
-                "DISMISS_DEBUG touchesMoved: state=\(self.state.rawValue, privacy: .public) のため possible 判定をスキップして super へ委譲"
-            )
         }
         super.touchesMoved(touches, with: event)
     }
@@ -616,11 +542,6 @@ private final class PlayerDismissPan: UIPanGestureRecognizer {
     /// 両方から呼べるようにし、2 本目の指で先頭状態を上書きしない。
     func recordTouchStartIfNeeded(in view: UIView?) {
         guard !hasRecorded, let view, numberOfTouches > 0 else {
-            // 一時診断: DISMISS_DEBUG。原因特定後に削除する。`hasRecorded` が既に立っている
-            // 通常の2本目以降の呼び出しでログが埋もれないよう、早期returnの理由だけ簡潔に出す。
-            PlayerPresentationCoordinator.dismissDebugLogger.debug(
-                "DISMISS_DEBUG recordTouchStartIfNeeded: 早期return hasRecorded=\(self.hasRecorded, privacy: .public) view有無=\(view != nil, privacy: .public) numberOfTouches=\(self.numberOfTouches, privacy: .public)"
-            )
             return
         }
         hasRecorded = true
@@ -628,10 +549,6 @@ private final class PlayerDismissPan: UIPanGestureRecognizer {
         trackedScrollView = scrollView
         startedAtTop =
             scrollView.map { $0.contentOffset.y <= -$0.adjustedContentInset.top + Self.topEpsilon } ?? true
-        // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-        PlayerPresentationCoordinator.dismissDebugLogger.debug(
-            "DISMISS_DEBUG recordTouchStartIfNeeded: trackedScrollView有無=\(self.trackedScrollView != nil, privacy: .public) startedAtTop=\(self.startedAtTop, privacy: .public)"
-        )
     }
 
     override func reset() {
@@ -672,6 +589,52 @@ private final class PlayerPresentationController: UIPresentationController {
         // 通常のレイアウトのときだけ枠を書き直して上書きを避ける。
         guard !isAnimatingFrame, let presentedView, presentedView.transform.isIdentity else { return }
         presentedView.frame = frameOfPresentedViewInContainerView
+    }
+}
+
+// MARK: - 引いている最中の角
+
+/// 引いて閉じている最中の上 2 角。iOS 26 は `cornerConfiguration` で画面の角に合わせ、
+/// それが無い旧 OS は `layer` の角丸で近い姿を作る。
+private enum PlayerDraggingCorners {
+    /// 旧 OS で使う上 2 角の半径。画面の角の半径を返す公開 API が無いので、対応機種
+    /// （約 39〜62 pt）の中ほどの値に決める。引いている間は画面の角から離れており、差は目立たない。
+    private static let legacyScreenRadius: CGFloat = 47
+    /// 画面の角が直角の機種（ホームボタン搭載機）で使う、標準の sheet 相当の半径。
+    private static let legacySquareScreenRadius: CGFloat = 10
+
+    /// **数を直書きしない**（画面の角は端末ごとに違う）。解決は UIKit に任せ、
+    /// こちら側で `effectiveRadius` を読まない——読むにはレイアウトを 1 回挟む必要があり、
+    /// 挟まずに読んだ値を使っていたのが丸みの出なかった原因だった。下 2 角は要件どおり直角。
+    @available(iOS 26, *)
+    private static var configuration: UICornerConfiguration {
+        .uniformTopRadius(.containerConcentric(), bottomLeftRadius: 0, bottomRightRadius: 0)
+    }
+
+    /// 上 2 角だけを丸める。旧 OS では当てた半径を返す。`layer.cornerRadius` を自分でも動かす
+    /// 呼び手が、同じ値を保ち続けるために要る。iOS 26 は `cornerConfiguration` が優先されるので `nil`。
+    @discardableResult
+    static func apply(to view: UIView, in container: UIView) -> CGFloat? {
+        if #available(iOS 26, *) {
+            view.cornerConfiguration = configuration
+            return nil
+        }
+        // ホームインジケータの余白の有無が、画面の角が丸い機種かどうかと一致する。
+        let hasRoundedScreen = container.safeAreaInsets.bottom > 0
+        let radius = hasRoundedScreen ? legacyScreenRadius : legacySquareScreenRadius
+        view.layer.cornerCurve = .continuous
+        view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        view.layer.cornerRadius = radius
+        return radius
+    }
+
+    /// 静止した本文と撮影に角丸を残さないよう、直角へ戻す。
+    static func clear(from view: UIView) {
+        if #available(iOS 26, *) {
+            view.cornerConfiguration = .uniformCorners(radius: .fixed(0))
+        } else {
+            view.layer.cornerRadius = 0
+        }
     }
 }
 
@@ -785,6 +748,8 @@ private final class PlayerExpansionVisuals {
     private let openRect: CGRect
     private let bandRect: CGRect
     private let bandRadius: CGFloat
+    /// 旧 OS で引いている最中だけ入る、進行に乗せずに保つ半径。
+    private var draggingRadius: CGFloat?
     private let presented: UIView
     private let presentedAlpha: CGFloat
     private weak var bandView: UIView?
@@ -844,7 +809,7 @@ private final class PlayerExpansionVisuals {
         // より優先されるので、`apply(open:)` の書き込みは無視される。自動の出入りは従来どおり
         // 四隅を丸めたままにする（上 2 角へ絞ると帯の姿で下 2 角が角張って見えるため）。
         if isInteractiveDismiss {
-            clipView.cornerConfiguration = PlayerTransitionAnimator.draggingCorners
+            draggingRadius = PlayerDraggingCorners.apply(to: clipView, in: container)
         }
         full.bounds = CGRect(origin: .zero, size: openRect.size)
         clipView.addSubview(full)
@@ -862,7 +827,7 @@ private final class PlayerExpansionVisuals {
         let rect = isOpen ? openRect : bandRect
         clipView.bounds = CGRect(origin: .zero, size: rect.size)
         clipView.center = CGPoint(x: rect.midX, y: rect.midY)
-        clipView.layer.cornerRadius = isOpen ? 0 : bandRadius
+        clipView.layer.cornerRadius = draggingRadius ?? (isOpen ? 0 : bandRadius)
 
         let center = CGPoint(x: rect.width / 2, y: rect.height / 2)
         // **非等方に潰さない。**帯の幅へ合わせた一様縮小なので本文の上下は帯からはみ出し、
@@ -901,7 +866,13 @@ private final class PlayerExpansionVisuals {
     /// 高さ 48 pt に対し半径 24 pt が最良適合で、カプセルであることは実測で裏が取れている。
     private static func radius(of band: UIView, rect: CGRect) -> CGFloat {
         let capsule = min(rect.width, rect.height) / 2
-        let resolved = band.effectiveRadius(corner: .topLeft)
+        let resolved: CGFloat
+        if #available(iOS 26, *) {
+            resolved = band.effectiveRadius(corner: .topLeft)
+        } else {
+            // 旧 OS の帯は SwiftUI が描くカプセルで `layer` は半径を持たず、下のカプセルへ落ちる。
+            resolved = band.layer.cornerRadius
+        }
         guard resolved.isFinite, resolved > 0 else { return capsule }
         return min(resolved, capsule)
     }
@@ -1054,7 +1025,7 @@ private final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimated
         // 完全な直線）。掴んだ瞬間に `cornerConfiguration` を当てて UIKit に解決させ、進行に
         // 乗せるのは移動だけにする。取り消しは戻り切ってから完了で外すので、途中で角は立たない。
         if isInteractive, !isPresenting, let presented {
-            presented.cornerConfiguration = Self.draggingCorners
+            PlayerDraggingCorners.apply(to: presented, in: container)
         }
 
         // 追従中は線形にして指と 1 対 1 で動かす。自動で出入りするときだけ弾みと減速を付ける。
@@ -1083,7 +1054,7 @@ private final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimated
             let staysOpen = isPresenting != isCancelled
             settle(staysOpen)
             // 開いたまま終わったときだけ丸みを外す。静止した本文と撮影に角丸を残さないため。
-            if staysOpen { presented?.cornerConfiguration = .uniformCorners(radius: .fixed(0)) }
+            if staysOpen, let presented { PlayerDraggingCorners.clear(from: presented) }
             // 展開経路の実体・帯・写しは、取り消しでも成功でもこの 1 か所を通して戻す。
             self?.expansion?.restore()
             if !staysOpen, !isPresenting { presented?.removeFromSuperview() }
@@ -1104,11 +1075,4 @@ private final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimated
             isInteractiveDismiss: isInteractive && !isPresenting
         )
     }
-
-    /// 引いている最中の角。**数を直書きしない**（画面の角は端末ごとに違う）。解決は UIKit に任せ、
-    /// こちら側で `effectiveRadius` を読まない——読むにはレイアウトを 1 回挟む必要があり、
-    /// 挟まずに読んだ値を使っていたのが丸みの出なかった原因だった。下 2 角は要件どおり直角。
-    static let draggingCorners = UICornerConfiguration.uniformTopRadius(
-        .containerConcentric(), bottomLeftRadius: 0, bottomRightRadius: 0
-    )
 }

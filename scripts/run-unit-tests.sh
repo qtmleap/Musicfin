@@ -60,3 +60,48 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Features/NowPlaying/LyricsFollowPolicy.swift \
   Tests/LyricsFollowPolicyTests.swift -o "$test_dir/lyrics-follow-policy-tests"
 "$test_dir/lyrics-follow-policy-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Tests/JellyfinCodingTests.swift -o "$test_dir/jellyfin-coding-tests"
+"$test_dir/jellyfin-coding-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Tests/PlaybackReporterTests.swift -o "$test_dir/playback-reporter-tests"
+"$test_dir/playback-reporter-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/PlaybackSettings.swift \
+  Musicfin/Player/PlaybackQueueOrder.swift \
+  Musicfin/Player/PlaybackAbstractions.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Player/PlaybackEngine.swift \
+  Musicfin/Player/PlaybackEngine+Queue.swift \
+  Musicfin/Player/PlaybackEngine+Transitions.swift \
+  Musicfin/Player/PlaybackEngine+Recovery.swift \
+  Tests/PlaybackEngineTests.swift -o "$test_dir/playback-engine-tests"
+"$test_dir/playback-engine-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/ObserverBox.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Player/PlaybackAbstractions.swift \
+  Musicfin/Player/AVQueuePlayerDriver.swift \
+  Tests/AVQueuePlayerDriverTests.swift -o "$test_dir/av-queue-player-driver-tests"
+"$test_dir/av-queue-player-driver-tests"
+
+# AVAudioSession は macOS にないため、Simulator を起動せずに動かせる Mac Catalyst 向けに組み立てる。
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  -target "$(uname -m)-apple-ios18.0-macabi" \
+  Musicfin/Core/ObserverBox.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Player/PlaybackAbstractions.swift \
+  Musicfin/Player/AudioSessionManager.swift \
+  Tests/AudioSessionManagerTests.swift -o "$test_dir/audio-session-manager-tests"
+"$test_dir/audio-session-manager-tests"

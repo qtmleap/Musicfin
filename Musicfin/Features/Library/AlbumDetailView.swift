@@ -33,13 +33,6 @@ struct AlbumDetailView: View {
 
     /// プレイリストは曲ごとに作品も番号も違うため、番号・ディスク・作品情報を出さない（仕様 8 章）。
     private var isPlaylist: Bool { album.type == .playlist }
-    private var isCosmicPrincessKaguya: Bool { album.id == "982d12de5338d828ea535c7aa65e0e05" }
-    private var displayTitle: String {
-        isCosmicPrincessKaguya ? "Cosmic Princess Kaguya!" : album.displayName
-    }
-    private var displayArtist: String? {
-        isCosmicPrincessKaguya ? "Cosmic Princess Kaguya!" : album.albumArtist ?? album.displayArtist
-    }
     /// 曲行と罫線の左右余白。iPad は表題（`wideHeader`）と同じ 34.5 pt へ揃える（仕様 6 章）。
     /// 20 pt のままだと同じ画面の中で表題より曲名だけが左へ出る。
     private var horizontalMargin: CGFloat {
@@ -111,10 +104,10 @@ struct AlbumDetailView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Spacer()
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(displayTitle)
+                    Text(album.displayName)
                         .font(.largeTitle.bold())
                         .accessibilityIdentifier(isPlaylist ? "playlist.detail" : "album.detail")
-                    if !isPlaylist, let artist = displayArtist {
+                    if !isPlaylist, let artist = album.albumArtist ?? album.displayArtist {
                         Text(artist)
                             .font(.title2)
                             .foregroundStyle(.tint)
@@ -169,7 +162,7 @@ struct AlbumDetailView: View {
                 .padding(.bottom, 9)
 
             VStack(spacing: 4) {
-                Text(displayTitle)
+                Text(album.displayName)
                     .font(.title2.bold())
                     .multilineTextAlignment(.center)
                     // 撮影テストが詳細へ着いたことを、一覧にも在る再生ボタンではなくここで判定する。
@@ -178,7 +171,7 @@ struct AlbumDetailView: View {
                 // プレイリストの所有者を表すフィールドがモデルに無いので、作品側の
                 // アーティストで代用せずに行ごと省く。ジャンル・年・曲数の行も Apple 参照に無い（仕様 8 章）。
                 if !isPlaylist {
-                    if let artist = displayArtist {
+                    if let artist = album.albumArtist ?? album.displayArtist {
                         // アーティスト名はアクセント色にしない（仕様 1.1 章）。曲名と同じ前景色の 20 pt。
                         Text(artist)
                             .font(.title3)
@@ -210,7 +203,6 @@ struct AlbumDetailView: View {
         var parts: [String] = []
         if let genre = album.genres?.first { parts.append(genre) }
         if let year = album.productionYear { parts.append("\(year)") }
-        if isCosmicPrincessKaguya { parts.append("♏ Lossless") }
         return parts.joined(separator: " · ")
     }
 

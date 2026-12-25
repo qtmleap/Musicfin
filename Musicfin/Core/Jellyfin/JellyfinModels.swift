@@ -150,6 +150,26 @@ nonisolated enum ItemKind: String, Decodable, Sendable, Hashable {
     }
 }
 
+// MARK: - 再生状況の報告
+
+// テストで送信内容を丸ごと照合できるように Equatable にする。
+nonisolated struct PlaybackProgressBody: Encodable, Sendable, Equatable {
+    var itemId: String
+    var playSessionId: String
+    var positionTicks: Int64
+    var isPaused: Bool
+    var isMuted: Bool = false
+    var canSeek: Bool = true
+    var playMethod: String = "DirectStream"
+    var repeatMode: String = "RepeatNone"
+}
+
+nonisolated struct PlaybackStoppedBody: Encodable, Sendable, Equatable {
+    var itemId: String
+    var playSessionId: String
+    var positionTicks: Int64
+}
+
 // MARK: - 歌詞
 
 nonisolated struct LyricResponse: Decodable, Sendable {

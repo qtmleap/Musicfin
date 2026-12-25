@@ -499,14 +499,14 @@ struct LoadErrorView: View {
                     isRetrying = false
                 }
             }
-            .buttonStyle(.glassProminent)
+            .compatibleGlassProminentButton()
             .foregroundStyle(.white)
             .disabled(isRetrying)
         }
         .multilineTextAlignment(.center)
         .padding(20)
         .frame(maxWidth: .infinity)
-        .glassEffect(.regular, in: .rect(cornerRadius: 24, style: .continuous))
+        .compatibleGlass(in: .rect(cornerRadius: 24, style: .continuous))
         .padding(.horizontal, 16)
     }
 }
