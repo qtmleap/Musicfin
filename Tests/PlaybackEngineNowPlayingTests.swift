@@ -44,7 +44,10 @@ extension PlaybackEngineTests {
     static func updatesNowPlayingSinkAccurately() async {
         let rig = await Rig.playing(["A", "B"])
         let sink = rig.sink
-        expect(sink.takeUpdates() == [.init("A", isPlaying: true, position: 0)], "starting must publish the track")
+        expect(
+            sink.takeUpdates() == [
+                .init("A", isPlaying: false, position: 0), .init("A", isPlaying: true, position: 0),
+            ], "the clock must not run until the loaded track starts")
         rig.play(for: 5)
         expect(sink.takeUpdates().isEmpty, "a tick must not rebuild the whole information")
 
@@ -113,16 +116,25 @@ extension PlaybackEngineTests {
         rig.play(for: 2)
         _ = (sink.takeUpdates(), sink.takeElapsed())
 
-        // 待っている間も補間は進むため、入りと戻りの両方で位置を合わせる。
+        // 待つ間も補間が進むと曲より先へ行ってしまうため、入りで止め、戻りで今の位置から進め直す。
         rig.driver.onTimeControlStateChange?(.waiting)
-        expect(sink.takeElapsed() == [.init(position: 2, isPlaying: true)], "a stall must publish its position")
+        expect(rig.engine.isPlaying && rig.engine.isBuffering, "a stall must keep the intent")
+        expect(sink.takeElapsed() == [.init(position: 2, isPlaying: false)], "a stall must stop the clock")
         rig.driver.onTimeControlStateChange?(.waiting)
         expect(sink.takeElapsed().isEmpty, "a repeated state must not publish again")
         rig.clock.advance(by: .seconds(6))
+        rig.driver.tick(2)
+        expect(sink.takeElapsed().isEmpty, "a stopped clock must not be mistaken for a drift")
         rig.driver.onTimeControlStateChange?(.playing)
-        expect(sink.takeElapsed() == [.init(position: 2, isPlaying: true)], "a recovery must undo the interpolation")
+        expect(sink.takeElapsed() == [.init(position: 2, isPlaying: true)], "a recovery must restart the clock")
         rig.play(for: 2)
         expect(sink.takeElapsed().isEmpty, "a recovered track must be interpolated again")
+
+        // 中断の通知より先に、システムが再生器だけを止めることがある。
+        rig.driver.onTimeControlStateChange?(.paused)
+        expect(sink.takeElapsed() == [.init(position: 4, isPlaying: false)], "a system pause must stop the clock")
+        rig.driver.onTimeControlStateChange?(.playing)
+        expect(sink.takeElapsed() == [.init(position: 4, isPlaying: true)], "its end must restart the clock")
 
         rig.driver.holdsSeeks = true
         rig.engine.seek(to: 40)

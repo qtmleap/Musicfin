@@ -209,6 +209,8 @@ final class PlaybackEngine {
                 loadCurrentTrack(shouldPlay: wantsToPlay, initialPosition: currentTime)
             } else {
                 rebuildLookahead()
+                // ロック画面の絵も古いトークンで取得中かもしれないので、新しい認証で取り直させる。
+                if currentItem != nil { updateNowPlaying() }
             }
             return
         }
@@ -390,6 +392,6 @@ final class PlaybackEngine {
 
     func updateNowPlaying() {
         publishedElapsed = (currentTime, now())
-        nowPlaying?.update(item: currentItem, isPlaying: isPlaying, position: currentTime, duration: duration)
+        nowPlaying?.update(item: currentItem, isPlaying: isAdvancing, position: currentTime, duration: duration)
     }
 }

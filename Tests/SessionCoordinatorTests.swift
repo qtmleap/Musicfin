@@ -142,6 +142,10 @@ struct SessionCoordinatorTests {
         await rig.signIn(.alice, token: "token-renewed")
         check(rig.player.isPlaying && rig.player.currentItem?.id == "track-1", "再生を続ける")
         check(rig.library.homeState == .idle && rig.library.favoriteTracks.isEmpty, "一覧は取り直す")
+        await wait("再生中の曲の画像を新しい認証情報で取り直す") {
+            ArtworkLoader.shared.authorization.withLock { $0 } == rig.auth.client?.authorizationHeader
+        }
+        check(rig.player.isPlaying && MPNowPlayingInfoCenter.title == "Alice の曲", "再生情報を出し続ける")
         rig.player.stop()
         await rig.player.flushReporter()
         check(rig.server.requests(Rig.stopped).map(Rig.token) == ["token-renewed"], "停止は新しい認証情報で 1 回")

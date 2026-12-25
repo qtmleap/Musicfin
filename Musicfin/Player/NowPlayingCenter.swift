@@ -112,6 +112,8 @@ final class NowPlayingCenter {
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
         infoStore.nowPlayingInfo = info
+        // 待ちからの復帰はこの更新だけで伝わるため、揃えないと一時停止の表示が残る。
+        infoStore.playbackState = isPlaying ? .playing : .paused
     }
 
     func clear() {

@@ -9,16 +9,22 @@ private nonisolated final class FakeTransport: JellyfinTransport {
         var lines: [String] = []
         /// リダイレクト後の URL。nil なら要求した URL のまま。
         var finalURL: URL?
+        /// 通信の完了と行き違いに、呼び出し元のタスクが取り消された状況を再現する。
+        var cancelsCaller = false
     }
 
     private let reply: Reply?
     private let error: any Error
+    private let cancelsCallerOnFailure: Bool
     private let sent = Mutex<[URLRequest]>([])
 
     /// - Parameter reply: nil なら通信そのものを `error` で失敗させる。
-    init(_ reply: Reply?, error: any Error = URLError(.networkConnectionLost)) {
+    init(
+        _ reply: Reply?, error: any Error = URLError(.networkConnectionLost), cancelsCallerOnFailure: Bool = false
+    ) {
         self.reply = reply
         self.error = error
+        self.cancelsCallerOnFailure = cancelsCallerOnFailure
     }
 
     var requests: [URLRequest] { sent.withLock { $0 } }
@@ -32,6 +38,7 @@ private nonisolated final class FakeTransport: JellyfinTransport {
         acceptingMIMETypes: Set<String>
     ) async throws -> (lines: [String], response: HTTPURLResponse)? {
         sent.withLock { $0.append(request) }
+        if reply?.cancelsCaller == true || cancelsCallerOnFailure { withUnsafeCurrentTask { $0?.cancel() } }
         guard let reply, let url = reply.finalURL ?? request.url,
             let response = HTTPURLResponse(
                 url: url, statusCode: reply.status, httpVersion: nil, headerFields: ["Content-Type": reply.mimeType])
@@ -205,13 +212,28 @@ struct JellyfinStreamURLTests {
             await expectCancellation { try await client.resolvedAudioStreamURL(itemID: "a", quality: .high) }
         }
 
-        // 取り消しと同時に別の通信エラーが届いた場合も、取り消しとして扱う。
-        let lost = makeClient(transport: FakeTransport(nil))
-        let task = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await lost.resolvedAudioStreamURL(itemID: "a", quality: .high)
+        // 取り消しと行き違いに通信が終わったら、成功でも別の失敗でも取り消しを優先する。
+        let racing = [
+            FakeTransport(.init(lines: master, cancelsCaller: true)),
+            FakeTransport(.init(mimeType: "audio/flac", cancelsCaller: true)),
+            FakeTransport(nil, cancelsCallerOnFailure: true),
+        ]
+        for transport in racing {
+            let client = makeClient(transport: transport)
+            // テスト本体まで取り消さないよう、別のタスクで呼ぶ。
+            let task = Task { try await client.resolvedAudioStreamURL(itemID: "a", quality: .high) }
+            await expectCancellation { try await task.value }
+            expect(transport.requests.count == 1, "通信が終わってから取り消しに気づく")
         }
-        await expectCancellation { try await task.value }
+
+        let unused = FakeTransport(.init(lines: master))
+        let client = makeClient(transport: unused)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await client.resolvedAudioStreamURL(itemID: "a", quality: .high)
+        }
+        await expectCancellation { try await cancelled.value }
+        expect(unused.requests.isEmpty, "取り消し済みなら要求を送らない")
     }
 
     private static func expectCancellation(line: UInt = #line, _ body: () async throws -> URL) async {
@@ -235,7 +257,7 @@ struct JellyfinStreamURLTests {
         expect(transport.requests.isEmpty, "不正な ID では要求を送らない")
 
         let client = makeClient()
-        for id in ["", ".", "..", "../a", #"a\b"#] {
+        for id in ["", ".", "..", "/", "a/b", "../a", #"\"#, #"a\b"#] {
             expect(client.audioStreamURL(itemID: id, quality: .high) == nil, "音声の ID「\(id)」を拒否する")
             expect(client.artworkURL(itemID: id, tag: nil, maxSize: 100) == nil, "画像の ID「\(id)」を拒否する")
             expect(client.backdropURL(itemID: id, tag: nil) == nil, "背景の ID「\(id)」を拒否する")

@@ -22,7 +22,10 @@ nonisolated extension JellyfinClient {
         request.setValue("application/vnd.apple.mpegurl, */*", forHTTPHeaderField: "Accept")
 
         do {
+            try Task.checkCancellation()
             let playlist = try await transport.playlistLines(for: request, acceptingMIMETypes: Self.hlsMIMETypes)
+            // 取り消しと行き違いに通信が成功することもある。失敗だけを見ていると、要らない曲の URL を返してしまう。
+            try Task.checkCancellation()
             guard let playlist else { return url }
             return Self.variantURL(inMasterPlaylist: playlist.lines, relativeTo: playlist.response.url ?? url) ?? url
         } catch {

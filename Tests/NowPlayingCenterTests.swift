@@ -158,6 +158,7 @@ struct NowPlayingCenterTests {
         rig.center.updateElapsed(7, isPlaying: false)
         let isReplaced = expected != nil && rig.store.nowPlayingInfo as? [String: AnyHashable] == expected
         expect(isReplaced, "only the elapsed time and the rate must be replaced")
+        expect(rig.store.playbackState == .paused, "the state must follow the rate")
     }
 
     // MARK: - アートワーク

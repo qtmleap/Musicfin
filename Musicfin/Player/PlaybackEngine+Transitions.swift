@@ -293,8 +293,9 @@ extension PlaybackEngine {
     func handleTimeControlStateChange(_ state: PlaybackTimeControlState) {
         let previous = actualState
         applyTimeControlState(state)
-        // 停止は `suspendPlayback` が伝える。ここでは、待ちの間に補間が先走った位置を合わせ直す。
-        if actualState != previous, actualState != .paused { publishElapsed() }
+        // 利用者による停止は `suspendPlayback` が伝える。待ちやシステムによる停止はここでしか分からないので、
+        // その場で補間を止め、再開したときに今の位置から進め直す。
+        if actualState != previous, actualState != .paused || wantsToPlay { publishElapsed() }
     }
 
     private func applyTimeControlState(_ state: PlaybackTimeControlState) {
@@ -317,15 +318,18 @@ extension PlaybackEngine {
     /// 補間とのずれをここまでは許す。時刻の通知の揺らぎで書き込みを繰り返さないための幅。
     private static let elapsedDriftTolerance: TimeInterval = 1.5
 
+    /// ロック画面の時計を進めてよいか。意図を表す `isPlaying` は待ちの間も真なので、音が止まっていても進んでしまう。
+    var isAdvancing: Bool { actualState == .playing }
+
     private func publishElapsed() {
         publishedElapsed = (currentTime, now())
-        nowPlaying?.updateElapsed(currentTime, isPlaying: isPlaying)
+        nowPlaying?.updateElapsed(currentTime, isPlaying: isAdvancing)
     }
 
     /// 再生中の進みは OS に任せ、状態の通知を伴わない飛びや停滞で食い違ったときだけ伝え直す。
     private func correctElapsedDrift() {
         guard let publishedElapsed else { return }
-        let interpolated = isPlaying ? publishedElapsed.at.duration(to: now()) / .seconds(1) : 0
+        let interpolated = isAdvancing ? publishedElapsed.at.duration(to: now()) / .seconds(1) : 0
         let expected = publishedElapsed.position + interpolated
         if abs(currentTime - expected) > Self.elapsedDriftTolerance { publishElapsed() }
     }
