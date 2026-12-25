@@ -275,12 +275,54 @@ jobs:
             exit 1
           fi
 
+      # iPad は sidebar を持つ別の画面構成なので、iPhone の結果では壊れたことに気付けない。
+      - name: Run iPad UI smoke tests
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j | jq -r '
+            [.devices | to_entries[]
+              | (.key | capture("SimRuntime\\.iOS-(?<major>[0-9]+)-(?<minor>[0-9]+)")) as $os
+              | .value[]
+              | select(.deviceTypeIdentifier | contains("SimDeviceType.iPad"))
+              | {udid, major: ($os.major | tonumber), minor: ($os.minor | tonumber)}]
+            | sort_by([(if .major == 26 then 1 else 0 end), .major, .minor])
+            | last | .udid // empty')
+          if [ -z "$udid" ]; then
+            echo "::error::No available iPad Simulator"
+            exit 1
+          fi
+          # 失敗しても起動したままの端末を残さず、後の Release ビルドにメモリを空ける。
+          trap 'xcrun simctl shutdown "$udid" || true' EXIT
+          xcrun simctl bootstatus "$udid" -b
+          rm -rf smoke-ipad-ui-tests.xcresult
+          xcodebuild test-without-building \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$udid" \
+            -derivedDataPath .build \
+            -scmProvider system \
+            -only-testing:MusicfinUITests/IPadSmokeUITests \
+            -parallel-testing-enabled NO \
+            -resultBundlePath smoke-ipad-ui-tests.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+          # iPhone で動くと全件スキップのまま成功するので、実行件数を結果から確かめる。
+          summary=$(xcrun xcresulttool get test-results summary --path smoke-ipad-ui-tests.xcresult)
+          printf '%s\n' "$summary"
+          if ! printf '%s' "$summary" | jq -e '.passedTests >= 3 and .failedTests == 0 and .skippedTests == 0'; then
+            echo "::error::Expected at least 3 passed iPad UI smoke tests with no skips"
+            exit 1
+          fi
+
       - name: Upload UI smoke test results
         if: failure() && env.ACT != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: smoke-ui-tests-${{ github.sha }}
-          path: smoke-ui-tests.xcresult
+          path: |
+            smoke-ui-tests.xcresult
+            smoke-ipad-ui-tests.xcresult
           if-no-files-found: warn
           retention-days: 14
 

@@ -17,6 +17,23 @@ nonisolated enum PlaybackItemStatus: Equatable, Sendable {
     case failed(String)
 }
 
+/// 曲そのものではなく通信の途切れによる失敗か。つなぎ直せば鳴る見込みがあるものだけを自動の再試行に回す。
+nonisolated enum TransientNetworkError {
+    private static let codes: Set<URLError.Code> = [
+        .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost,
+        .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff,
+    ]
+    /// CFNetwork は `URLError` と同じ番号を使う。
+    private static let domains: Set<String> = [NSURLErrorDomain, "kCFErrorDomainCFNetwork"]
+
+    /// AVFoundation は通信の失敗を自分のエラーで包むことがあるので、原因まで辿る。
+    static func matches(_ error: (any Error)?) -> Bool {
+        guard let error = error as NSError? else { return false }
+        if domains.contains(error.domain), codes.contains(URLError.Code(rawValue: error.code)) { return true }
+        return error.underlyingErrors.contains(where: matches)
+    }
+}
+
 /// キュー上の 1 要素。同じ曲が複数回並ぶと `MediaItem.id` では位置を区別できないため、位置ごとの ID を持たせる。
 nonisolated struct PlaybackQueueEntry: Equatable, Sendable {
     let entryID: UUID
@@ -63,6 +80,8 @@ protocol PlaybackQueueDriver: AnyObject {
     var onTimeControlStateChange: ((PlaybackTimeControlState) -> Void)? { get set }
 
     func itemStatus(for handle: UUID) -> PlaybackItemStatus?
+    /// 失敗の文言は表示用に翻訳されていて原因を読み取れないので、通信の途切れによる失敗かを別に答える。
+    func isTransientNetworkError(for handle: UUID) -> Bool
     func setActionAtItemEnd(_ action: PlaybackEndAction)
     /// 積めなかったときは `nil` を返し、何も保持しない。
     @discardableResult
@@ -79,6 +98,8 @@ protocol PlaybackQueueDriver: AnyObject {
 }
 
 extension PlaybackQueueDriver {
+    /// 原因を区別できない再生器では、曲そのものの失敗として扱う。
+    func isTransientNetworkError(for handle: UUID) -> Bool { false }
     func removeAllItems() { removeAllItems(keeping: nil) }
 }
 

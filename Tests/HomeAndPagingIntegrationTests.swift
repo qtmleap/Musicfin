@@ -120,7 +120,9 @@ struct HomeAndPagingIntegrationTests {
         await sendsFavoriteChanges()
         try await sendsBrowseRequests()
         await insertsNewFavorites()
-        print("HomeAndPaging: partial failure, recovery, history, duplicate guard, 250 albums and favorites passed")
+        try await searchesAlbumsThroughClient()
+        try await fetchesAllTracksThroughClient()
+        print("HomeAndPaging: feeds, history, duplicate guard, 250 albums, favorites, search and all tracks passed")
     }
 
     private static func makeClient(_ server: LibraryServer) -> JellyfinClient {
@@ -282,6 +284,43 @@ struct HomeAndPagingIntegrationTests {
         expect(queries.contains { $0["genreIds"] == "genre" } && queries.contains { $0["artistIds"] == "artist" })
         expect(queries.contains { $0["sortBy"] == "Random" && $0["filters"] == "IsFavorite" })
         expect(queries.contains { $0["searchTerm"] == "term" && $0["includeItemTypes"] == "Audio" })
+    }
+
+    /// 読み込み済みのページに無いアルバムも、サーバー検索で指定件数まで続きを読んで見つける。
+    private static func searchesAlbumsThroughClient() async throws {
+        let server = LibraryServer()
+        let store = makeStore(server)
+        let found = try await store.searchAlbums(query: "term", limit: 230)
+        expect(found.map(\.id) == (0..<230).map(LibraryServer.albumID), "\(found.count)")
+        let queries = server.sent.map { LibraryServer.query($0.url!) }
+        expect(queries.map { $0["startIndex"] } == ["0", "200"], "\(queries)")
+        expect(queries.map { $0["limit"] } == ["200", "30"], "\(queries)")
+        expect(queries.allSatisfy { $0["searchTerm"] == "term" && $0["includeItemTypes"] == "MusicAlbum" })
+    }
+
+    /// 全曲再生は画面に読み込んだ範囲に頼らず、曲名順の全ページを取る。失敗は空の結果にしない。
+    private static func fetchesAllTracksThroughClient() async throws {
+        let server = LibraryServer()
+        let store = makeStore(server)
+        let all = try await store.fetchAllTracks()
+        expect(all.map(\.id) == (0..<250).map(LibraryServer.albumID), "\(all.count)")
+        let queries = server.sent.map { LibraryServer.query($0.url!) }
+        expect(queries.map { $0["startIndex"] } == ["0", "200"], "\(queries)")
+        expect(queries.allSatisfy { $0["includeItemTypes"] == "Audio" && $0["sortBy"] == "SortName" })
+        expect(queries.allSatisfy { $0["filters"] == nil })
+
+        server.clear()
+        let favorites = try await store.fetchAllTracks(favoriteOnly: true)
+        expect(favorites.map(\.id) == ids(.favoriteTracks))
+        expect(server.sent.map { LibraryServer.query($0.url!)["filters"] } == ["IsFavorite"])
+
+        server.fail([.favoriteTracks])
+        do {
+            _ = try await store.fetchAllTracks(favoriteOnly: true)
+            expect(false, "a failed fetch was reported as empty")
+        } catch {
+            expect(error is JellyfinError, "\(error)")
+        }
     }
 
     /// 読んだ後に登録した曲は、取り直さずに並びの位置へ現れる。曲以外と未取得の一覧には足さない。

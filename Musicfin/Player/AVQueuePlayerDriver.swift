@@ -18,9 +18,20 @@ final class AVQueuePlayerDriver: PlaybackQueueDriver {
     private var handleByItemID: [ObjectIdentifier: UUID] = [:]
     private var statusObservations: [UUID: NSKeyValueObservation] = [:]
     /// 途中で途切れた曲は `status` が `.failed` にならないことがあるため、通知で知った失敗も控えておく。
-    private var failedMessagesByHandle: [UUID: String] = [:]
+    private var failuresByHandle: [UUID: Failure] = [:]
     private var currentItemObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
+
+    /// `any Error` は通知の境界を越えて渡せないので、必要な値だけを取り出しておく。
+    private nonisolated struct Failure: Sendable {
+        let message: String
+        let isTransientNetworkError: Bool
+
+        init(_ error: (any Error)?) {
+            message = error?.localizedDescription ?? String(localized: "不明なエラー")
+            isTransientNetworkError = TransientNetworkError.matches(error)
+        }
+    }
 
     /// 送り終えた曲を抱え込んでいないかをテストから確かめるための数。
     var trackedItemCount: Int { itemsByHandle.count }
@@ -61,13 +72,18 @@ final class AVQueuePlayerDriver: PlaybackQueueDriver {
 
     /// 失敗の通知は次曲への切り替わりより遅れて届きうるので、エンジンが同期的に照合できるようにする。
     func itemStatus(for handle: UUID) -> PlaybackItemStatus? {
-        if let message = failedMessagesByHandle[handle] { return .failed(message) }
+        if let failure = failuresByHandle[handle] { return .failed(failure.message) }
         guard let item = itemsByHandle[handle] else { return nil }
         switch item.status {
-        case .failed: return .failed(Self.message(for: item.error))
+        case .failed: return .failed(Failure(item.error).message)
         case .readyToPlay: return .readyToPlay
         default: return .unknown
         }
+    }
+
+    func isTransientNetworkError(for handle: UUID) -> Bool {
+        if let failure = failuresByHandle[handle] { return failure.isTransientNetworkError }
+        return TransientNetworkError.matches(itemsByHandle[handle]?.error)
     }
 
     // MARK: - キュー
@@ -119,7 +135,7 @@ final class AVQueuePlayerDriver: PlaybackQueueDriver {
     @discardableResult
     private func forget(_ handle: UUID) -> AVPlayerItem? {
         statusObservations.removeValue(forKey: handle)
-        failedMessagesByHandle.removeValue(forKey: handle)
+        failuresByHandle.removeValue(forKey: handle)
         guard let item = itemsByHandle.removeValue(forKey: handle) else { return nil }
         handleByItemID.removeValue(forKey: ObjectIdentifier(item))
         return item
@@ -181,11 +197,11 @@ final class AVQueuePlayerDriver: PlaybackQueueDriver {
         cleanup.observe(AVPlayerItem.failedToPlayToEndTimeNotification) { [weak self] notification in
             let identifier = (notification.object as? AVPlayerItem).map(ObjectIdentifier.init)
             let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? any Error
-            let message = Self.message(for: error)
+            let failure = Failure(error)
             MainActor.assumeIsolated {
                 guard let self, let identifier, let handle = self.handleByItemID[identifier] else { return }
-                self.failedMessagesByHandle[handle] = message
-                self.onItemFailedToPlayToEnd?(handle, message)
+                self.failuresByHandle[handle] = failure
+                self.onItemFailedToPlayToEnd?(handle, failure.message)
             }
         }
     }
@@ -193,17 +209,13 @@ final class AVQueuePlayerDriver: PlaybackQueueDriver {
     private func observeStatus(of item: AVPlayerItem, handle: UUID) -> NSKeyValueObservation {
         item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
             guard observed.status == .failed else { return }
-            let message = Self.message(for: observed.error)
+            let failure = Failure(observed.error)
             Task { @MainActor [weak self] in
                 // 通知を待つ間に取り除かれた曲の失敗は、もう誰の関心事でもない。
                 guard let self, itemsByHandle[handle] != nil else { return }
-                failedMessagesByHandle[handle] = message
-                onItemFailed?(handle, message)
+                failuresByHandle[handle] = failure
+                onItemFailed?(handle, failure.message)
             }
         }
-    }
-
-    private nonisolated static func message(for error: (any Error)?) -> String {
-        error?.localizedDescription ?? String(localized: "不明なエラー")
     }
 }

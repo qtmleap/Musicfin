@@ -27,7 +27,11 @@ struct LibraryCollectionView: View {
     private var rowVerticalPadding: CGFloat { kind == .artists ? 4 : 8 }
 
     var body: some View {
-        List(items) { item in
+        // 行の中で `items` を引くと全件の並べ替えが行数分走るので、評価 1 回につき一度だけ作る。
+        let visibleItems = items
+        let firstID = visibleItems.first?.id
+
+        List(visibleItems) { item in
             NavigationLink {
                 if kind == .artists {
                     ArtistDetailView(artist: item)
@@ -61,7 +65,7 @@ struct LibraryCollectionView: View {
             // ここを 20 pt へ寄せる `alignmentGuide` を足すと、一致していたこの画面群が逆にずれる。
             // 右端が画面ごとに違う（一覧 16 pt・詳細 20 pt・検索 0 pt）ことは仕様 1.1 章の表にある（仕様 1.1 章）。
             // 先頭行の上には罫線を引かない。Apple 実機は 1 行目と 2 行目の間から始まる（仕様 1.1 章）。
-            .listRowSeparator(item.id == items.first?.id ? .hidden : .automatic, edges: .top)
+            .listRowSeparator(item.id == firstID ? .hidden : .automatic, edges: .top)
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -78,7 +82,7 @@ struct LibraryCollectionView: View {
             } else if source.isEmpty, let loadError {
                 // 取れなかったことを「ありません」と伝えない。
                 LoadErrorView(message: loadError) { await load(force: true) }
-            } else if items.isEmpty, !query.isEmpty {
+            } else if visibleItems.isEmpty, !query.isEmpty {
                 ContentUnavailableView.search(text: query)
             } else if source.isEmpty {
                 ContentUnavailableView(

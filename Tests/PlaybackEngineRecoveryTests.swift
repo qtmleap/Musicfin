@@ -1,6 +1,6 @@
 import Foundation
 
-/// 中断されたシーク・遅れて届く失敗・読み込み中の出力先喪失からの回復。
+/// 中断されたシーク・回線の途切れ・遅れて届く失敗からの回復。
 extension PlaybackEngineTests {
     // MARK: - 中断されたシーク
 
@@ -9,6 +9,8 @@ extension PlaybackEngineTests {
         await boundsConnectionRetries()
         await leavesUnrelatedFailuresAlone()
         await respectsUserWhileDisconnected()
+        classifiesNetworkErrors()
+        await retriesLateNetworkFailures()
 
         // 一度だけの中断なら、やり直して曲の頭から鳴らす。
         let transient = await Rig.playing(["A"], repeatMode: .one)
@@ -226,6 +228,88 @@ extension PlaybackEngineTests {
         expect(!paused.engine.isPlaying && paused.driver.rate == 0, "a paused track must stay silent")
     }
 
+    private static func classifiesNetworkErrors() {
+        func wrapped(_ error: any Error, by key: String = NSUnderlyingErrorKey) -> NSError {
+            let value: Any = key == NSUnderlyingErrorKey ? error : [error]
+            return NSError(domain: "AVFoundationErrorDomain", code: -11_800, userInfo: [key: value])
+        }
+        let transient: [URLError.Code] = [
+            .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost,
+            .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff,
+        ]
+        for code in transient {
+            let error = URLError(code)
+            let forms: [any Error] = [
+                error, NSError(domain: NSURLErrorDomain, code: code.rawValue), wrapped(error), wrapped(wrapped(error)),
+                wrapped(error, by: NSMultipleUnderlyingErrorsKey),
+            ]
+            expect(forms.allSatisfy(TransientNetworkError.matches), "\(code) must be transient however it is wrapped")
+        }
+        let permanent: [any Error] = [
+            URLError(.badServerResponse), URLError(.cancelled), wrapped(URLError(.fileDoesNotExist)),
+            NSError(domain: "AVFoundationErrorDomain", code: URLError.Code.timedOut.rawValue), CancellationError(),
+        ]
+        expect(!permanent.contains(where: TransientNetworkError.matches), "other failures must not be retried")
+        expect(!TransientNetworkError.matches(nil), "an unknown failure must not be retried")
+    }
+
+    static func cutConnection(_ rig: Rig, _ handle: UUID? = nil) {
+        guard let handle = handle ?? rig.driver.currentItemHandle else { return }
+        rig.engine.handleItemFailed(handle, message: "offline", isTransientNetworkError: true)
+    }
+
+    /// 復帰の知らせが失敗を追い越すと、次の知らせは来ない。待つだけでは、つながっているのに止まったままになる。
+    private static func retriesLateNetworkFailures() async {
+        let rig = await Rig.playing(["A", "B"])
+        func reconnect() {
+            rig.engine.handleConnectivityChange(false)
+            rig.engine.handleConnectivityChange(true)
+        }
+        func cut(at position: TimeInterval?, recovers: Bool, _ message: String, line: UInt = #line) async {
+            if let position { rig.driver.tick(position) }
+            cutConnection(rig)
+            await rig.settle()
+            expect(rig.engine.actualState == (recovers ? .playing : .failed), message, line: line)
+            expect((rig.engine.playbackError == nil) == recovers, "the error must match the outcome", line: line)
+            if let position { expect(rig.engine.currentTime == position, "the position must survive", line: line) }
+        }
+        rig.driver.tick(8)
+        reconnect()
+        await cut(at: 8, recovers: true, "a failure after the reconnection must be retried at once")
+        await rig.expectReports(["start A 0", "stop A 8", "start A 8"], "the recovery must be a new session")
+        await cut(at: 9, recovers: false, "a server that keeps cutting must not be retried forever")
+        reconnect()
+        await rig.settle()
+        expect(rig.engine.actualState == .playing, "a later reconnection must still recover")
+        rig.clock.advance(by: .seconds(30))
+        await cut(at: 40, recovers: true, "a new connection must renew the retry")
+        rig.clock.advance(by: .seconds(30))
+        await cut(at: 70, recovers: true, "lasting playback must renew the retry")
+
+        // 音が進まないままなら、接続の知らせが何度来ても合わせて 2 回で止める。
+        reconnect()
+        await cut(at: nil, recovers: true, "the second retry must still be allowed")
+        reconnect()
+        await cut(at: nil, recovers: false, "both kinds of retry must share the limit")
+
+        // 次の曲へ進んだ後に届いた失敗も同じ。先読みがなくても、2 曲の間を往復し続けない。
+        for hasLookahead in [true, false] {
+            let departed = await Rig.playing(["A", "B"])
+            for recovers in [true, false] {
+                let first = departed.driver.items[0].handle
+                if !hasLookahead { departed.driver.onItemFailed?(departed.driver.items[1].handle, "broken") }
+                departed.driver.tick(8)
+                departed.driver.advance()
+                await departed.settle()
+                expect(departed.engine.currentIndex == 1, "the next track must start first")
+                cutConnection(departed, first)
+                await departed.settle()
+                expect(departed.engine.currentIndex == 0 && departed.engine.currentTime == 8, "A must return at 8")
+                expect(departed.engine.actualState == (recovers ? .playing : .failed), "only one retry is allowed")
+            }
+        }
+    }
+
     // MARK: - 遅れて届く失敗
 
     static func recognizesLateFailures() async {
@@ -295,32 +379,6 @@ extension PlaybackEngineTests {
             // 解放した曲のハンドルが届いても、今の曲を巻き込まない。
             rig.driver.onItemFailedToPlayToEnd?(first, "offline")
             expect(rig.engine.playbackError == nil, "\(name) must make the old failure irrelevant")
-        }
-    }
-
-    // MARK: - 読み込み中の出力先
-
-    static func losesOutputWhileLoading() async {
-        let losses: [(Rig) -> Void] = [{ $0.session.onRouteUnavailable?() }, { $0.session.onInterruptionBegan?() }]
-        for lose in losses {
-            let loading = Rig()
-            loading.resolver.gated = ["A"]
-            loading.engine.play(items: tracks(["A"]))
-            lose(loading)
-            loading.resolver.open()
-            await loading.settle()
-            expect(loading.driver.rate == 0 && loading.session.activations == 0, "a lost output must cancel the start")
-
-            let seeking = Rig()
-            seeking.driver.holdsSeeks = true
-            seeking.resolver.gated = ["A"]
-            seeking.engine.play(items: tracks(["A"]))
-            seeking.engine.seek(to: 30)
-            seeking.resolver.open()
-            await seeking.settle()
-            lose(seeking)
-            seeking.driver.completeSeek()
-            expect(seeking.driver.rate == 0 && seeking.session.activations == 0, "the initial seek must not start it")
         }
     }
 }

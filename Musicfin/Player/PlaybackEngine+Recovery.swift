@@ -19,6 +19,19 @@ extension PlaybackEngine {
         var failedAt: ContinuousClock.Instant?
         /// 音が進まないまま続けて自動で再試行した回数。
         var retries = 0
+        /// つながっていると知らされたまま失敗した曲を、その場で鳴らし直した時刻。
+        var retriedWhileConnectedAt: ContinuousClock.Instant?
+
+        /// 音が進んだので、次に途切れたら新しい失敗として数え直す。
+        ///
+        /// 切断を伴わない再試行には歯止めになる出来事がない。同じ位置で切れ続けるサーバーを相手に
+        /// 少し鳴っては失敗する繰り返しにならないよう、しばらく持ちこたえるまでは次を許さない。
+        mutating func noteProgress(at now: ContinuousClock.Instant) {
+            retries = 0
+            if let last = retriedWhileConnectedAt, last.duration(to: now) >= PlaybackEngine.connectedRetryInterval {
+                retriedWhileConnectedAt = nil
+            }
+        }
 
         /// 接続の有無は再生の操作とは関係なく続くので残す。
         mutating func reset() { self = NetworkRecovery(isConnected: isConnected) }
@@ -28,6 +41,8 @@ extension PlaybackEngine {
     private static let networkRetryLimit = 2
     /// 失敗より後に届いた切断を、その失敗の原因とみなす幅。
     private static let disconnectionNoticeDelay: Duration = .seconds(10)
+    /// つながったままの失敗に対して、次の自動の再試行を許すまでの間隔。
+    static let connectedRetryInterval: Duration = .seconds(30)
 
     /// 中断されたシークをやり直す回数。原因が続いているときに無限に繰り返さないための上限。
     static let seekRetryLimit = 2
@@ -37,10 +52,13 @@ extension PlaybackEngine {
     // MARK: - 失敗
 
     /// 報告する位置が画面の位置と違うときだけ `position` を渡す。
-    func handlePlaybackFailure(message: String, stoppedAt position: TimeInterval? = nil) {
+    func handlePlaybackFailure(
+        message: String, isTransientNetworkError: Bool = false, stoppedAt position: TimeInterval? = nil
+    ) {
         let trackID = activeTrackID
         finishCurrentTrackSession(at: position)
-        enterFailedState(trackID: trackID, message: message)
+        enterFailedState(trackID: trackID, message: message, isNetworkFailure: isTransientNetworkError)
+        if isTransientNetworkError { retryWhileConnected() }
     }
 
     func handleLoadFailure(message: String, isNetworkFailure: Bool = false) {
@@ -102,29 +120,36 @@ extension PlaybackEngine {
             }
             return
         }
+        // 新しい接続なので、この後に届く失敗にもその場の再試行を 1 回認める。
+        networkRecovery.retriedWhileConnectedAt = nil
+        retryAfterNetworkFailure()
+    }
+
+    /// 失敗は復帰の知らせより遅れて届くことがある。つながった後では次の知らせが来ないので、その場で 1 度だけ試す。
+    private func retryWhileConnected() {
+        guard networkRecovery.isConnected, networkRecovery.retriedWhileConnectedAt == nil else { return }
+        networkRecovery.retriedWhileConnectedAt = now()
+        retryAfterNetworkFailure()
+    }
+
+    /// 再試行は通常の読み込みとして走るので、停止・曲の選び直し・アカウントの変更でそのまま取り消される。
+    private func retryAfterNetworkFailure() {
         let retries = networkRecovery.retries + 1
         guard networkRecovery.awaitsConnection, actualState == .failed, retries <= Self.networkRetryLimit
         else { return }
+        let retriedWhileConnectedAt = networkRecovery.retriedWhileConnectedAt
         loadCurrentTrack(shouldPlay: true, initialPosition: pendingStartPosition ?? 0)
         // 読み込みは利用者の操作と同じ入口なので回数も消える。続けて失敗したときのために数え直す。
         networkRecovery.retries = retries
+        networkRecovery.retriedWhileConnectedAt = retriedWhileConnectedAt
     }
 
-    /// 再生器の失敗は文言でしか届かず原因を区別できない。接続の有無と照らし、回線と無関係な失敗は待たない。
+    /// 通信が原因と分からない失敗もあるので、接続の有無とも照らす。回線と無関係な失敗は待たない。
     private func planNetworkRecovery(isNetworkFailure: Bool) {
         networkRecovery.failedAt = now()
         // 復帰直後の再試行の失敗は、回線がまだ落ち着いていないだけのことが多い。
         networkRecovery.awaitsConnection =
             isNetworkFailure || !networkRecovery.isConnected || networkRecovery.retries > 0
-    }
-
-    static func isNetworkFailure(_ error: any Error) -> Bool {
-        switch (error as? URLError)?.code {
-        case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost,
-            .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff:
-            true
-        default: false
-        }
     }
 
     // MARK: - 中断されたシーク
@@ -204,7 +229,7 @@ extension PlaybackEngine {
     }
 
     /// 完奏とみなして次へ進んだ後に失敗と分かったので、その曲へ戻して再試行できるようにする。
-    func handleDepartedItemFailure(message: String) {
+    func handleDepartedItemFailure(message: String, isTransientNetworkError: Bool = false) {
         // 待つ間にキューが編集されていることがあるので、位置は要素の ID で探し直す。
         guard let departed = departedItem,
             let index = queueEntries.firstIndex(where: { $0.entryID == departed.entryID })
@@ -215,6 +240,8 @@ extension PlaybackEngine {
         finishCurrentTrackSession()
         setCurrentIndex(index)
         setCurrentTime(departed.position)
-        enterFailedState(trackID: queueEntries[index].item.id, message: message)
+        enterFailedState(
+            trackID: queueEntries[index].item.id, message: message, isNetworkFailure: isTransientNetworkError)
+        if isTransientNetworkError { retryWhileConnected() }
     }
 }

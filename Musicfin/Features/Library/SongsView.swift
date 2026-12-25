@@ -8,7 +8,9 @@ struct SongsView: View {
     @Environment(PlaybackEngine.self) private var player
     @State private var query = ""
     @State private var search = ServerTrackSearch()
-    @State private var isPreparingShuffle = false
+    @State private var searchError: String?
+    @State private var searchAttempt = 0
+    @State private var isPreparing = false
 
     private typealias TrackSection = (key: String, tracks: [MediaItem])
     private var horizontalMargin: CGFloat {
@@ -36,9 +38,8 @@ struct SongsView: View {
         .libraryNavigationMargins(horizontalMargin)
         .overlay { status(hasMatches: !tracks.isEmpty) }
         .task { await library.loadTracks() }
-        .task(id: query) {
-            let found = await ServerTrackSearch.load(query: query) { try await library.searchTracks(query: $0) }
-            if let found { search = found }
+        .serverSearch(query: query, attempt: searchAttempt, result: $search, errorMessage: $searchError) {
+            try await library.searchTracks(query: $0)
         }
     }
 
@@ -46,11 +47,11 @@ struct SongsView: View {
         List {
             if !library.tracks.isEmpty || !tracks.isEmpty {
                 TrackListActions(
-                    play: { player.play(items: tracks, startingAt: 0) },
-                    shuffle: { shuffle(tracks) },
+                    play: { playAll(tracks, shuffled: false) },
+                    shuffle: { playAll(tracks, shuffled: true) },
                     listInsets: horizontalMargin
                 )
-                .disabled(tracks.isEmpty || isPreparingShuffle)
+                .disabled(tracks.isEmpty || isPreparing)
             }
 
             ForEach(sections, id: \.key) { section in
@@ -119,31 +120,43 @@ struct SongsView: View {
         .frame(width: 16)
     }
 
-    private func shuffle(_ displayed: [MediaItem]) {
-        // 絞り込み中は、見えている結果だけを混ぜる。
+    private func playAll(_ displayed: [MediaItem], shuffled: Bool) {
+        // 絞り込み中は、見えている結果だけを対象にする。
         guard ServerTrackSearch.term(for: query).isEmpty else {
-            player.play(items: displayed, shuffled: true)
+            player.play(items: displayed, startingAt: shuffled ? nil : 0, shuffled: shuffled)
             return
         }
-        isPreparingShuffle = true
+        let token = player.beginAsyncPlaybackRequest()
+        isPreparing = true
         Task {
-            defer { isPreparingShuffle = false }
-            // 読み込み済みの分を混ぜても先頭の曲しか流れないので、サーバーに全曲から選ばせる。
-            var drawn: [MediaItem] = []
+            defer { isPreparing = false }
+            // 読み込み済みの分は先頭のページでしかないので、サーバーの全曲を対象にする。
+            var fetched: [MediaItem] = []
             do {
-                drawn = try await library.fetchRandomTracks()
+                if shuffled {
+                    fetched = try await library.fetchRandomTracks()
+                } else {
+                    // 一覧と同じ並びにしないと、先頭に見えている曲から始まらない。
+                    fetched = LibrarySort.title.sort(try await library.fetchAllTracks())
+                }
             } catch is CancellationError {
                 return
             } catch {
                 // 通信できないときは、下で読み込み済みの分を使う。
             }
-            player.play(items: drawn.isEmpty ? displayed : drawn, shuffled: true)
+            // 待つ間に別の曲を選んだりログアウトしたりしたら、古い要求で上書きしない。
+            guard player.isCurrentPlaybackRequest(token) else { return }
+            let items = fetched.isEmpty ? displayed : fetched
+            player.play(items: items, startingAt: shuffled ? nil : 0, shuffled: shuffled)
         }
     }
 
     @ViewBuilder
     private func status(hasMatches: Bool) -> some View {
-        if !hasMatches, search.isPending(query) {
+        if !hasMatches, let searchError {
+            // 取れなかったことを「該当なし」と伝えない。
+            LoadErrorView(message: searchError) { searchAttempt += 1 }
+        } else if !hasMatches, search.isPending(query) {
             // サーバーの応答前に「該当なし」と言い切らない。
             ProgressView()
         } else if !library.tracks.isEmpty, !hasMatches {
@@ -212,7 +225,7 @@ private struct SongListRow: View {
     }
 }
 
-/// 取得済みの一覧の絞り込みに足す、サーバー側の検索結果。まだ読み込んでいない曲も見つかるようにする。
+/// 取得済みの一覧の絞り込みに足す、サーバー側の検索結果。まだ読み込んでいない曲やアルバムも見つかるようにする。
 struct ServerTrackSearch {
     private var term = ""
     private var results: [MediaItem] = []
@@ -225,7 +238,7 @@ struct ServerTrackSearch {
         return !current.isEmpty && current != term
     }
 
-    /// 手元の一致はアーティスト名でも引けるので残し、サーバーだけが見つけた曲を後ろへ足す。
+    /// 手元の一致はアーティスト名でも引けるので残し、サーバーだけが見つけた項目を後ろへ足す。
     func merged(_ local: [MediaItem], query: String) -> [MediaItem] {
         // 前の入力への応答を、今の入力の結果として混ぜない。
         guard Self.term(for: query) == term else { return local }
@@ -234,13 +247,43 @@ struct ServerTrackSearch {
     }
 
     /// 入力のたびに呼ぶ。次の入力で取り消されたときは nil を返し、今の表示を変えない。
-    static func load(query: String, fetch: (String) async throws -> [MediaItem]) async -> Self? {
+    /// 失敗は「該当なし」と区別して再試行を出せるよう、投げて返す。
+    static func load(query: String, fetch: (String) async throws -> [MediaItem]) async throws -> Self? {
         let term = term(for: query)
         guard !term.isEmpty else { return Self() }
-        // 打つたびに問い合わせない。
-        do { try await Task.sleep(for: .milliseconds(300)) } catch { return nil }
-        // 通信できないときは、手元の絞り込みだけを見せる。
-        let found = (try? await fetch(term)) ?? []
-        return Task.isCancelled ? nil : Self(term: term, results: found)
+        do {
+            // 打つたびに問い合わせない。
+            try await Task.sleep(for: .milliseconds(300))
+            let found = try await fetch(term)
+            return Task.isCancelled ? nil : Self(term: term, results: found)
+        } catch {
+            if Task.isCancelled || error is CancellationError { return nil }
+            throw error
+        }
+    }
+}
+
+/// 再試行でも問い合わせ直せるよう、入力と回数の組を task の鍵にする。
+private nonisolated struct ServerSearchKey: Equatable {
+    let query: String
+    let attempt: Int
+}
+
+extension View {
+    /// 曲・お気に入り・アルバムの一覧で、サーバー検索の手順と失敗の扱いを揃える。
+    func serverSearch(
+        query: String, attempt: Int, result: Binding<ServerTrackSearch>, errorMessage: Binding<String?>,
+        fetch: @escaping (String) async throws -> [MediaItem]
+    ) -> some View {
+        task(id: ServerSearchKey(query: query, attempt: attempt)) {
+            errorMessage.wrappedValue = nil
+            do {
+                if let found = try await ServerTrackSearch.load(query: query, fetch: fetch) {
+                    result.wrappedValue = found
+                }
+            } catch {
+                errorMessage.wrappedValue = error.localizedDescription
+            }
+        }
     }
 }

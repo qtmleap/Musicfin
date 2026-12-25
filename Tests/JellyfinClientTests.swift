@@ -5,23 +5,22 @@ import Synchronization
 private nonisolated final class FakeTransport: JellyfinTransport {
     typealias Sent = (request: URLRequest, isReport: Bool)
     typealias Reply = @Sendable (URLRequest) throws -> (Data, URLResponse)
-
     private let sent = Mutex<[Sent]>([])
     private let reply: Reply
-
     init(_ reply: @escaping Reply) { self.reply = reply }
-
     convenience init(status: Int, body: String = "") {
         self.init { request in (Data(body.utf8), httpResponse(request, status: status)) }
     }
 
-    /// 一覧を要求された範囲だけ切り出して返す。`total` は申告する件数、`available` は実際に返せる件数。
-    convenience init(total: Int, available: Int? = nil) {
+    /// 一覧を要求された範囲だけ切り出して返す。`total` は申告する件数（`totals` は種別ごと）、`available` は実際に返せる件数。
+    convenience init(total: Int = 0, available: Int? = nil, totals: [String: Int] = [:]) {
         self.init { request in
-            let start = Int(queryItems(request)["startIndex"] ?? "") ?? 0
-            let limit = Int(queryItems(request)["limit"] ?? "") ?? total
+            let query = queryItems(request)
+            let type = query["includeItemTypes"] ?? "Audio"
+            let total = totals[type] ?? total
+            let (start, limit) = (Int(query["startIndex"] ?? "") ?? 0, Int(query["limit"] ?? "") ?? total)
             let range = start..<max(start, min(start + limit, available ?? total))
-            let items = range.map { #"{"Id":"item-\#($0)"}"# }.joined(separator: ",")
+            let items = range.map { #"{"Id":"item-\#($0)","Type":"\#(type)"}"# }.joined(separator: ",")
             let body = #"{"Items":[\#(items)],"TotalRecordCount":\#(total),"StartIndex":\#(start)}"#
             return (Data(body.utf8), httpResponse(request, status: 200))
         }
@@ -42,7 +41,6 @@ private nonisolated final class FakeTransport: JellyfinTransport {
 }
 
 private nonisolated struct Payload: Codable, Sendable, Equatable { var someValue: Int }
-
 private nonisolated func httpResponse(_ request: URLRequest, status: Int) -> HTTPURLResponse {
     HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
 }
@@ -67,6 +65,7 @@ struct JellyfinClientTests {
         try await treatsMissingLyricsAsNil()
         try await sendsPlaybackReports()
         try await readsEveryPage()
+        try await searchesEachType()
         try await queriesMusic()
         await requiresCredentials()
         print("JellyfinClient: sessions, URLs, bodies, failures, cancellation, reports, paging, queries passed")
@@ -114,12 +113,9 @@ struct JellyfinClientTests {
         let client = makeClient(transport)
         for id in ["", ".", "..", "/", "a/b", "../a", #"a\b"#] {
             let calls: [() async throws -> Void] = [
-                { _ = try await client.fetchItem(id: id) },
-                { _ = try await client.fetchTracks(inPlaylist: id) },
-                { _ = try await client.fetchInstantMix(from: id) },
-                { _ = try await client.fetchLyrics(itemID: id) },
-                { try await client.setFavorite(true, itemID: id) },
-                { try await client.setFavorite(false, itemID: id) },
+                { _ = try await client.fetchItem(id: id) }, { _ = try await client.fetchTracks(inPlaylist: id) },
+                { _ = try await client.fetchInstantMix(from: id) }, { _ = try await client.fetchLyrics(itemID: id) },
+                { try await client.setFavorite(true, itemID: id) }, { try await client.setFavorite(false, itemID: id) },
             ]
             for (index, call) in calls.enumerated() {
                 await expectFailure("invalidPathSegment", "\(index) は「\(id)」を拒否する", call)
@@ -129,7 +125,6 @@ struct JellyfinClientTests {
         for path in ["", "/", "/Items/", "/Items//Images", "/Items/./Images", "/Items/../Images"] {
             expect(client.url(path) == nil, "不正なパスは URL にしない: \(path)")
         }
-
         // 符号化が 0 回だとクエリや断片に化け、2 回だと別の ID になる。
         for (id, encoded) in [("a..b", "a..b"), ("a b", "a%20b"), ("50%", "50%25"), ("a?b#c", "a%3Fb%23c")] {
             _ = try await client.fetchItem(id: id)
@@ -168,13 +163,11 @@ struct JellyfinClientTests {
         _ = try await client.get("/Path", query: ["a": "1"], as: Payload.self)
         expectBodyless(transport.last, method: "GET")
         expect(transport.last.request.url?.absoluteString == "https://example.com/Path?a=1", "GET のクエリ")
-        let authorization = transport.last.request.value(forHTTPHeaderField: "Authorization")
-        expect(authorization == client.authorizationHeader, "認証ヘッダーを付ける")
+        expect(client.authorizationHeader == transport.last.request.value(forHTTPHeaderField: "Authorization"), "認証")
         _ = try await client.post("/Path", as: Payload.self)
         expectBodyless(transport.last, method: "POST")
         try await client.delete("/Path")
         expectBodyless(transport.last, method: "DELETE")
-
         _ = try await client.post("/Path", body: Payload(someValue: 2), as: Payload.self)
         expectJSON(transport.last, ["SomeValue": 2])
         expect(!transport.last.isReport, "通常の POST は報告扱いにしない")
@@ -192,8 +185,7 @@ struct JellyfinClientTests {
 
     private static func expectJSON(_ sent: FakeTransport.Sent, _ expected: NSDictionary, line: UInt = #line) {
         expect(sent.request.httpMethod == "POST", "メソッドは POST", line: line)
-        let type = sent.request.value(forHTTPHeaderField: "Content-Type")
-        expect(type == "application/json", "Content-Type", line: line)
+        expect(sent.request.value(forHTTPHeaderField: "Content-Type") == "application/json", "Content-Type", line: line)
         let body = sent.request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? NSDictionary
         expect(body == expected, "本文が一致しない: \(String(describing: body))", line: line)
     }
@@ -240,15 +232,13 @@ struct JellyfinClientTests {
 
     /// 取り消しを通信エラーに包むと、画面を離れただけで失敗表示が出る。
     private static func preservesCancellation() async {
-        for transport in [
-            FakeTransport { _ in throw CancellationError() }, FakeTransport { _ in throw URLError(.cancelled) },
-        ] {
-            let client = makeClient(transport)
-            await expectFailure("CancellationError()", "取り消し") { _ = try await client.get("/Path", as: Payload.self) }
-            await expectFailure("CancellationError()", "取り消し") { try await client.post("/Path") }
-            await expectFailure("CancellationError()", "取り消し") {
-                try await client.postReport("/Path", body: Payload(someValue: 1))
-            }
+        for error in [CancellationError(), URLError(.cancelled)] as [any Error] {
+            let client = makeClient(FakeTransport { _ in throw error })
+            let calls: [() async throws -> Void] = [
+                { _ = try await client.get("/Path", as: Payload.self) }, { try await client.post("/Path") },
+                { try await client.postReport("/Path", body: Payload(someValue: 1)) },
+            ]
+            for call in calls { await expectFailure("CancellationError()", "取り消し", call) }
         }
         // 取り消しと同時に別の通信エラーが届いた場合も、取り消しとして扱う。
         let lost = makeClient(FakeTransport { _ in throw URLError(.networkConnectionLost) })
@@ -276,14 +266,12 @@ struct JellyfinClientTests {
     private static func treatsMissingLyricsAsNil() async throws {
         let missing = try await makeClient(FakeTransport(status: 404)).fetchLyrics(itemID: "a")
         expect(missing == nil, "歌詞なしは nil")
-        let body = #"{"Lyrics":[{"Start":15000000,"Text":"la"}]}"#
-        let transport = FakeTransport(status: 200, body: body)
+        let transport = FakeTransport(status: 200, body: #"{"Lyrics":[{"Start":15000000,"Text":"la"}]}"#)
         let lines = try await makeClient(transport).fetchLyrics(itemID: "a")
         expect(lines?.first?.startSeconds == 1.5 && lines?.first?.text == "la", "歌詞を読む")
         expect(transport.last.request.url?.path == "/Audio/a/Lyrics", "歌詞のパス")
-        let broken = makeClient(FakeTransport(status: 500))
         await expectFailure("http(status: 500, body: nil)", "サーバー障害を歌詞なしと混同しない") {
-            _ = try await broken.fetchLyrics(itemID: "a")
+            _ = try await makeClient(FakeTransport(status: 500)).fetchLyrics(itemID: "a")
         }
     }
 
@@ -297,10 +285,9 @@ struct JellyfinClientTests {
             "ItemId": "a", "PlaySessionId": "s", "PositionTicks": 15_000_000, "IsPaused": true, "IsMuted": false,
             "CanSeek": true, "PlayMethod": "Transcode", "RepeatMode": "RepeatAll",
         ]
-        let stopped = PlaybackStoppedBody(itemId: "a", playSessionId: "s", positionTicks: 20_000_000)
         try await client.reportPlaybackStart(progress)
         try await client.reportPlaybackProgress(progress)
-        try await client.reportPlaybackStopped(stopped)
+        try await client.reportPlaybackStopped(.init(itemId: "a", playSessionId: "s", positionTicks: 20_000_000))
         let paths = ["/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"]
         expect(transport.all.map(\.request.url?.path) == paths, "報告のパス")
         expect(transport.all.allSatisfy(\.isReport), "報告は専用の経路で送る")
@@ -310,19 +297,16 @@ struct JellyfinClientTests {
 
     /// 1 回の上限で打ち切ると、残りの曲が何の知らせもなく欠ける。
     private static func readsEveryPage() async throws {
-        let calls: [(String, (JellyfinClient) async throws -> [MediaItem])] = [
-            ("/Items", { try await $0.fetchPlaylists(limit: 200).items }),
-            ("/Items", { try await $0.fetchTracks(inAlbum: "a").items }),
-            ("/Playlists/a/Items", { try await $0.fetchTracks(inPlaylist: "a").items }),
-            ("/Items", { try await $0.fetchAlbums(byArtist: "a").items }),
-            ("/Items", { try await $0.fetchAlbums(genreID: "a") }),
-            ("/Items", { try await $0.fetchArtistTracks(artistID: "a") }),
+        let calls: [(JellyfinClient) async throws -> [MediaItem]] = [
+            { try await $0.fetchTracks(inPlaylist: "a").items }, { try await $0.fetchPlaylists(limit: 200).items },
+            { try await $0.fetchTracks(inAlbum: "a").items }, { try await $0.fetchAlbums(byArtist: "a").items },
+            { try await $0.fetchAlbums(genreID: "a") }, { try await $0.fetchArtistTracks(artistID: "a") },
+            { try await $0.searchAlbums(query: "a", limit: 1_000) }, { try await $0.fetchAllTracks() },
         ]
         // 最後は申告より少ししか返さないサーバー。空のページで終える。
-        let sizes = [
-            (450, 450, ["0", "200", "400"]), (200, 200, ["0"]), (0, 0, ["0"]), (900, 250, ["0", "200", "250"]),
-        ]
-        for (index, (path, call)) in calls.enumerated() {
+        let sizes = [(450, 450, [0, 200, 400]), (200, 200, [0]), (0, 0, [0]), (900, 250, [0, 200, 250])]
+        for (index, call) in calls.enumerated() {
+            let path = index == 0 ? "/Playlists/a/Items" : "/Items"
             for (total, available, starts) in sizes {
                 let transport = FakeTransport(total: total, available: available)
                 let items = try await call(makeClient(transport))
@@ -334,6 +318,26 @@ struct JellyfinClientTests {
         let endless = FakeTransport(total: 1_000_000)
         let capped = try await makeClient(endless).fetchArtistTracks(artistID: "a")
         expect(capped.count == 10_000 && endless.count == 50, "際限なく読み続けない: \(capped.count)")
+        // 件数を選べる取得は、必要な分だけを読む。
+        for (limit, pages) in [(450, ["200", "200", "50"]), (5, ["5"])] {
+            let transport = FakeTransport(total: 1_000)
+            let items = try await makeClient(transport).fetchAllTracks(limit: limit)
+            expect(items.count == limit, "\(limit) 件で止める: \(items.count)")
+            expect(transport.all.map { queryItems($0.request)["limit"] } == pages, "1 回の件数")
+        }
+    }
+
+    /// 種別をまとめて問い合わせると、同じ語の曲だけで件数の枠が埋まる。
+    private static func searchesEachType() async throws {
+        let totals = ["MusicArtist": 1, "MusicAlbum": 2, "Playlist": 0, "Audio": 300]
+        let transport = FakeTransport(totals: totals)
+        let result = try await makeClient(transport).search(term: "a+b")
+        let queries = transport.all.map { queryItems($0.request) }
+        expect(queries.compactMap { $0["includeItemTypes"] }.sorted() == totals.keys.sorted(), "種別ごとに 1 回")
+        expect(queries.allSatisfy { $0["searchTerm"] == "a+b" && $0["limit"] == "50" }, "語と件数: \(queries)")
+        let kinds: [ItemKind] = [.musicArtist, .musicAlbum, .audio, .musicAlbum, .audio, .audio]
+        expect(result.items.prefix(6).map(\.type) == kinds, "どの種別も先頭付近に出す: \(result.items.prefix(6))")
+        expect(result.items.count == 53 && result.totalRecordCount == 303, "結果を合わせる: \(result.items.count)")
     }
 
     private static func queriesMusic() async throws {
@@ -356,8 +360,11 @@ struct JellyfinClientTests {
         try await expectSent("Items?\(audio)&sortBy=Random", client.fetchRandomTracks())
         try await expectSent("\(loved)&sortBy=Random", client.fetchRandomTracks(limit: 5, favoriteOnly: true))
         try await expectSent("Items?\(audio)&searchTerm=a%2Bb", client.searchTracks(query: "a+b"))
+        let sorted = "limit=200&recursive=true&searchTerm=a%2Bb&sortBy=SortName"
+        try await expectSent("Items?includeItemTypes=MusicAlbum&\(sorted)", client.searchAlbums(query: "a+b"))
+        try await expectSent("Items?\(audio)&sortBy=SortName", client.fetchAllTracks())
+        try await expectSent("\(loved)&sortBy=SortName", client.fetchAllTracks(favoriteOnly: true, limit: 5))
         try await expectSent("\(loved)&searchTerm=a", client.searchTracks(query: "a", favoriteOnly: true, limit: 5))
-
         let empty = FakeTransport(status: 204)
         try await makeClient(empty).logout()
         expectBodyless(empty.last, method: "POST")
@@ -368,15 +375,11 @@ struct JellyfinClientTests {
         let transport = FakeTransport(status: 200)
         let client = makeClient(transport, userID: nil)
         let calls: [() async throws -> Void] = [
-            { _ = try await client.fetchAlbums() },
-            { _ = try await client.fetchItem(id: "a") },
-            { _ = try await client.fetchTracks(inPlaylist: "a") },
-            { _ = try await client.fetchInstantMix(from: "a") },
+            { _ = try await client.fetchAlbums() }, { _ = try await client.fetchItem(id: "a") },
+            { _ = try await client.fetchTracks(inPlaylist: "a") }, { _ = try await client.fetchInstantMix(from: "a") },
             { try await client.setFavorite(true, itemID: "a") },
         ]
-        for (index, call) in calls.enumerated() {
-            await expectFailure("missingCredentials", "呼び出し \(index)", call)
-        }
+        for (index, call) in calls.enumerated() { await expectFailure("missingCredentials", "呼び出し \(index)", call) }
         expect(transport.count == 0, "未ログインのまま要求を送らない")
     }
 
@@ -391,10 +394,7 @@ struct JellyfinClientTests {
 
 // 最適化ビルドでも検証が消えないよう、`assert` を使わずに終了コードで失敗を伝える。
 private nonisolated func expect(_ condition: @autoclosure () -> Bool, _ message: String, line: UInt = #line) {
-    guard condition() else { fail(message, line: line) }
-}
-
-private nonisolated func fail(_ message: String, line: UInt) -> Never {
+    guard !condition() else { return }
     FileHandle.standardError.write(Data("JellyfinClientTests:\(line) failed: \(message)\n".utf8))
     exit(1)
 }

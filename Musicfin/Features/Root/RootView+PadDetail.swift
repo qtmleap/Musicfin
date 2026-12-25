@@ -116,7 +116,8 @@ extension RootView {
         case .playlists:
             NavigationStack(path: $libraryPath) { LibraryCollectionView(kind: .playlists) }
         case .playlist(let playlist):
-            NavigationStack(path: $libraryPath) { AlbumDetailView(album: playlist) }
+            // 別のプレイリストを選んだときに前の画面の状態を引き継がせない。
+            NavigationStack(path: $libraryPath) { AlbumDetailView(album: playlist).id(playlist.id) }
         }
     }
 }

@@ -38,6 +38,16 @@ extension LibraryStore {
             try await $0.searchTracks(query: query, favoriteOnly: favoriteOnly, limit: limit)
         }
     }
+
+    func searchAlbums(query: String, limit: Int = 200) async throws -> [MediaItem] {
+        try await fetchForCurrentAccount { try await $0.searchAlbums(query: query, limit: limit) }
+    }
+
+    func fetchAllTracks(favoriteOnly: Bool = false, limit: Int = 1000) async throws -> [MediaItem] {
+        try await fetchForCurrentAccount {
+            try await $0.fetchAllTracks(favoriteOnly: favoriteOnly, limit: limit)
+        }
+    }
 }
 
 extension LibraryStore {

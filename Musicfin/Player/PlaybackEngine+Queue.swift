@@ -57,6 +57,8 @@ extension PlaybackEngine {
             )
         else { return }
 
+        // 先に始まっていた曲の取得が後から終わっても、いま選ばれた曲を差し替えさせない。
+        beginAsyncPlaybackRequest()
         resumeAfterInterruption = false
         finishCurrentTrackSession()
         queueEntries = order.queue

@@ -128,18 +128,20 @@ struct NowPlayingView: View {
         .overlay(alignment: .top) {
             if UIDevice.current.userInterfaceIdiom == .pad { dismissalHeader }
         }
-        // 再生の失敗は開いている画面で伝える。iPad は上端の閉じる帯を塞がないように下げる。
-        .overlay(alignment: .top) {
-            if let error = player.playbackError {
-                PlaybackErrorBanner(
-                    message: error.message,
-                    onRetry: { player.retryCurrentTrack() },
-                    onDismiss: { player.clearPlaybackError() }
-                )
-                .padding(.horizontal, 16)
-                .padding(.top, UIDevice.current.userInterfaceIdiom == .pad ? 56 : 16)
+        // 再生とお気に入りの失敗は開いている画面で伝える。iPad は上端の閉じる帯を塞がないように下げる。
+        .modifier(
+            FavoriteErrorToast(topPadding: UIDevice.current.userInterfaceIdiom == .pad ? 48 : 8) {
+                if let error = player.playbackError {
+                    PlaybackErrorBanner(
+                        message: error.message,
+                        onRetry: { player.retryCurrentTrack() },
+                        onDismiss: { player.clearPlaybackError() }
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                }
             }
-        }
+        )
         // 地が常に暗い帯になったので、明るい外観の端末でも文字と記号は白のままにする（仕様 1.2 章）。
         // 個々の `.primary` / `.secondary` を白に置き換えて回らないのは、選択中の記号が地の色へ
         // 反転する `modeButton` のように、白の指定だけでは足りない組みがあるため。

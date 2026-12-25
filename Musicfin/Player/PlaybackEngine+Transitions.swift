@@ -8,8 +8,9 @@ extension PlaybackEngine {
     func loadCurrentTrack(shouldPlay: Bool, initialPosition: TimeInterval, keeping departed: DepartedItem? = nil) {
         finishCurrentTrackSession()
         invalidatePendingLoads()
-        // 曲を選び直した時点で、前の失敗に対する自動の再試行は意味を失う。
-        networkRecovery.reset()
+        // 曲を選び直した時点で、前の失敗に対する自動の再試行は意味を失う。前の曲の失敗が遅れて届きうる間は、
+        // その曲へ戻って再試行を際限なく繰り返さないよう、使った回数を残す。
+        if departed == nil { networkRecovery.reset() }
         // 空にするだけでは再生レートが残り、次に積んだ曲が意図に関係なく鳴り始める。必ず先に止める。
         driver.pause()
         clearDriver(keeping: departed)
@@ -39,7 +40,7 @@ extension PlaybackEngine {
                 // 解決中に別の曲へ切り替わっていたら、その失敗は今の曲とは関係がない。
                 guard let self, generation == loadGeneration else { return }
                 handleLoadFailure(
-                    message: error.localizedDescription, isNetworkFailure: Self.isNetworkFailure(error))
+                    message: error.localizedDescription, isNetworkFailure: TransientNetworkError.matches(error))
             }
         }
     }
@@ -163,7 +164,8 @@ extension PlaybackEngine {
         guard let active = activeHandle else { return }
         // 失敗した曲を飛ばして次曲が鳴るのを防ぐため、何よりも先に確かめる。
         if case .failed(let message)? = driver.itemStatus(for: active) {
-            handlePlaybackFailure(message: message)
+            handlePlaybackFailure(
+                message: message, isTransientNetworkError: driver.isTransientNetworkError(for: active))
             return
         }
 
@@ -286,20 +288,21 @@ extension PlaybackEngine {
         reconcileTrackTransition()
     }
 
-    func handleItemFailed(_ handle: UUID, message: String) {
+    func handleItemFailed(_ handle: UUID, message: String, isTransientNetworkError: Bool = false) {
         if handle == activeHandle {
-            handlePlaybackFailure(message: message)
+            handlePlaybackFailure(message: message, isTransientNetworkError: isTransientNetworkError)
         } else if handle == lookahead?.handle {
             discardLookahead()
             // 曲末で昇格を待っていた、または既に進んでいた場合は、ここで読み込み直す。
             reconcileTrackTransition()
         } else if handle == departedItem?.handle {
-            handleDepartedItemFailure(message: message)
+            handleDepartedItemFailure(message: message, isTransientNetworkError: isTransientNetworkError)
         }
     }
 
-    func handleItemFailedToPlayToEnd(_ handle: UUID, message: String) {
-        handleItemFailed(handle, message: message)
+    func handleDriverFailure(_ handle: UUID, message: String) {
+        handleItemFailed(
+            handle, message: message, isTransientNetworkError: driver.isTransientNetworkError(for: handle))
     }
 
     func handleTimeUpdate(_ handle: UUID, seconds: TimeInterval) {
@@ -311,7 +314,7 @@ extension PlaybackEngine {
         setCurrentTime(seconds)
         correctElapsedDrift()
         // 実際に音が進んだので、次に途切れたら新しい失敗として数え直す。
-        if actualState == .playing { networkRecovery.retries = 0 }
+        if actualState == .playing { networkRecovery.noteProgress(at: now()) }
         reporter?.progressIfNeeded(
             itemID: activeTrackID, position: seconds, isPaused: !isPlaying, repeatMode: repeatMode.reportValue)
     }

@@ -87,6 +87,7 @@ extension PlaybackEngineTests {
     }
 
     static func handlesInterruptions() async {
+        await withdrawsLateRetries()
         let rig = await Rig.playing(["A"])
         rig.session.onInterruptionBegan?()
         rig.session.onInterruptionBegan?()
@@ -112,6 +113,65 @@ extension PlaybackEngineTests {
         rig.session.onRouteUnavailable?()
         rig.session.onInterruptionEnded?(true)
         expect(rig.driver.rate == 0 && !rig.engine.isPlaying, "losing the output route must pause")
+    }
+
+    /// 失敗した曲の自動の再試行が始まった後でも、利用者の操作と割り込みを優先する。
+    private static func withdrawsLateRetries() async {
+        let withdrawals: [(name: String, state: PlaybackEngine.ActualState, act: (Rig) -> Void)] = [
+            ("pausing", .paused, { $0.engine.pause() }),
+            ("stopping", .idle, { $0.engine.stop() }),
+            ("losing the output", .paused, { $0.session.onRouteUnavailable?() }),
+            ("an interruption", .paused, { $0.session.onInterruptionBegan?() }),
+            ("skipping", .playing, { $0.engine.playNext() }),
+            (
+                "another account", .idle,
+                { $0.engine.configureDependencies(streamResolver: nil, reportingClient: nil, nowPlaying: nil) }
+            ),
+        ]
+        for (name, state, withdraw) in withdrawals {
+            let rig = await Rig.playing(["A", "B"])
+            rig.resolver.gated = ["A"]
+            cutConnection(rig)
+            expect(rig.engine.actualState == .loading, "the retry must be under way")
+            await rig.resolver.waitForRequest("A")
+            withdraw(rig)
+            rig.resolver.open()
+            await rig.settle()
+            expect(rig.engine.actualState == state, "\(name) must win over the retry: \(rig.engine.actualState)")
+            expect(rig.engine.isPlaying == (state == .playing), "\(name) must decide whether to play")
+            if state == .playing { expect(rig.engine.currentItem?.id == "B", "the chosen track must play") }
+        }
+
+        // 止めている曲の失敗は、つながっていても鳴らし直さない。
+        let paused = await Rig.playing(["A"])
+        paused.engine.pause()
+        cutConnection(paused)
+        await paused.settle()
+        expect(paused.engine.actualState == .failed && paused.driver.rate == 0, "a paused track must stay silent")
+    }
+
+    static func losesOutputWhileLoading() async {
+        let losses: [(Rig) -> Void] = [{ $0.session.onRouteUnavailable?() }, { $0.session.onInterruptionBegan?() }]
+        for lose in losses {
+            let loading = Rig()
+            loading.resolver.gated = ["A"]
+            loading.engine.play(items: tracks(["A"]))
+            lose(loading)
+            loading.resolver.open()
+            await loading.settle()
+            expect(loading.driver.rate == 0 && loading.session.activations == 0, "a lost output must cancel the start")
+
+            let seeking = Rig()
+            seeking.driver.holdsSeeks = true
+            seeking.resolver.gated = ["A"]
+            seeking.engine.play(items: tracks(["A"]))
+            seeking.engine.seek(to: 30)
+            seeking.resolver.open()
+            await seeking.settle()
+            lose(seeking)
+            seeking.driver.completeSeek()
+            expect(seeking.driver.rate == 0 && seeking.session.activations == 0, "the initial seek must not start it")
+        }
     }
 
     static func restoresDuplicatedTracks() async {
@@ -140,7 +200,39 @@ extension PlaybackEngineTests {
         expect(rig.driver.tracked.isEmpty && rig.engine.currentItem == nil, "stopping must release everything")
     }
 
+    /// 曲を集めている間に利用者が別の操作をしたら、遅れて届いた曲で上書きしない。
+    private static func invalidatesStalePlaybackRequests() async {
+        let account = PlaybackAccount(serverURL: URL(filePath: "/server"), userID: "a")
+        let other = PlaybackAccount(serverURL: URL(filePath: "/server"), userID: "b")
+        func configure(_ rig: Rig, _ account: PlaybackAccount) {
+            rig.engine.configureDependencies(
+                account: account, streamResolver: rig.resolver, reportingClient: rig.client, nowPlaying: rig.sink)
+        }
+        let actions: [(name: String, keeps: Bool, act: (Rig) -> Void)] = [
+            ("another request", false, { _ = $0.engine.beginAsyncPlaybackRequest() }),
+            ("playing other tracks", false, { $0.engine.play(items: tracks(["B"])) }),
+            ("shuffling other tracks", false, { $0.engine.play(items: tracks(["B", "C"]), shuffled: true) }),
+            ("stopping", false, { $0.engine.stop() }),
+            ("another account", false, { configure($0, other) }),
+            ("renewing the token", true, { configure($0, account) }),
+            ("pausing", true, { $0.engine.pause() }),
+            ("queueing", true, { $0.engine.appendToQueue(tracks(["B"])) }),
+            ("playing nothing", true, { $0.engine.play(items: []) }),
+        ]
+        for (name, keeps, act) in actions {
+            let rig = Rig(account: account)
+            rig.engine.play(items: tracks(["A"]))
+            await rig.settle()
+            let token = rig.engine.beginAsyncPlaybackRequest()
+            expect(rig.engine.isCurrentPlaybackRequest(token), "a new request must be current")
+            act(rig)
+            await rig.settle()
+            expect(rig.engine.isCurrentPlaybackRequest(token) == keeps, "\(name): the request's validity")
+        }
+    }
+
     static func stopsWhenSignedOut() async {
+        await invalidatesStalePlaybackRequests()
         let rig = await Rig.playing(["A"])
         rig.driver.tick(7)
         let reporter = rig.engine.reporter

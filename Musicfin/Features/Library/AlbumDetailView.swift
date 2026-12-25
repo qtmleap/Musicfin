@@ -84,7 +84,13 @@ struct AlbumDetailView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarContent(foreground: colors.foreground) }
-        .task { await load() }
+        // iPad のサイドバーは同じ画面のまま対象だけが替わるので、前の曲を消してから読み直す。
+        .task(id: album.id) {
+            tracks = []
+            isLoading = true
+            loadError = nil
+            await load()
+        }
         .prefetchArtwork(isPlaylist ? tracks : [], size: Self.playlistArtworkSize)
     }
 
@@ -242,8 +248,9 @@ struct AlbumDetailView: View {
                 }
             } label: {
                 if #available(iOS 26, *) {
-                    // ガラスが戻るボタンと同じ色を選ぶので、指定しない。
+                    // 指定しないと全体の tint のピンクを継ぎ、戻るボタンより大幅に読みにくくなる。
                     Image(systemName: "ellipsis")
+                        .foregroundStyle(Color.primary)
                 } else {
                     // ツールバーの記号はアクセント色にしない（仕様 1.1 章）。
                     // ガラスが無い旧 OS は地の上に直接描くので、前景色を渡す（仕様 1.2 章）。
@@ -251,6 +258,7 @@ struct AlbumDetailView: View {
                         .foregroundStyle(foreground)
                 }
             }
+            .tint(.primary)
             .accessibilityLabel(
                 isPlaylist ? String(localized: "プレイリストの操作") : String(localized: "アルバムの操作")
             )
@@ -262,7 +270,10 @@ struct AlbumDetailView: View {
         loadError = nil
         isLoading = tracks.isEmpty
         do {
-            tracks = try await library.fetchTracks(for: album)
+            let fetched = try await library.fetchTracks(for: album)
+            // 切り替え前の一覧の応答が後から届いても、次の一覧へ混ぜない。
+            guard !Task.isCancelled else { return }
+            tracks = fetched
         } catch {
             // 画面を離れた取消は失敗ではない。次に現れたときに取り直す。
             guard !Task.isCancelled, !(error is CancellationError) else { return }

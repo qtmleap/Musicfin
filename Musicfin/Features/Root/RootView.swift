@@ -126,7 +126,8 @@ struct RootView: View {
         .tint(.pink)
         .environment(catalog)
         // 失敗すると表示が黙って元へ戻るので、どの画面で切り替えても理由が見える場所で知らせる。
-        .modifier(FavoriteErrorToast())
+        // フルプレイヤーは全面を覆うので、開いている間の表示はそちらに任せる。
+        .modifier(FavoriteErrorToast(isActive: !showsPlayer) {})
         // iPad は参照どおり sidebar を含む全窓を覆う。fitted sheet へ戻すと左右の構成が残ってしまう。
         // capture list で読まないと、開く直前に書いた面が cover の中へ古い値のまま届くことがある。
         .fullScreenCover(isPresented: padPlayerPresented) { [playerInitialMode] in
@@ -254,33 +255,45 @@ struct RootView: View {
 }
 
 /// お気に入りの更新失敗を知らせる浮き表示。重ねて出すので、下の画面の配置は動かない。
-private struct FavoriteErrorToast: ViewModifier {
+struct FavoriteErrorToast<Banner: View>: ViewModifier {
+    /// 同時に 2 か所が受け持つと読み上げと消去が重なるので、手前の 1 か所だけを有効にする。
+    var isActive = true
+    var topPadding: CGFloat = 0
+    /// 同じ上端に出る帯は、この表示と重ならないように上へ並べる。
+    @ViewBuilder var banner: Banner
+
     @Environment(LibraryStore.self) private var library
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var message: String? { isActive ? library.favoriteErrorMessage : nil }
 
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .top) {
-                ZStack {
-                    if let message = library.favoriteErrorMessage {
-                        Label(message, systemImage: "exclamationmark.circle.fill")
-                            .font(.footnote)
-                            .lineLimit(2)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(.ultraThinMaterial, in: .capsule)
-                            .padding(.horizontal, 24)
-                            .padding(.top, 8)
-                            .transition(.opacity)
-                            .accessibilityIdentifier("favorite.error-toast")
+                VStack(spacing: 0) {
+                    banner
+                    ZStack {
+                        if let message {
+                            Label(message, systemImage: "exclamationmark.circle.fill")
+                                .font(.footnote)
+                                .lineLimit(2)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(.ultraThinMaterial, in: .capsule)
+                                .padding(.horizontal, 24)
+                                .padding(.top, 8)
+                                .transition(.opacity)
+                                .accessibilityIdentifier("favorite.error-toast")
+                        }
                     }
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: message)
+                    // 出ている間も下の navigation bar は操作できるようにする。
+                    .allowsHitTesting(false)
                 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: library.favoriteErrorMessage)
-                // 出ている間も下の navigation bar は操作できるようにする。
-                .allowsHitTesting(false)
+                .padding(.top, topPadding)
             }
-            .task(id: library.favoriteErrorMessage) {
-                guard let message = library.favoriteErrorMessage else { return }
+            .task(id: message) {
+                guard let message else { return }
                 // 数秒で消える表示は VoiceOver の焦点が届かないので、読み上げは自分で送る。
                 AccessibilityNotification.Announcement(message).post()
                 try? await Task.sleep(for: .seconds(3))

@@ -10,7 +10,9 @@ struct FavoriteTracksView: View {
     @Environment(PlaybackEngine.self) private var player
     @State private var query = ""
     @State private var search = ServerTrackSearch()
-    @State private var isPreparingShuffle = false
+    @State private var searchError: String?
+    @State private var searchAttempt = 0
+    @State private var isPreparing = false
 
     /// サーバー全体から探したり混ぜたりできるのはお気に入りだけ。再生履歴は読み込んだ範囲で扱う。
     private var isFavorites: Bool { feed == .favoriteTracks }
@@ -32,11 +34,11 @@ struct FavoriteTracksView: View {
         List {
             if !source.isEmpty || !tracks.isEmpty {
                 TrackListActions(
-                    play: { player.play(items: tracks, startingAt: 0) },
-                    shuffle: { shuffle() },
+                    play: { playAll(shuffled: false) },
+                    shuffle: { playAll(shuffled: true) },
                     listInsets: horizontalMargin
                 )
-                .disabled(tracks.isEmpty || isPreparingShuffle)
+                .disabled(tracks.isEmpty || isPreparing)
             }
 
             ForEach(tracks) { track in
@@ -101,7 +103,10 @@ struct FavoriteTracksView: View {
         .librarySearchable(text: $query, prompt: "検索", horizontalMargin: horizontalMargin)
         .libraryNavigationMargins(horizontalMargin)
         .overlay {
-            if tracks.isEmpty, isFavorites, search.isPending(query) {
+            if tracks.isEmpty, isFavorites, let searchError {
+                // 取れなかったことを「該当なし」と伝えない。
+                LoadErrorView(message: searchError) { searchAttempt += 1 }
+            } else if tracks.isEmpty, isFavorites, search.isPending(query) {
                 ProgressView()
             } else if !source.isEmpty, tracks.isEmpty {
                 ContentUnavailableView.search(text: query)
@@ -120,34 +125,43 @@ struct FavoriteTracksView: View {
             }
         }
         .task { await library.loadHome() }
-        .task(id: query) {
-            guard isFavorites else { return }
-            let found = await ServerTrackSearch.load(query: query) {
-                try await library.searchTracks(query: $0, favoriteOnly: true)
-            }
-            if let found { search = found }
+        .serverSearch(
+            query: isFavorites ? query : "", attempt: searchAttempt, result: $search, errorMessage: $searchError
+        ) {
+            try await library.searchTracks(query: $0, favoriteOnly: true)
         }
         .refreshable { await library.loadHome(force: true) }
     }
 
-    private func shuffle() {
+    private func playAll(shuffled: Bool) {
         let displayed = tracks
+        // 絞り込み中は見えている結果、再生履歴は読み込んだ範囲だけを対象にする。
         guard isFavorites, ServerTrackSearch.term(for: query).isEmpty else {
-            player.play(items: displayed, shuffled: true)
+            player.play(items: displayed, startingAt: shuffled ? nil : 0, shuffled: shuffled)
             return
         }
-        isPreparingShuffle = true
+        let token = player.beginAsyncPlaybackRequest()
+        isPreparing = true
         Task {
-            defer { isPreparingShuffle = false }
-            var drawn: [MediaItem] = []
+            defer { isPreparing = false }
+            var fetched: [MediaItem] = []
             do {
-                drawn = try await library.fetchRandomTracks(favoriteOnly: true)
+                if shuffled {
+                    fetched = try await library.fetchRandomTracks(favoriteOnly: true)
+                } else {
+                    fetched = try await library.fetchAllTracks(favoriteOnly: true)
+                }
             } catch is CancellationError {
                 return
             } catch {
                 // 通信できないときは、下で読み込み済みの分を使う。
             }
-            player.play(items: drawn.isEmpty ? displayed : drawn, shuffled: true)
+            // 待つ間に別の曲を選んだりログアウトしたりしたら、古い要求で上書きしない。
+            guard player.isCurrentPlaybackRequest(token) else { return }
+            // 取得の後に解除した曲は混ぜない。
+            fetched = fetched.filter { library.isFavorite(for: $0) }
+            let items = fetched.isEmpty ? displayed : fetched
+            player.play(items: items, startingAt: shuffled ? nil : 0, shuffled: shuffled)
         }
     }
 }

@@ -104,6 +104,9 @@ final class PlaybackEngine {
     @ObservationIgnored var loadTask: Task<Void, Never>?
     @ObservationIgnored var lookaheadTask: Task<Void, Never>?
 
+    /// 再生する曲を取りに行っている間に別の再生や停止が選ばれたら、遅れて届いた曲で上書きさせないための世代番号。
+    @ObservationIgnored private var playbackRequestGeneration: UInt64 = 0
+
     @ObservationIgnored var seekGeneration = 0
     @ObservationIgnored var pendingSeekGeneration: Int?
     /// シークの完了を待って再生を始めるか。再生中の通常のシークと区別し、余計な再開報告を避ける。
@@ -143,8 +146,8 @@ final class PlaybackEngine {
 
         driver.onCurrentItemChange = { [weak self] _ in self?.reconcileTrackTransition() }
         driver.onItemDidPlayToEnd = { [weak self] in self?.handleItemDidPlayToEnd($0) }
-        driver.onItemFailed = { [weak self] in self?.handleItemFailed($0, message: $1) }
-        driver.onItemFailedToPlayToEnd = { [weak self] in self?.handleItemFailedToPlayToEnd($0, message: $1) }
+        driver.onItemFailed = { [weak self] in self?.handleDriverFailure($0, message: $1) }
+        driver.onItemFailedToPlayToEnd = { [weak self] in self?.handleDriverFailure($0, message: $1) }
         driver.onTimeUpdate = { [weak self] in self?.handleTimeUpdate($0, seconds: $1) }
         driver.onTimeControlStateChange = { [weak self] in self?.handleTimeControlStateChange($0) }
 
@@ -189,6 +192,7 @@ final class PlaybackEngine {
             }
             return
         }
+        // 停止は曲の取得中の再生要求も無効にするので、旧アカウントの曲が後から鳴り出すこともない。
         // 閉じた後は報告できないので、旧サーバーに残る再生セッションを先に終わらせる。
         stop()
         reporter?.close()
@@ -214,6 +218,18 @@ final class PlaybackEngine {
     func flushReporter() async {
         await reporter?.flush()
     }
+
+    // MARK: - 非同期の再生要求
+
+    /// 曲を取りに行く前に呼び、届いたら `isCurrentPlaybackRequest` で確かめてから再生する。
+    @discardableResult
+    func beginAsyncPlaybackRequest() -> UInt64 {
+        playbackRequestGeneration &+= 1
+        return playbackRequestGeneration
+    }
+
+    /// 取得を始めてから、利用者が別の再生や停止を選んでいないか。
+    func isCurrentPlaybackRequest(_ token: UInt64) -> Bool { token == playbackRequestGeneration }
 
     // MARK: - トランスポート操作
 
@@ -258,6 +274,7 @@ final class PlaybackEngine {
     func toggle() { isPlaying ? pause() : play() }
 
     func stop() {
+        beginAsyncPlaybackRequest()
         finishCurrentTrackSession()
         invalidatePendingLoads()
         networkRecovery.reset()

@@ -125,9 +125,7 @@ nonisolated extension StubJellyfinServer {
         if let term = query["searchterm"] {
             if shouldFailSearch { return .empty(500) }
             let candidates = library.tracksByName + library.albumsByName + library.artists + library.playlists
-            return page(
-                candidates.filter { kinds.contains($0.kind) && $0.name.localizedCaseInsensitiveContains(term) },
-                query: query)
+            return page(candidates.filter { kinds.contains($0.kind) && matches($0, term: term) }, query: query)
         }
         if let parent = query["parentid"] {
             return page(library.tracksByContainer[parent] ?? [], query: query)
@@ -157,6 +155,12 @@ nonisolated extension StubJellyfinServer {
             return page(isNewestFirst ? library.albums.reversed() : library.albumsByName, query: query)
         }
         return page(kinds == [.playlist] ? library.playlists : [], query: query)
+    }
+
+    /// アルバムだけは演者の名前でも見つかる。他の種別まで広げると、演者の名前で全曲が並んでしまう。
+    private func matches(_ item: StubItem, term: String) -> Bool {
+        item.name.localizedCaseInsensitiveContains(term)
+            || (item.kind == .album && item.artist.localizedCaseInsensitiveContains(term))
     }
 
     private func albums(inGenre genreID: String, kinds: Set<StubItem.Kind>) -> [StubItem] {

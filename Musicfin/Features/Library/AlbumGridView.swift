@@ -23,6 +23,9 @@ struct AlbumGridView: View {
     @State private var isPreparing = false
     @State private var genreAlbums: [MediaItem]?
     @State private var genreError: String?
+    @State private var search = ServerTrackSearch()
+    @State private var searchError: String?
+    @State private var searchAttempt = 0
 
     private var activeFeed: LibraryFeed? { isTabRoot ? .recentlyAdded : feed }
     private var source: [MediaItem] {
@@ -32,6 +35,11 @@ struct AlbumGridView: View {
     }
     /// ライブラリ全体を出している。読み込み済みのページは一部でしかない。
     private var browsesCatalog: Bool { activeFeed == nil && albums == nil && genreID == nil }
+    /// カタログと最近追加はライブラリ全体を一部だけ読んでいるので、絞り込みにサーバー検索を足す。
+    /// 渡された一覧・ジャンル・再生履歴の枠は範囲が決まっていて、全体を引くと範囲外が混ざる。
+    private var searchesServer: Bool {
+        albums == nil && genreID == nil && (activeFeed == nil || activeFeed == .recentlyAdded)
+    }
     private var showsRecentlyAdded: Bool { activeFeed == .recentlyAdded }
     private var sortOptions: [LibrarySort] {
         showsRecentlyAdded ? [.recentlyAdded, .title, .artist, .year] : [.title, .artist, .year]
@@ -40,7 +48,8 @@ struct AlbumGridView: View {
         Binding(get: { order ?? (showsRecentlyAdded ? .recentlyAdded : .title) }, set: { order = $0 })
     }
     private var items: [MediaItem] {
-        let filtered = source.matching(query)
+        let local = source.matching(query)
+        let filtered = searchesServer ? search.merged(local, query: query) : local
         if let order { return order.sort(filtered) }
         return activeFeed == nil ? LibrarySort.title.sort(filtered) : filtered
     }
@@ -103,6 +112,11 @@ struct AlbumGridView: View {
         }
         .tabNavigationTitle(Text(title), isEnabled: isTabRoot)
         .task(id: genreID) { await loadGenre() }
+        .serverSearch(
+            query: searchesServer ? query : "", attempt: searchAttempt, result: $search, errorMessage: $searchError
+        ) {
+            try await library.searchAlbums(query: $0)
+        }
     }
 
     private var phoneGrid: some View {
@@ -201,7 +215,14 @@ struct AlbumGridView: View {
                 ProgressView()
             }
         } else if items.isEmpty, !query.isEmpty {
-            ContentUnavailableView.search(text: query)
+            if searchesServer, let searchError {
+                // 取れなかったことを「該当なし」と伝えない。
+                LoadErrorView(message: searchError) { searchAttempt += 1 }
+            } else if searchesServer, search.isPending(query) {
+                ProgressView()
+            } else {
+                ContentUnavailableView.search(text: query)
+            }
         } else if items.isEmpty, albums != nil || genreID != nil || catalog.isComplete {
             ContentUnavailableView("アルバムがありません", systemImage: "square.stack")
         }
@@ -212,6 +233,7 @@ struct AlbumGridView: View {
         let albums = items
         // 全体を混ぜるときは読み込み済みのページに限らず、サーバーに全曲から選ばせる。
         let drawsFromServer = shuffled && browsesCatalog && query.isEmpty
+        let token = player.beginAsyncPlaybackRequest()
         isPreparing = true
         Task {
             defer { isPreparing = false }
@@ -226,7 +248,8 @@ struct AlbumGridView: View {
                 }
             }
             if tracks.isEmpty { tracks = await library.tracks(forAll: albums) }
-            guard !tracks.isEmpty else { return }
+            // 集める間に別の曲を選んだりログアウトしたりしたら、古い要求で上書きしない。
+            guard !tracks.isEmpty, player.isCurrentPlaybackRequest(token) else { return }
             player.play(items: tracks, shuffled: shuffled)
         }
     }
