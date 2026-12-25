@@ -22,28 +22,19 @@ struct ArtistDetailView: View {
     }
 
     private var singlesAndEPs: [MediaItem] {
-        albums.filter(isSingleOrEP)
+        albums.filter(ArtistReleaseClassifier.isSingleOrEP)
     }
 
     private var fullAlbums: [MediaItem] {
-        albums.filter { !isSingleOrEP($0) }
+        albums.filter { !ArtistReleaseClassifier.isSingleOrEP($0) }
     }
 
     private var artistPlaylists: [MediaItem] {
-        library.playlists.filter { item in
-            itemReferencesArtist(item)
-                || item.displayName.localizedCaseInsensitiveContains(artist.displayName)
-                || item.overview?.localizedCaseInsensitiveContains(artist.displayName) == true
-        }
+        ArtistReleaseClassifier.playlists(library.playlists, for: artist)
     }
 
     private var similarArtists: [MediaItem] {
-        let genres = Set((artist.genres ?? []).map(normalizedMetadata))
-        guard !genres.isEmpty else { return [] }
-        return library.artists.filter { candidate in
-            candidate.id != artist.id
-                && !genres.isDisjoint(with: Set((candidate.genres ?? []).map(normalizedMetadata)))
-        }
+        ArtistReleaseClassifier.similarArtists(to: artist, in: library.artists)
     }
 
     var body: some View {
@@ -286,28 +277,6 @@ struct ArtistDetailView: View {
         }
     }
 
-    private func isSingleOrEP(_ album: MediaItem) -> Bool {
-        let name = normalizedMetadata(album.displayName)
-        let hasReleaseSuffix =
-            name.hasSuffix(" single") || name.hasSuffix("-single") || name.hasSuffix(" ep")
-            || name.hasSuffix("-ep") || name.contains(" single ") || name.contains(" ep ")
-        return hasReleaseSuffix || (album.childCount.map { $0 <= 3 } ?? false)
-    }
-
-    private func itemReferencesArtist(_ item: MediaItem) -> Bool {
-        item.artistItems?.contains { $0.id == artist.id } == true
-            || item.albumArtists?.contains { $0.id == artist.id } == true
-            || item.artists?.contains {
-                normalizedMetadata($0) == normalizedMetadata(artist.displayName)
-            } == true
-            || item.albumArtist.map(normalizedMetadata) == normalizedMetadata(artist.displayName)
-    }
-
-    private func normalizedMetadata(_ value: String) -> String {
-        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     private func load() async {
         async let fetchedAlbums = library.albums(byArtist: artist)
         // iPad は compact 幅で生成されたあとに split view が展開し得るため、初期 size class では省かない。
@@ -317,14 +286,8 @@ struct ArtistDetailView: View {
         }
         albums = await fetchedAlbums
         // 専用の全曲APIを増やさず、表示に必要なアルバム取得結果から再生キューを組み立てる。
-        tracks = await withTaskGroup(of: [MediaItem].self, returning: [MediaItem].self) { group in
-            for album in albums {
-                group.addTask { await library.tracks(for: album) }
-            }
-            var result: [MediaItem] = []
-            for await albumTracks in group { result.append(contentsOf: albumTracks) }
-            return result
-        }
+        // 完了順につなぐと開くたびに曲順が変わるので、並びを保つ経路に任せる。
+        tracks = await library.tracks(forAll: albums)
         isLoading = false
     }
 }

@@ -218,8 +218,13 @@ struct SearchView: View {
                 ProgressView("検索中…")
             } else if let errorMessage {
                 LoadErrorView(message: errorMessage) { retryGeneration += 1 }
+                    // 再試行ボタンを個別の要素に残したまま、状態の帯を識別できるようにする。
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("search.error")
             } else if results.isEmpty {
                 ContentUnavailableView.search(text: term)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("search.empty")
             }
         }
     }

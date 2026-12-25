@@ -1,14 +1,6 @@
 import Foundation
 
 nonisolated extension JellyfinClient {
-    /// プレイリスト取得専用のセッション。共通セッションは `Accept: application/json` を付けるので使わない。
-    private static let playlistSession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 20
-        config.waitsForConnectivity = true
-        return URLSession(configuration: config)
-    }()
-
     private static let hlsMIMETypes: Set<String> = [
         "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl",
     ]
@@ -28,25 +20,10 @@ nonisolated extension JellyfinClient {
         var request = URLRequest(url: url)
         request.setValue("application/vnd.apple.mpegurl, */*", forHTTPHeaderField: "Accept")
 
-        // 直接再生だと応答本体は音声ファイルそのものなので、ヘッダーを見た時点で読むのをやめる。
-        let bytes: URLSession.AsyncBytes
-        let response: URLResponse
-        do {
-            (bytes, response) = try await Self.playlistSession.bytes(for: request)
-        } catch {
-            return url
-        }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-            let mimeType = http.mimeType?.lowercased(), Self.hlsMIMETypes.contains(mimeType)
+        guard
+            let playlist = try? await transport.playlistLines(for: request, acceptingMIMETypes: Self.hlsMIMETypes)
         else { return url }
-
-        var lines: [String] = []
-        do {
-            for try await line in bytes.lines { lines.append(line) }
-        } catch {
-            return url
-        }
-        return Self.variantURL(inMasterPlaylist: lines, relativeTo: http.url ?? url) ?? url
+        return Self.variantURL(inMasterPlaylist: playlist.lines, relativeTo: playlist.response.url ?? url) ?? url
     }
 
     /// マスタープレイリストから最初のバリアントの絶対 URL を取り出す。メディアプレイリストなら nil。

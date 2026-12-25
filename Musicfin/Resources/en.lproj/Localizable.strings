@@ -148,6 +148,7 @@
 "最近再生した曲がありません" = "No Recently Played Songs";
 
 /* 再生エラーと、実機比較用の切り替え */
+"ログイン情報を保存できませんでした。もう一度お試しください。" = "Couldn’t save your sign-in information. Please try again.";
 "再生できませんでした" = "Couldn’t Play";
 "エラーを閉じる" = "Dismiss Error";
 "プレイヤー" = "Player";

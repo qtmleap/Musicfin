@@ -5,45 +5,6 @@ enum LibraryRoute: Hashable {
     case albums, artists, playlists, songs, favorites, genres
 }
 
-/// 一覧の並べ替え。Jellyfin へ再問い合わせせず、取得済みの一覧をその場で並べ替える。
-enum LibrarySort: Hashable {
-    case title, artist, year
-
-    var label: String {
-        switch self {
-        case .title: String(localized: "タイトル")
-        case .artist: String(localized: "アーティスト")
-        case .year: String(localized: "リリース年")
-        }
-    }
-
-    func sort(_ items: [MediaItem]) -> [MediaItem] {
-        switch self {
-        case .title:
-            items.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
-        case .artist:
-            items.sorted {
-                let left = $0.albumArtist ?? $0.displayArtist ?? ""
-                let right = $1.albumArtist ?? $1.displayArtist ?? ""
-                if left == right {
-                    return $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending
-                }
-                return left.localizedStandardCompare(right) == .orderedAscending
-            }
-        case .year:
-            // 年が無い項目を上へ出さないよう、未設定は最後にまとめる。
-            items.sorted {
-                let left = $0.productionYear ?? Int.min
-                let right = $1.productionYear ?? Int.min
-                if left == right {
-                    return $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending
-                }
-                return left > right
-            }
-        }
-    }
-}
-
 /// 並べ替えメニュー。Apple Music と同じく右上に置き、現在の並びに印を付ける。
 struct LibrarySortMenu: ToolbarContent {
     @Binding var order: LibrarySort
@@ -65,18 +26,6 @@ struct LibrarySortMenu: ToolbarContent {
                     .foregroundStyle(Color.primary)
             }
             .accessibilityLabel("並べ替え")
-        }
-    }
-}
-
-extension [MediaItem] {
-    /// 一覧内の絞り込み。作品名とアーティスト名のどちらでも引けるようにする。
-    func matching(_ query: String) -> [MediaItem] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return self }
-        return filter { item in
-            let fields = [item.displayName, item.albumArtist ?? "", item.displayArtist ?? ""]
-            return fields.contains { $0.localizedStandardContains(trimmed) }
         }
     }
 }
@@ -620,7 +569,8 @@ struct LibraryCollectionView: View {
             }
         }
         .task { await load() }
-        .refreshable { await load() }
+        // 引き下げは取り直しの意思表示なので、取得済みでも読み直す。
+        .refreshable { await load(force: true) }
     }
 
     private func playlistSubtitle(_ item: MediaItem) -> String? {
@@ -628,9 +578,13 @@ struct LibraryCollectionView: View {
         return String(localized: "\(count) 曲")
     }
 
-    private func load() async {
+    private func load(force: Bool = false) async {
         isLoading = true
-        if kind == .artists { await library.loadArtists() } else { await library.loadPlaylists() }
+        if kind == .artists {
+            await library.loadArtists(force: force)
+        } else {
+            await library.loadPlaylists(force: force)
+        }
         isLoading = false
     }
 }
@@ -649,25 +603,7 @@ struct SongsView: View {
         UIDevice.current.userInterfaceIdiom == .pad ? 34.5 : 20
     }
 
-    /// 並べ替えの基準（曲一覧はタイトル順）どおりに頭文字でまとめる。
-    /// 並びは `tracks` で既に整っているので、ここでは出現順にまとめるだけでよい。
-    private var sections: [(key: String, tracks: [MediaItem])] {
-        var order: [String] = []
-        var buckets: [String: [MediaItem]] = [:]
-        for track in tracks {
-            let key = Self.sectionKey(for: track.displayName)
-            if buckets[key] == nil { order.append(key) }
-            buckets[key, default: []].append(track)
-        }
-        return order.map { ($0, buckets[$0] ?? []) }
-    }
-
-    /// 数字と記号は Apple Music と同じく «#» にまとめる。読み仮名が無いので、
-    /// 英字以外の文字はその文字自体を見出しにする。
-    private static func sectionKey(for name: String) -> String {
-        guard let first = name.first, first.isLetter else { return "#" }
-        return String(first).uppercased()
-    }
+    private var sections: [(key: String, tracks: [MediaItem])] { LibrarySectionIndex.sections(from: tracks) }
 
     var body: some View {
         ScrollViewReader { proxy in

@@ -27,7 +27,12 @@ struct PlaybackEngineTests {
         await losesOutputWhileLoading()
         await keepsPlayingForSameAccount()
         await stopsForDifferentAccount()
+        await selectsQualityByNetworkPath()
+        await forwardsRemoteCommands()
+        await updatesNowPlayingSinkAccurately()
+        await wrapsPreviousTrackWhenRepeatAll()
         print("PlaybackEngine: transitions, failures, loading, seeking, queue edits, interruptions and reports passed")
+        print("PlaybackEngine: stream quality, remote commands and now playing updates passed")
     }
 
     private static func repeatsSingleTrack() async {
@@ -669,6 +674,153 @@ struct PlaybackEngineTests {
         expect(playing.client.events == ["start A 0", "stop A 9"], "an audible session must end on the old server")
     }
 
+    // MARK: - 回線別の音質
+
+    private static func selectsQualityByNetworkPath() async {
+        let unconfigured = Rig()
+        expect(unconfigured.network.started, "the engine must start watching the network path")
+        unconfigured.network.setCellular(true)
+        unconfigured.engine.play(items: tracks(["A", "B"]))
+        await unconfigured.settle()
+        expect(
+            unconfigured.resolver.takeQualities() == ["A high", "B high"],
+            "missing settings must fall back to high quality on any path")
+
+        // 検証の失敗は `exit` で抜けて後始末が走らないので、利用者の設定には初めから触れない。
+        let suite = FileManager.default.temporaryDirectory.path + "/musicfin-playback-engine-tests-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            expect(false, "the temporary defaults must be available")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = PlaybackSettings(defaults: defaults)
+        // 未注入時の既定と取り違えないよう、どちらも .high 以外にする。
+        settings.wifiQuality = .lossless
+        settings.cellularQuality = .saver
+
+        let rig = Rig()
+        rig.engine.configure(settings: settings)
+        rig.engine.play(items: tracks(["A", "B", "C", "D"]))
+        await rig.settle()
+        expect(rig.resolver.takeQualities() == ["A lossless", "B lossless"], "Wi-Fi must use its own quality")
+
+        rig.driver.calls = []
+        rig.network.setCellular(true)
+        await rig.settle()
+        expect(
+            rig.resolver.takeQualities().isEmpty && rig.driver.calls.isEmpty && rig.driver.ids == ["A", "B"],
+            "a path change must not replace the audible or queued tracks")
+        rig.driver.end()
+        rig.driver.advance()
+        await rig.settle()
+        expect(rig.driver.ids == ["B", "C"], "the queued track must still be promoted")
+        expect(rig.resolver.takeQualities() == ["C saver"], "the next lookahead must use the cellular quality")
+        rig.engine.playNext()
+        await rig.settle()
+        expect(rig.resolver.takeQualities() == ["C saver", "D saver"], "a new load must use the cellular quality")
+
+        rig.network.setCellular(false)
+        rig.engine.play(at: 0)
+        await rig.settle()
+        expect(rig.resolver.takeQualities() == ["A lossless", "B lossless"], "returning to Wi-Fi must restore quality")
+    }
+
+    // MARK: - ロック画面との連携
+
+    private static func forwardsRemoteCommands() async {
+        let rig = await Rig.playing(["A", "B", "C"])
+        let commands = rig.engine.makeRemoteCommands()
+        commands.pause()
+        expect(!rig.engine.isPlaying && rig.driver.rate == 0, "pause must reach the engine")
+        commands.pause()
+        expect(!rig.engine.isPlaying, "pause must not act as a toggle")
+        commands.play()
+        expect(rig.engine.isPlaying && rig.driver.rate == 1, "play must reach the engine")
+        commands.play()
+        expect(rig.engine.isPlaying, "play must not act as a toggle")
+        commands.toggle()
+        expect(!rig.engine.isPlaying && rig.driver.rate == 0, "toggle must pause a playing track")
+        commands.toggle()
+        expect(rig.engine.isPlaying && rig.driver.rate == 1, "toggle must resume a paused track")
+        commands.seek(42)
+        expect(
+            rig.driver.calls.last == "seek 42" && rig.engine.currentTime == 42, "seek must carry the chosen position")
+        commands.next()
+        await rig.settle()
+        expect(rig.engine.currentIndex == 1 && rig.driver.ids == ["B", "C"], "next must advance one track")
+        commands.previous()
+        await rig.settle()
+        expect(rig.engine.currentIndex == 0 && rig.driver.ids == ["A", "B"], "previous must go back one track")
+
+        // コマンドはエンジンが持つ NowPlayingCenter に渡るので、エンジンを強く捕捉すると循環する。
+        weak var released: PlaybackEngine?
+        let orphaned: PlaybackRemoteCommands
+        do {
+            let engine = PlaybackEngine(driver: FakePlaybackQueueDriver(), audioSession: FakeAudioSession())
+            released = engine
+            orphaned = engine.makeRemoteCommands()
+        }
+        expect(released == nil, "the commands must not retain the engine")
+        orphaned.play()
+    }
+
+    private static func updatesNowPlayingSinkAccurately() async {
+        let rig = await Rig.playing(["A", "B"])
+        let sink = rig.sink
+        expect(sink.takeUpdates() == [.init("A", isPlaying: true, position: 0)], "starting must publish the track")
+        rig.driver.tick(5)
+        expect(sink.takeElapsed() == [.init(position: 5, isPlaying: true)], "a tick must publish the elapsed time")
+        expect(sink.takeUpdates().isEmpty, "a tick must not rebuild the whole information")
+
+        rig.engine.pause()
+        expect(sink.takeUpdates() == [.init("A", isPlaying: false, position: 5)], "pausing must keep the position")
+        rig.driver.tick(6)
+        expect(sink.takeElapsed().isEmpty, "a paused track must not advance")
+        rig.engine.seek(to: 42)
+        expect(sink.takeUpdates() == [.init("A", isPlaying: false, position: 42)], "seeking must publish the target")
+        rig.engine.seek(to: 500)
+        expect(sink.takeUpdates() == [.init("A", isPlaying: false, position: 100)], "a seek must stay in the track")
+        rig.engine.seek(to: 42)
+        rig.engine.play()
+        expect(sink.takeUpdates().last == .init("A", isPlaying: true, position: 42), "resuming must publish the rate")
+
+        rig.driver.end()
+        rig.driver.advance()
+        await rig.settle()
+        expect(sink.takeUpdates() == [.init("B", isPlaying: true, position: 0)], "the next track must be published")
+        rig.driver.tick(3)
+        expect(sink.takeElapsed() == [.init(position: 3, isPlaying: true)], "the next track must keep ticking")
+        rig.driver.end()
+        rig.driver.advance()
+        expect(
+            sink.takeUpdates() == [.init("B", isPlaying: false, position: 100)], "the queue end must publish a stop")
+
+        expect(sink.clearCount == 0, "nothing must be cleared while a queue remains")
+        rig.engine.stop()
+        expect(sink.clearCount == 1 && sink.takeUpdates().isEmpty, "stopping must clear the information once")
+    }
+
+    private static func wrapsPreviousTrackWhenRepeatAll() async {
+        let rig = await Rig.playing(["A", "B", "C"], repeatMode: .all)
+        rig.driver.tick(2)
+        rig.engine.playPrevious()
+        await rig.settle()
+        expect(rig.engine.currentIndex == 2 && rig.driver.ids == ["C", "A"], "repeat all must wrap to the last track")
+        expect(rig.engine.isPlaying && rig.engine.currentTime == 0, "the wrapped track must start from the top")
+        await rig.expectReports(["start A 0", "stop A 2", "start C 0"], "wrapping must report each side once")
+
+        rig.engine.play(at: 0)
+        await rig.settle()
+        rig.driver.tick(3.5)
+        rig.engine.playPrevious()
+        expect(rig.engine.currentIndex == 0 && rig.engine.currentTime == 0, "after three seconds the track must rewind")
+
+        let single = await Rig.playing(["A", "B"])
+        single.driver.tick(2)
+        single.engine.playPrevious()
+        expect(single.engine.currentIndex == 0 && single.engine.currentTime == 0, "without repeat it must rewind")
+    }
+
     fileprivate static func tracks(_ ids: [String]) -> [MediaItem] {
         ids.map { MediaItem(id: $0, runTimeTicks: TimeInterval(100).ticks) }
     }
@@ -698,12 +850,14 @@ private final class Rig {
     let driver = FakePlaybackQueueDriver()
     let session = FakeAudioSession()
     let sink = FakeNowPlayingSink()
+    let network = FakeNetworkPathMonitor()
     let resolver = FakeStreamResolver()
     let client = RecordingReportingClient()
     let engine: PlaybackEngine
 
     init(account: PlaybackAccount? = nil) {
-        engine = PlaybackEngine(driver: driver, audioSession: session, shuffle: { $0.reversed() })
+        engine = PlaybackEngine(
+            driver: driver, audioSession: session, networkMonitor: network, shuffle: { $0.reversed() })
         engine.configureDependencies(
             account: account, streamResolver: resolver, reportingClient: client, nowPlaying: sink)
     }
@@ -864,17 +1018,71 @@ private final class FakeAudioSession: PlaybackAudioSession {
 }
 
 private final class FakeNowPlayingSink: PlaybackNowPlayingSink {
-    var isCleared = false
+    struct Update: Equatable {
+        let itemID: String?
+        let isPlaying: Bool
+        let position: TimeInterval
+        let duration: TimeInterval
 
-    func update(item: MediaItem?, isPlaying: Bool, position: TimeInterval, duration: TimeInterval) { isCleared = false }
-    func updateElapsed(_ position: TimeInterval, isPlaying: Bool) {}
-    func clear() { isCleared = true }
+        init(_ itemID: String?, isPlaying: Bool, position: TimeInterval, duration: TimeInterval = 100) {
+            self.itemID = itemID
+            self.isPlaying = isPlaying
+            self.position = position
+            self.duration = duration
+        }
+    }
+
+    struct Elapsed: Equatable {
+        let position: TimeInterval
+        let isPlaying: Bool
+    }
+
+    var isCleared = false
+    private(set) var clearCount = 0
+    private var updates: [Update] = []
+    private var elapsedUpdates: [Elapsed] = []
+
+    func update(item: MediaItem?, isPlaying: Bool, position: TimeInterval, duration: TimeInterval) {
+        isCleared = false
+        let update = Update(item?.id, isPlaying: isPlaying, position: position, duration: duration)
+        // 同じ内容の再送は表示を変えないので、回数の違いで失敗しないようまとめる。
+        if updates.last != update { updates.append(update) }
+    }
+
+    func updateElapsed(_ position: TimeInterval, isPlaying: Bool) {
+        elapsedUpdates.append(Elapsed(position: position, isPlaying: isPlaying))
+    }
+
+    func clear() {
+        isCleared = true
+        clearCount += 1
+    }
+
+    /// 操作ごとの差分だけを比べられるよう、読み出したら空にする。
+    func takeUpdates() -> [Update] {
+        defer { updates = [] }
+        return updates
+    }
+
+    func takeElapsed() -> [Elapsed] {
+        defer { elapsedUpdates = [] }
+        return elapsedUpdates
+    }
+}
+
+private final class FakeNetworkPathMonitor: NetworkPathMonitoring {
+    var onCellularChange: ((Bool) -> Void)?
+    private(set) var started = false
+
+    func start() { started = true }
+    func setCellular(_ isCellular: Bool) { onCellularChange?(isCellular) }
 }
 
 /// 曲ごとに解決を止められるようにし、読み込み中の操作を時間待ちなしで再現する。
 @MainActor
 private final class FakeStreamResolver: PlaybackStreamResolving {
     var requests: [String] = []
+    private var qualityRequests: [(itemID: String, quality: StreamQuality)] = []
     var gated: Set<String> = []
     var failing: Set<String> = []
     var onRequest: ((String) -> Void)?
@@ -882,6 +1090,7 @@ private final class FakeStreamResolver: PlaybackStreamResolving {
 
     func resolvedAudioStreamURL(itemID: String, quality: StreamQuality) async throws -> URL {
         requests.append(itemID)
+        qualityRequests.append((itemID, quality))
         onRequest?(itemID)
         if gated.contains(itemID) { await withCheckedContinuation { waiters.append($0) } }
         if failing.contains(itemID) { throw URLError(.notConnectedToInternet) }
@@ -892,6 +1101,11 @@ private final class FakeStreamResolver: PlaybackStreamResolving {
         gated = []
         for waiter in waiters { waiter.resume() }
         waiters = []
+    }
+
+    func takeQualities() -> [String] {
+        defer { qualityRequests = [] }
+        return qualityRequests.map { "\($0.itemID) \($0.quality.rawValue)" }
     }
 
     func waitForRequest(_ id: String) async {

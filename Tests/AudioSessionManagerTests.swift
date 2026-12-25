@@ -7,7 +7,8 @@ struct AudioSessionManagerTests {
     static func main() async {
         deliversNotificationsBeforeActivation()
         releasesObservers()
-        print("AudioSessionManager: notifications before activation and release passed")
+        activatesCategoryBeforeSessionAndRetriesOnFailure()
+        print("AudioSessionManager: notifications before activation, release and activation order passed")
     }
 
     private static func deliversNotificationsBeforeActivation() {
@@ -45,6 +46,34 @@ struct AudioSessionManagerTests {
         expect(events == 1, "a released manager must no longer be notified")
     }
 
+    private static func activatesCategoryBeforeSessionAndRetriesOnFailure() {
+        let category = "category playback default longFormAudio"
+        let backend = FakeAudioSessionBackend()
+        let manager = AudioSessionManager(backend: backend)
+        expect(backend.calls.isEmpty, "creating the manager must not take the audio session")
+        manager.activate()
+        expect(backend.calls == [category, "active true"], "the category must precede activation: \(backend.calls)")
+
+        // カテゴリーが決まらないまま有効化すると、サイレントスイッチで消音される設定のまま鳴り始める。
+        backend.calls = []
+        backend.failsCategory = true
+        manager.activate()
+        expect(backend.calls == [category], "a rejected category must not activate: \(backend.calls)")
+        backend.calls = []
+        backend.failsCategory = false
+        manager.activate()
+        expect(backend.calls == [category, "active true"], "a rejected category must be retried: \(backend.calls)")
+
+        backend.calls = []
+        backend.failsActivation = true
+        manager.activate()
+        expect(backend.calls == [category, "active true"], "a failed activation must not loop: \(backend.calls)")
+        backend.calls = []
+        backend.failsActivation = false
+        manager.activate()
+        expect(backend.calls == [category, "active true"], "a failed activation must be retried: \(backend.calls)")
+    }
+
     // メインスレッドから送ると .main キューの監視はその場で呼ばれるので、待たずに結果を確かめられる。
 
     private static func postInterruption(
@@ -69,5 +98,30 @@ struct AudioSessionManagerTests {
             FileHandle.standardError.write(Data("AudioSessionManager failed: \(message)\n".utf8))
             exit(1)
         }
+    }
+}
+
+private final class FakeAudioSessionBackend: AudioSessionBackend {
+    var calls: [String] = []
+    var failsCategory = false
+    var failsActivation = false
+
+    func setCategory(
+        _ category: AVAudioSession.Category,
+        mode: AVAudioSession.Mode,
+        policy: AVAudioSession.RouteSharingPolicy
+    ) throws {
+        let names = [
+            category == .playback ? "playback" : category.rawValue,
+            mode == .default ? "default" : mode.rawValue,
+            policy == .longFormAudio ? "longFormAudio" : "policy \(policy.rawValue)",
+        ]
+        calls.append("category " + names.joined(separator: " "))
+        if failsCategory { throw CocoaError(.featureUnsupported) }
+    }
+
+    func setActive(_ active: Bool) throws {
+        calls.append("active \(active)")
+        if failsActivation { throw CocoaError(.featureUnsupported) }
     }
 }

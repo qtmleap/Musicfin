@@ -1,7 +1,8 @@
 import Foundation
 
 @main
-struct JellyfinCodingTests {
+// 並行デコードの検証が MainActor へ直列化されないようにする。
+nonisolated struct JellyfinCodingTests {
     private struct Stamp: Decodable {
         let date: Date
     }
@@ -37,7 +38,7 @@ struct JellyfinCodingTests {
         for (raw, expected) in cases {
             let decoded = try decodeDate(raw)
             // 解析器が保持する小数秒の桁数には依存しないよう、ミリ秒の精度で比べる。
-            assert(abs(decoded.timeIntervalSince1970 - expected) < 0.001, "\(raw) -> \(decoded.timeIntervalSince1970)")
+            expect(abs(decoded.timeIntervalSince1970 - expected) < 0.001, "\(raw) -> \(decoded.timeIntervalSince1970)")
         }
     }
 
@@ -45,7 +46,7 @@ struct JellyfinCodingTests {
         for raw in ["", "not-a-date", "2024-01-02", "03:04:05Z"] {
             do {
                 let date = try decodeDate(raw)
-                assertionFailure("不正な日付を受理した: \(raw) -> \(date)")
+                expect(false, "不正な日付を受理した: \(raw) -> \(date)")
             } catch is DecodingError {
                 // 期待どおり。他の型の例外はテストの失敗として外へ抜ける。
             }
@@ -58,14 +59,14 @@ struct JellyfinCodingTests {
         let camel = #"{"itemId":"item","playSessionId":"session","positionTicks":42}"#
         for json in [pascal, camel] {
             let decoded = try JellyfinCoding.decoder.decode(Payload.self, from: Data(json.utf8))
-            assert(decoded == expected)
+            expect(decoded == expected)
         }
 
         let encoded = try JellyfinCoding.encoder.encode(expected)
         let object = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
-        assert(object.map { Set($0.keys) } == ["ItemId", "PlaySessionId", "PositionTicks"])
+        expect(object.map { Set($0.keys) } == ["ItemId", "PlaySessionId", "PositionTicks"])
         let roundTripped = try JellyfinCoding.decoder.decode(Payload.self, from: encoded)
-        assert(roundTripped == expected)
+        expect(roundTripped == expected)
     }
 
     /// 共有している decoder と日付の書式が、並行に使っても同じ結果を返すことを確かめる。
@@ -79,18 +80,27 @@ struct JellyfinCodingTests {
                     let expected = hasFraction ? base + 0.5 : base
                     for _ in 0..<50 {
                         let decoded = try decodeDate(raw)
-                        assert(abs(decoded.timeIntervalSince1970 - expected) < 0.001)
+                        expect(abs(decoded.timeIntervalSince1970 - expected) < 0.001)
                     }
                     return 50
                 }
             }
             return try await group.reduce(0, +)
         }
-        assert(count == 64 * 50)
+        expect(count == 64 * 50)
     }
 
     private static func decodeDate(_ raw: String) throws -> Date {
         let data = try JSONSerialization.data(withJSONObject: ["Date": raw])
         return try JellyfinCoding.decoder.decode(Stamp.self, from: data).date
     }
+}
+
+/// `assert` は `-O` で消えて検証が素通りするため、最適化に関係なく失敗させる。
+private nonisolated func expect(
+    _ condition: @autoclosure () -> Bool, _ message: String = "", file: StaticString = #fileID, line: UInt = #line
+) {
+    guard !condition() else { return }
+    FileHandle.standardError.write(Data("\(file):\(line): expectation failed \(message)\n".utf8))
+    exit(1)
 }

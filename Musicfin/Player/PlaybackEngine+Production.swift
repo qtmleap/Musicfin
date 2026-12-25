@@ -19,7 +19,7 @@ extension PlaybackEngine {
             configureDependencies(streamResolver: nil, reportingClient: nil, nowPlaying: nil)
             return
         }
-        // リモートコマンドは登録のたびに積み重なるため、既にあるものを使い回す。
+        // 作り直すとロック画面の表示とリモートコマンドの登録が途切れるため、既にあるものを使い回す。
         let center = (nowPlaying as? NowPlayingCenter) ?? makeNowPlayingCenter()
         center.updateClient(client)
         configureDependencies(
@@ -65,3 +65,19 @@ final class SystemNetworkPathMonitor: NetworkPathMonitoring {
 nonisolated extension JellyfinClient: PlaybackStreamResolving {}
 
 extension NowPlayingCenter: PlaybackNowPlayingSink {}
+
+/// Jellyfin と画像の読み込みへの依存をここに置き、`NowPlayingCenter` 本体から切り離す。
+extension NowPlayingCenter {
+    convenience init(commands: Commands) {
+        self.init(
+            commands: commands,
+            infoStore: SystemNowPlayingInfoStore(),
+            commandRegistrar: SystemRemoteCommandRegistrar(),
+            artworkLoader: { await ArtworkLoader.shared.image(for: $0) }
+        )
+    }
+
+    func updateClient(_ client: JellyfinClient) {
+        updateArtworkURLProvider { client.artworkURL(for: $0, maxSize: 600) }
+    }
+}

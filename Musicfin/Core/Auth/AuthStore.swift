@@ -12,6 +12,16 @@ final class AuthStore {
         case signedIn(user: String)
     }
 
+    nonisolated enum StorageError: LocalizedError {
+        case tokenSaveFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .tokenSaveFailed: String(localized: "ログイン情報を保存できませんでした。もう一度お試しください。")
+            }
+        }
+    }
+
     private(set) var state: State = .signedOut
     private(set) var client: JellyfinClient?
     private(set) var serverName: String?
@@ -22,6 +32,12 @@ final class AuthStore {
 
     private let logger = Logger(subsystem: "jp.qleap.musicfin", category: "AuthStore")
     private var quickConnectTask: Task<Void, Never>?
+    private var quickConnectGeneration = 0
+
+    private let defaults: UserDefaults
+    private let tokenStorage: any TokenStorage
+    private let clientFactory: @Sendable (URL, String, String?, String?) -> JellyfinClient
+    private let sleep: @Sendable (Duration) async throws -> Void
 
     private enum Defaults {
         static let serverURL = "server.url"
@@ -34,11 +50,25 @@ final class AuthStore {
         static let accessToken = "auth.accessToken"
     }
 
+    init(
+        defaults: UserDefaults = .standard,
+        tokenStorage: any TokenStorage = KeychainTokenStorage(),
+        clientFactory: @escaping @Sendable (URL, String, String?, String?) -> JellyfinClient = {
+            JellyfinClient(serverURL: $0, deviceID: $1, accessToken: $2, userID: $3)
+        },
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
+        self.defaults = defaults
+        self.tokenStorage = tokenStorage
+        self.clientFactory = clientFactory
+        self.sleep = sleep
+    }
+
     /// サーバー側でセッションを識別する ID。初回起動時に生成して以後変えない。
-    private static var deviceID: String {
-        if let existing = UserDefaults.standard.string(forKey: Defaults.deviceID) { return existing }
+    private var deviceID: String {
+        if let existing = defaults.string(forKey: Defaults.deviceID) { return existing }
         let generated = UUID().uuidString
-        UserDefaults.standard.set(generated, forKey: Defaults.deviceID)
+        defaults.set(generated, forKey: Defaults.deviceID)
         return generated
     }
 
@@ -49,14 +79,14 @@ final class AuthStore {
 
     /// 前回のログイン情報があれば復元する。アプリ起動時に呼ぶ。
     func restoreSession() {
-        guard let urlString = UserDefaults.standard.string(forKey: Defaults.serverURL),
+        guard let urlString = defaults.string(forKey: Defaults.serverURL),
             let url = URL(string: urlString),
-            let userID = UserDefaults.standard.string(forKey: Defaults.userID),
-            let token = Keychain.get(KeychainKey.accessToken)
+            let userID = defaults.string(forKey: Defaults.userID),
+            let token = tokenStorage.get(KeychainKey.accessToken)
         else { return }
 
-        client = JellyfinClient(serverURL: url, deviceID: Self.deviceID, accessToken: token, userID: userID)
-        state = .signedIn(user: UserDefaults.standard.string(forKey: Defaults.userName) ?? "")
+        client = clientFactory(url, deviceID, token, userID)
+        state = .signedIn(user: defaults.string(forKey: Defaults.userName) ?? "")
     }
 
     // MARK: - サーバー接続
@@ -73,15 +103,18 @@ final class AuthStore {
             return false
         }
 
-        let probe = JellyfinClient(serverURL: url, deviceID: Self.deviceID)
+        let probe = clientFactory(url, deviceID, nil, nil)
         do {
             let info = try await probe.fetchPublicSystemInfo()
             serverName = info.serverName
             client = probe
             state = .signedOut
-            UserDefaults.standard.set(url.absoluteString, forKey: Defaults.serverURL)
+            defaults.set(url.absoluteString, forKey: Defaults.serverURL)
             logger.info("接続成功: \(info.serverName ?? "?", privacy: .public) v\(info.version ?? "?", privacy: .public)")
             return true
+        } catch is CancellationError {
+            state = .signedOut
+            return false
         } catch {
             lastError = error.localizedDescription
             state = .signedOut
@@ -90,13 +123,28 @@ final class AuthStore {
     }
 
     /// `jellyfin.example.com` のような入力も受け付けられるようにする。
+    ///
+    /// ブラウザから写した Web 画面の URL や認証情報付きの URL は、API の基点として使えないのにそのまま
+    /// 保存されてしまうので、接続を試す前に弾く。
     static func normalize(_ raw: String) -> URL? {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        // URLComponents は途中の空白を黙って符号化して受け入れるので、先に拒否する。
+        guard !trimmed.isEmpty, trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
         if !trimmed.contains("://") { trimmed = "https://" + trimmed }
-        while trimmed.hasSuffix("/") { trimmed.removeLast() }
-        guard let url = URL(string: trimmed), url.host != nil else { return nil }
-        return url
+
+        guard var components = URLComponents(string: trimmed),
+            let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+            let host = components.host, !host.isEmpty,
+            components.user == nil, components.password == nil,
+            components.query == nil, components.fragment == nil,
+            !components.path.lowercased().split(separator: "/").contains("web")
+        else { return nil }
+
+        // 符号化済みの部分を変えないよう、復号前のパスから末尾の区切りだけを落とす。
+        var path = components.percentEncodedPath
+        while path.hasSuffix("/") { path.removeLast() }
+        components.percentEncodedPath = path
+        return components.url
     }
 
     // MARK: - ログイン
@@ -111,6 +159,8 @@ final class AuthStore {
         do {
             let result = try await client.authenticate(username: username, password: password)
             try apply(result, serverURL: client.serverURL)
+        } catch is CancellationError {
+            state = .signedOut
         } catch {
             lastError = error.localizedDescription
             state = .signedOut
@@ -122,48 +172,67 @@ final class AuthStore {
     /// Quick Connect を開始し、承認されるまで 2 秒間隔でポーリングする。
     func startQuickConnect() {
         guard let client else { return }
-        quickConnectTask?.cancel()
+        cancelQuickConnect()
         lastError = nil
 
+        let generation = quickConnectGeneration
+        let sleep = sleep
+        // 待機中に自身を延命させないよう弱参照のまま、応答を受け取るたびに世代を確かめる。
         quickConnectTask = Task { [weak self] in
             do {
                 let initiated = try await client.initiateQuickConnect()
                 guard let secret = initiated.secret else { throw JellyfinError.unauthorized }
+                guard self?.isCurrentQuickConnect(generation) == true else { return }
                 self?.quickConnectCode = initiated.code
 
                 while !Task.isCancelled {
-                    try await Task.sleep(for: .seconds(2))
+                    try await sleep(.seconds(2))
+                    guard self?.isCurrentQuickConnect(generation) == true else { return }
                     let status = try await client.pollQuickConnect(secret: secret)
+                    guard self?.isCurrentQuickConnect(generation) == true else { return }
                     guard status.authenticated == true else { continue }
 
                     let result = try await client.authenticateWithQuickConnect(secret: secret)
+                    guard self?.isCurrentQuickConnect(generation) == true else { return }
                     self?.quickConnectCode = nil
                     try self?.apply(result, serverURL: client.serverURL)
                     return
                 }
-            } catch is CancellationError {
-                // ユーザーが画面を離れただけなので何もしない。
             } catch {
-                self?.quickConnectCode = nil
-                self?.lastError = error.localizedDescription
+                guard let self, isCurrentQuickConnect(generation) else { return }
+                quickConnectCode = nil
+                // 取り消しは失敗ではないので、エラーとして見せない。
+                if error is CancellationError { return }
+                lastError = error.localizedDescription
             }
         }
     }
 
     func cancelQuickConnect() {
+        // 取り消しが届く前に受信済みの応答もあるので、世代を進めて結果ごと無効にする。
+        quickConnectGeneration += 1
         quickConnectTask?.cancel()
         quickConnectTask = nil
         quickConnectCode = nil
+    }
+
+    /// 進行中の Quick Connect が終わるまで待つ。時間待ちに頼らず結果を検証するために使う。
+    func waitForQuickConnectTask() async {
+        await quickConnectTask?.value
+    }
+
+    private func isCurrentQuickConnect(_ generation: Int) -> Bool {
+        generation == quickConnectGeneration
     }
 
     // MARK: - ログアウト
 
     func signOut() {
         cancelQuickConnect()
-        Keychain.remove(KeychainKey.accessToken)
-        UserDefaults.standard.removeObject(forKey: Defaults.userID)
-        UserDefaults.standard.removeObject(forKey: Defaults.userName)
-        client = client.map { JellyfinClient(serverURL: $0.serverURL, deviceID: $0.deviceID) }
+        tokenStorage.remove(KeychainKey.accessToken)
+        defaults.removeObject(forKey: Defaults.userID)
+        defaults.removeObject(forKey: Defaults.userName)
+        client = client.map { clientFactory($0.serverURL, $0.deviceID, nil, nil) }
         state = .signedOut
     }
 
@@ -173,11 +242,12 @@ final class AuthStore {
         guard let token = result.accessToken, let user = result.user else {
             throw JellyfinError.unauthorized
         }
-        client = JellyfinClient(serverURL: serverURL, deviceID: Self.deviceID, accessToken: token, userID: user.id)
-        Keychain.set(token, for: KeychainKey.accessToken)
-        UserDefaults.standard.set(user.id, forKey: Defaults.userID)
-        UserDefaults.standard.set(user.name, forKey: Defaults.userName)
-        UserDefaults.standard.set(serverURL.absoluteString, forKey: Defaults.serverURL)
+        // 保存に失敗したまま続けると半端なログイン情報が残るので、他のどの状態よりも先に確定させる。
+        guard tokenStorage.set(token, for: KeychainKey.accessToken) else { throw StorageError.tokenSaveFailed }
+        client = clientFactory(serverURL, deviceID, token, user.id)
+        defaults.set(user.id, forKey: Defaults.userID)
+        defaults.set(user.name, forKey: Defaults.userName)
+        defaults.set(serverURL.absoluteString, forKey: Defaults.serverURL)
         state = .signedIn(user: user.name ?? "")
     }
 }

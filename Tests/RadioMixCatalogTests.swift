@@ -21,17 +21,17 @@ struct RadioMixCatalogTests {
                 requested.append($0)
                 throw Failure.offline
             })
-        assert(catalog.items.count == 1 && catalog.errorMessage != nil)
+        expect(catalog.items.count == 1 && catalog.errorMessage != nil)
         await catalog.loadNext(
             preferredSeed: nil, fetchSeeds: { _ in fatalError() },
             fetchMix: {
                 requested.append($0)
                 return $0 == "s2" ? a : a + b
             })
-        assert(requested == ["s1", "s2", "s2", "s3"])
-        assert(catalog.items.map(\.id) == ["a", "b"])
+        expect(requested == ["s1", "s2", "s2", "s3"])
+        expect(catalog.items.map(\.id) == ["a", "b"])
         await catalog.loadNext(preferredSeed: nil, fetchSeeds: { _ in fatalError() }, fetchMix: { _ in fatalError() })
-        assert(catalog.isComplete)
+        expect(catalog.isComplete)
         catalog.reset()
         await catalog.loadNext(
             preferredSeed: nil, fetchSeeds: { _ in seeds },
@@ -39,23 +39,32 @@ struct RadioMixCatalogTests {
                 catalog.reset()
                 return a
             })
-        assert(catalog.items.isEmpty && !catalog.isLoading)
+        expect(catalog.items.isEmpty && !catalog.isLoading)
         catalog.reset()
         let moreSeeds = try page(
             "{\"items\":[{\"id\":\"s1\"},{\"id\":\"s2\"},{\"id\":\"s3\"},{\"id\":\"s4\"}],\"totalRecordCount\":4}")
         await catalog.loadNext(preferredSeed: nil, fetchSeeds: { _ in moreSeeds }, fetchMix: { _ in [] })
-        assert(catalog.items.isEmpty && catalog.needsManualContinuation && !catalog.isComplete)
+        expect(catalog.items.isEmpty && catalog.needsManualContinuation && !catalog.isComplete)
         await catalog.loadNext(
             preferredSeed: nil, fetchSeeds: { _ in fatalError() },
             fetchMix: { seed in
-                assert(seed == "s4")
+                expect(seed == "s4")
                 return a
             })
-        assert(catalog.items.map(\.id) == ["a"])
+        expect(catalog.items.map(\.id) == ["a"])
         print(
             "RadioMixCatalog: different seeds, deduplication, failed seed retry, exhaustion and stale response passed")
     }
     static func page(_ json: String) throws -> QueryResult<MediaItem> {
         try JSONDecoder().decode(QueryResult<MediaItem>.self, from: Data(json.utf8))
     }
+}
+
+/// `assert` は `-O` で消えて検証が素通りするため、最適化に関係なく失敗させる。
+private nonisolated func expect(
+    _ condition: @autoclosure () -> Bool, _ message: String = "", file: StaticString = #fileID, line: UInt = #line
+) {
+    guard !condition() else { return }
+    FileHandle.standardError.write(Data("\(file):\(line): expectation failed \(message)\n".utf8))
+    exit(1)
 }

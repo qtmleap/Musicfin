@@ -2,6 +2,26 @@ import Foundation
 import Observation
 import os
 
+/// ライブラリが必要とする取得と更新。通信層を差し替えて、応答の遅れや失敗を単体で再現できるようにする。
+nonisolated protocol LibraryDataSource: Sendable {
+    var userID: String? { get }
+    func fetchFeed(_ feed: LibraryFeed, userID: String, startIndex: Int) async throws -> QueryResult<MediaItem>
+    func fetchAlbumArtists(startIndex: Int, limit: Int) async throws -> QueryResult<MediaItem>
+    func fetchPlaylists(limit: Int) async throws -> QueryResult<MediaItem>
+    func fetchTracks(inAlbum albumID: String) async throws -> QueryResult<MediaItem>
+    func fetchTracks(inPlaylist playlistID: String) async throws -> QueryResult<MediaItem>
+    func fetchAlbums(byArtist artistID: String) async throws -> QueryResult<MediaItem>
+    func setFavorite(_ isFavorite: Bool, itemID: String) async throws
+}
+
+/// 取得結果がどのアカウントのものかを見分ける値。どれか一つでも変われば中身を持ち越さない。
+nonisolated struct LibraryAccountKey: Equatable, Sendable {
+    let serverURL: URL
+    let deviceID: String
+    let userID: String?
+    let accessToken: String?
+}
+
 /// ライブラリの取得結果を保持し、画面から使いやすい形で公開する。
 @MainActor
 @Observable
@@ -23,8 +43,6 @@ final class LibraryStore {
     /// ライブラリ上部のカードに出す「最後に再生したアルバム」。履歴が無ければ nil。
     private(set) var lastPlayedAlbum: MediaItem?
 
-    private(set) var albumsState: LoadState = .idle
-    private(set) var albums: [MediaItem] = []
     var tracksState: LoadState {
         let page = page(for: .tracks)
         if page.isLoading { return .loading }
@@ -38,31 +56,27 @@ final class LibraryStore {
     /// アルバム詳細のトラック一覧。アルバム ID をキーにキャッシュする。
     private(set) var tracksByContainer: [String: [MediaItem]] = [:]
 
-    private var homeGeneration = 0
-    private var client: JellyfinClient?
+    /// アカウントを切り替えた回数。待っている間に変わっていたら、その応答は前のアカウントのもの。
+    private var generation = 0
+    private var dataSource: (any LibraryDataSource)?
+    private var accountKey: LibraryAccountKey?
     private let logger = Logger(subsystem: "jp.qleap.musicfin", category: "LibraryStore")
 
-    /// 全アルバムを取得しきったかどうか。無限スクロールの終端判定に使う。
-    private var albumsExhausted = false
-    private let pageSize = 100
-
-    func configure(client: JellyfinClient?) {
-        guard self.client != client else { return }
-        self.client = client
+    func configure(dataSource: (any LibraryDataSource)?, accountKey: LibraryAccountKey?) {
+        guard self.accountKey != accountKey else { return }
+        self.dataSource = dataSource
+        self.accountKey = accountKey
         reset()
     }
 
     private func reset() {
-        homeGeneration += 1
+        generation += 1
         homeState = .idle
-        albumsState = .idle
         for page in pages.values { page.reset() }
         lastPlayedAlbum = nil
-        albums = []
         artists = []
         playlists = []
         tracksByContainer = [:]
-        albumsExhausted = false
     }
 
     // MARK: - ホーム
@@ -70,19 +84,19 @@ final class LibraryStore {
     func page(for feed: LibraryFeed) -> MediaPageCollection { pages[feed]! }
 
     func loadFeed(_ feed: LibraryFeed, force: Bool = false) async {
-        guard let client, let userID = client.userID else { return }
+        guard let dataSource, let userID = dataSource.userID else { return }
         let page = page(for: feed)
         let fetch: (Int) async throws -> QueryResult<MediaItem> = { offset in
-            try await client.get("/Items", query: feed.query(userID: userID, startIndex: offset))
+            try await dataSource.fetchFeed(feed, userID: userID, startIndex: offset)
         }
         if force { await page.refresh(fetch: fetch) } else { await page.loadNext(fetch: fetch) }
     }
 
     func loadHome(force: Bool = false) async {
-        guard let client else { return }
+        guard dataSource != nil else { return }
         if case .loading = homeState { return }
         if case .loaded = homeState, !force { return }
-        let generation = homeGeneration
+        let currentGeneration = generation
         homeState = .loading
         async let recent: Void = loadFeed(.recentlyAdded, force: force)
         async let frequent: Void = loadFeed(.frequentlyPlayed, force: force)
@@ -90,7 +104,7 @@ final class LibraryStore {
         async let albums: Void = loadFeed(.recentlyPlayedAlbums, force: force)
         async let tracks: Void = loadFeed(.recentlyPlayedTracks, force: force)
         _ = await (recent, frequent, favorites, albums, tracks)
-        guard self.client == client, generation == homeGeneration else { return }
+        guard generation == currentGeneration else { return }
         lastPlayedAlbum = recentlyPlayedAlbums.first
         let error = LibraryFeed.allCases.filter { $0 != .tracks }.compactMap { page(for: $0).errorMessage }.first
         let initialized = LibraryFeed.allCases.filter { $0 != .tracks }.allSatisfy { page(for: $0).hasLoaded }
@@ -99,43 +113,17 @@ final class LibraryStore {
 
     // MARK: - アルバム / アーティスト / プレイリスト
 
-    func loadAlbums(force: Bool = false) async {
-        guard let client else { return }
-        if case .loading = albumsState { return }
-        if case .loaded = albumsState, !force { return }
-        if force {
-            albums = []
-            albumsExhausted = false
-        }
-        albumsState = .loading
-
-        do {
-            let page = try await client.fetchAlbums(startIndex: albums.count, limit: pageSize)
-            albums.append(contentsOf: page.items)
-            albumsExhausted = albums.count >= page.totalRecordCount || page.items.isEmpty
-            albumsState = .loaded
-        } catch {
-            albumsState = .failed(error.localizedDescription)
-        }
-    }
-
-    /// 一覧の末尾が見えたときに呼ぶ。読み込み済みなら何もしない。
-    func loadMoreAlbumsIfNeeded(currentItem item: MediaItem) async {
-        guard !albumsExhausted, case .loaded = albumsState else { return }
-        // 末尾から 10 件以内に入ったら次のページを取りに行く。
-        guard let index = albums.firstIndex(where: { $0.id == item.id }),
-            index >= albums.count - 10
-        else { return }
-        await loadAlbums()
-    }
-
-    func loadArtists() async {
-        guard let client, artists.isEmpty else { return }
+    /// `force` は引き下げ更新用。取得済みでも取り直し、失敗したら今の一覧を残す。
+    func loadArtists(force: Bool = false) async {
+        guard let dataSource, force || artists.isEmpty else { return }
+        let currentGeneration = generation
         do {
             var loaded: [MediaItem] = []
             var total = 1
             while loaded.count < total {
-                let page = try await client.fetchAlbumArtists(startIndex: loaded.count)
+                let page = try await dataSource.fetchAlbumArtists(startIndex: loaded.count, limit: 200)
+                // 前のアカウントの続きは読みに行かず、結果も混ぜない。
+                guard generation == currentGeneration else { return }
                 loaded.append(contentsOf: page.items)
                 total = page.totalRecordCount
                 if page.items.isEmpty { break }
@@ -146,10 +134,13 @@ final class LibraryStore {
         }
     }
 
-    func loadPlaylists() async {
-        guard let client, playlists.isEmpty else { return }
+    func loadPlaylists(force: Bool = false) async {
+        guard let dataSource, force || playlists.isEmpty else { return }
+        let currentGeneration = generation
         do {
-            playlists = try await client.fetchPlaylists().items
+            let items = try await dataSource.fetchPlaylists(limit: 200).items
+            guard generation == currentGeneration else { return }
+            playlists = items
         } catch {
             logger.error("プレイリストの取得に失敗: \(error.localizedDescription, privacy: .public)")
         }
@@ -164,13 +155,22 @@ final class LibraryStore {
     /// アルバムまたはプレイリストの収録曲。取得済みならキャッシュを返す。
     @discardableResult
     func tracks(for container: MediaItem) async -> [MediaItem] {
+        await tracks(for: container, expectedGeneration: generation)
+    }
+
+    /// 並列取得の子タスクは、積まれてから動き出すまでの間にアカウントが替わることがある。
+    /// 呼び出し元が見ていた世代を受け取り、キャッシュにも接続先にも触れる前に確かめる。
+    private func tracks(for container: MediaItem, expectedGeneration: Int) async -> [MediaItem] {
+        guard generation == expectedGeneration else { return [] }
         if let cached = tracksByContainer[container.id] { return cached }
-        guard let client else { return [] }
+        guard let dataSource else { return [] }
         do {
             let result =
                 container.type == .playlist
-                ? try await client.fetchTracks(inPlaylist: container.id)
-                : try await client.fetchTracks(inAlbum: container.id)
+                ? try await dataSource.fetchTracks(inPlaylist: container.id)
+                : try await dataSource.fetchTracks(inAlbum: container.id)
+            // 前のアカウントの曲はキャッシュにも呼び出し元にも渡さない。
+            guard generation == expectedGeneration else { return [] }
             // プレイリストは取得順がそのまま並び順なので触らない（仕様 8 章）。
             let items = container.type == .playlist ? result.items : sortedAlbumTracks(result.items)
             tracksByContainer[container.id] = items
@@ -184,7 +184,7 @@ final class LibraryStore {
     /// アルバムの収録曲をディスク→トラック番号→曲名で並べ直す。
     /// 問い合わせには `sortBy` を付けているが、それに従わないサーバーがあるので受け取った側でも整える。
     /// 番号のない曲は同じディスクの末尾へ送る。先頭に来ると番号の付いた曲を押しのけてしまう。
-    private func sortedAlbumTracks(_ items: [MediaItem]) -> [MediaItem] {
+    func sortedAlbumTracks(_ items: [MediaItem]) -> [MediaItem] {
         let missing = items.count { $0.indexNumber == nil }
         if missing > 0 {
             logger.debug("アルバムのトラック番号が未設定: \(missing, privacy: .public)/\(items.count, privacy: .public) 曲")
@@ -203,8 +203,11 @@ final class LibraryStore {
     /// 一覧に出ているアルバムの収録曲を、一覧の並び順のままつなげて返す。
     /// 1 アルバム 1 リクエストになるので、サーバーを詰まらせないよう同時実行を絞る。
     func tracks(forAll containers: [MediaItem]) async -> [MediaItem] {
+        let currentGeneration = generation
         var result: [MediaItem] = []
         for start in stride(from: 0, to: containers.count, by: 6) {
+            // 途中でアカウントが替わったら、前の一覧の ID を新しいサーバーへ問い合わせない。
+            guard generation == currentGeneration else { return [] }
             let chunk = Array(containers[start..<min(start + 6, containers.count)])
             let fetched = await withTaskGroup(
                 of: IndexedTracks.self, returning: [IndexedTracks].self
@@ -212,7 +215,8 @@ final class LibraryStore {
                 for index in chunk.indices {
                     let container = chunk[index]
                     group.addTask {
-                        await IndexedTracks(index: index, tracks: self.tracks(for: container))
+                        await IndexedTracks(
+                            index: index, tracks: self.tracks(for: container, expectedGeneration: currentGeneration))
                     }
                 }
                 var items: [IndexedTracks] = []
@@ -222,24 +226,32 @@ final class LibraryStore {
             // 完了順に返るので、一覧の並びへ戻してからつなげる。
             result += fetched.sorted { $0.index < $1.index }.flatMap(\.tracks)
         }
+        // 最後の束を待つ間に替わった場合も、集めた曲を再生へ渡さない。
+        guard generation == currentGeneration else { return [] }
         return result
     }
 
     func albums(byArtist artist: MediaItem) async -> [MediaItem] {
-        guard let client else { return [] }
-        return (try? await client.fetchAlbums(byArtist: artist.id).items) ?? []
+        guard let dataSource else { return [] }
+        let currentGeneration = generation
+        let items = try? await dataSource.fetchAlbums(byArtist: artist.id).items
+        guard generation == currentGeneration else { return [] }
+        return items ?? []
     }
 
     // MARK: - お気に入り
 
     /// 楽観的に UI を更新してからサーバーに送る。失敗したら元に戻す。
     func toggleFavorite(_ item: MediaItem) async {
-        guard let client else { return }
+        guard let dataSource else { return }
+        let currentGeneration = generation
         let newValue = !item.isFavorite
         applyFavorite(newValue, to: item.id)
         do {
-            try await client.setFavorite(newValue, itemID: item.id)
+            try await dataSource.setFavorite(newValue, itemID: item.id)
         } catch {
+            // 切り替え後の一覧は別のアカウントのものなので、同じ ID があっても書き戻さない。
+            guard generation == currentGeneration else { return }
             applyFavorite(!newValue, to: item.id)
             logger.error("お気に入りの更新に失敗: \(error.localizedDescription, privacy: .public)")
         }
@@ -253,7 +265,6 @@ final class LibraryStore {
             items[index].userData = data
         }
         for page in pages.values { page.updateFavorite(value, itemID: itemID) }
-        update(&albums)
         for key in tracksByContainer.keys {
             update(&tracksByContainer[key]!)
         }

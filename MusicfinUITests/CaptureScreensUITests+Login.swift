@@ -85,7 +85,7 @@ extension CaptureScreensUITests {
 
         // 手順 1 で撮れなかった場合の保険。ログイン済みの状態で終える。
         XCTAssertTrue(settings.waitForExistence(timeout: 20), "ログイン後にホームが表示されなかった")
-        if !capturedNames.contains("settings") {
+        if !capturedNames.contains("account") {
             settings.tap()
             XCTAssertTrue(element(.staticText, "Jellyfin Account").waitForExistence(timeout: 10), "アカウント画面が表示されなかった")
             settle()
@@ -168,14 +168,14 @@ extension CaptureScreensUITests {
         }
         tapScrollingIntoView(quickConnect)
 
-        // コードが出れば「キャンセル」が現れる。失敗したときはエラー文が出るので、そちらも待ち終わりにする。
-        let cancel = element(.button, "キャンセル")
-        let errorText = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS 'エラー' OR label CONTAINS '失敗' OR label CONTAINS 'できません'")
-        ).firstMatch
-        _ = waitForAny([cancel, errorText], timeout: 15)
+        // 「キャンセル」は開始直後から出るので、待ち終わりの目印にするとコードを取得中の画面を撮ってしまう。
+        // 撮影は英語固定で文言はサーバー応答にも左右されるため、コードもエラーも識別子で待つ。
+        let code = app.descendants(matching: .any).matching(identifier: "login.quick-connect.code").firstMatch
+        let errorText = app.descendants(matching: .any).matching(identifier: "login.error").firstMatch
+        XCTAssertTrue(waitForAny([code, errorText], timeout: 15), "Quick Connect のコードもエラーも表示されなかった")
         settle()
         capture("login-quickconnect")
+        let cancel = element(.button, "キャンセル")
         if cancel.exists {
             cancel.tap()
         }

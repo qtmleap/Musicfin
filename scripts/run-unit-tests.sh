@@ -5,20 +5,20 @@ cd "$(dirname "$0")/.."
 # 並行実行で生成物が衝突しないよう、実行ごとに専用の一時ディレクトリを使う。
 test_dir=$(mktemp -d "${TMPDIR:-/tmp}/musicfin-unit-tests.XXXXXX")
 trap 'rm -rf "$test_dir"' EXIT
-xcrun swiftc -parse-as-library -swift-version 6 \
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/Features/Library/AlbumCatalog.swift \
   Tests/AlbumCatalogTests.swift -o "$test_dir/album-catalog-tests"
 "$test_dir/album-catalog-tests"
 
-xcrun swiftc -parse-as-library -swift-version 6 \
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/Features/Library/MediaPageCollection.swift \
   Musicfin/Features/Library/LibraryFeed.swift \
   Tests/MediaPageCollectionTests.swift -o "$test_dir/media-page-tests"
 "$test_dir/media-page-tests"
 
-xcrun swiftc -parse-as-library -swift-version 6 \
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/Features/Library/MediaPageCollection.swift \
   Musicfin/Features/Home/RadioMixCatalog.swift \
@@ -26,7 +26,7 @@ xcrun swiftc -parse-as-library -swift-version 6 \
 "$test_dir/radio-mix-tests"
 
 cp Tests/PlaybackQueueOrderTests.swift "$test_dir/main.swift"
-xcrun swiftc -swift-version 6 \
+xcrun swiftc -swift-version 6 -default-isolation MainActor \
   Musicfin/Player/PlaybackQueueOrder.swift \
   "$test_dir/main.swift" -o "$test_dir/playback-queue-order-tests"
 "$test_dir/playback-queue-order-tests"
@@ -61,10 +61,72 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Tests/LyricsFollowPolicyTests.swift -o "$test_dir/lyrics-follow-policy-tests"
 "$test_dir/lyrics-follow-policy-tests"
 
-xcrun swiftc -parse-as-library -swift-version 6 \
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinCoding.swift \
   Tests/JellyfinCodingTests.swift -o "$test_dir/jellyfin-coding-tests"
 "$test_dir/jellyfin-coding-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Tests/JellyfinClientTests.swift -o "$test_dir/jellyfin-client-tests"
+"$test_dir/jellyfin-client-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+URLs.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+HLS.swift \
+  Tests/JellyfinStreamURLTests.swift -o "$test_dir/jellyfin-stream-url-tests"
+"$test_dir/jellyfin-stream-url-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Auth/Keychain.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Core/Auth/AuthStore.swift \
+  Tests/AuthStoreTests.swift -o "$test_dir/auth-store-tests"
+"$test_dir/auth-store-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/PlaybackSettings.swift \
+  Tests/PlaybackSettingsTests.swift -o "$test_dir/playback-settings-tests"
+"$test_dir/playback-settings-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Features/Library/LibraryFeed.swift \
+  Musicfin/Features/Library/MediaPageCollection.swift \
+  Musicfin/Features/Library/LibraryStore.swift \
+  Tests/LibraryStoreTests.swift -o "$test_dir/library-store-tests"
+"$test_dir/library-store-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/DesignSystem/Formatting.swift \
+  Musicfin/DesignSystem/ArtworkPalette.swift \
+  Musicfin/Features/Library/LibrarySort.swift \
+  Musicfin/Features/Library/ArtistReleaseClassifier.swift \
+  Musicfin/Features/NowPlaying/PlayerLayout.swift \
+  Tests/DesignSystemAndModelTests.swift -o "$test_dir/design-system-and-model-tests"
+"$test_dir/design-system-and-model-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Features/NowPlaying/LyricsBoundary.swift \
+  Tests/LyricsBoundaryTests.swift -o "$test_dir/lyrics-boundary-tests"
+"$test_dir/lyrics-boundary-tests"
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
@@ -95,7 +157,8 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Tests/AVQueuePlayerDriverTests.swift -o "$test_dir/av-queue-player-driver-tests"
 "$test_dir/av-queue-player-driver-tests"
 
-# AVAudioSession は macOS にないため、Simulator を起動せずに動かせる Mac Catalyst 向けに組み立てる。
+# AVAudioSession・MediaPlayer は macOS にないため、Simulator を起動せずに動かせる Mac Catalyst 向けに組み立てる。
+sdk=$(xcrun --sdk macosx --show-sdk-path)
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   -target "$(uname -m)-apple-ios18.0-macabi" \
   Musicfin/Core/ObserverBox.swift \
@@ -105,3 +168,13 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation 
   Musicfin/Player/AudioSessionManager.swift \
   Tests/AudioSessionManagerTests.swift -o "$test_dir/audio-session-manager-tests"
 "$test_dir/audio-session-manager-tests"
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  -target "$(uname -m)-apple-ios18.0-macabi" \
+  -F "$sdk/System/iOSSupport/System/Library/Frameworks" \
+  -Xlinker -rpath -Xlinker /System/iOSSupport/System/Library/Frameworks \
+  Musicfin/Core/ObserverBox.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Player/NowPlayingCenter.swift \
+  Tests/NowPlayingCenterTests.swift -o "$test_dir/now-playing-center-tests"
+"$test_dir/now-playing-center-tests"

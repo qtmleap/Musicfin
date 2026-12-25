@@ -1,3 +1,4 @@
+import Foundation
 import QuantumLeapUpdates
 import SwiftUI
 
@@ -7,6 +8,17 @@ struct MusicfinApp: App {
     @State private var library = LibraryStore()
     @State private var player = PlaybackEngine()
     @State private var settings = PlaybackSettings()
+
+    #if DEBUG
+    init() {
+        // UI テストが前の実行のログイン状態に左右されないよう、画面が保存値を読む前に消す。
+        guard ProcessInfo.processInfo.arguments.contains("-UITestResetSession") else { return }
+        Keychain.remove("auth.accessToken")
+        for key in ["server.url", "auth.userId", "auth.userName"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+    #endif
 
     var body: some Scene {
         WindowGroup {

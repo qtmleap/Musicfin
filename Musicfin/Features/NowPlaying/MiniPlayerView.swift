@@ -114,6 +114,7 @@ struct MiniPlayerView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(track.displayName)、プレイヤーを開く")
+        .accessibilityIdentifier("miniplayer.open")
     }
 
     private var nextButton: some View {

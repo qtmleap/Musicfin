@@ -29,6 +29,7 @@ struct PlaybackErrorBanner: View {
                         .frame(minHeight: 44)
                         .contentShape(.rect)
                 }
+                .accessibilityIdentifier("playback.error.retry")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -41,11 +42,15 @@ struct PlaybackErrorBanner: View {
                     .contentShape(.rect)
             }
             .accessibilityLabel("エラーを閉じる")
+            .accessibilityIdentifier("playback.error.dismiss")
         }
         .padding(.leading, 16)
         .padding(.trailing, 4)
         .padding(.top, 12)
         .padding(.bottom, 4)
         .compatibleGlass(in: .rect(cornerRadius: 16))
+        // 帯の識別子が子のボタンの識別子を上書きしないよう、入れ物として扱う。
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("playback.error.banner")
     }
 }

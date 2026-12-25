@@ -151,6 +151,8 @@ struct AccountView: View {
             Button("ログアウト", role: .destructive) { confirmsSignOut = true }
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 18))
+                // 確認ダイアログにも同じ文言のボタンが出るので、入口の側を区別する。
+                .accessibilityIdentifier("account.sign-out")
             Text("ログアウトしてもサーバーの URL は保持されます。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)

@@ -55,10 +55,10 @@ struct ArtworkDataStoreTests {
             url: URL(string: "https://one.example/Items/a/Images/Primary?maxWidth=144&maxHeight=144&tag=v1")!)
         let sameBucket = ArtworkRequest(
             url: URL(string: "https://one.example/Items/a/Images/Primary?maxWidth=192&maxHeight=192&tag=v1")!)
-        assert(request.url == sameBucket.url, "Row sizes must share a network and disk key")
+        expect(request.url == sameBucket.url, "Row sizes must share a network and disk key")
         let enlarged = ArtworkRequest(
             url: URL(string: "https://one.example/Items/a/Images/Primary?maxWidth=1500&maxHeight=1500&tag=v1")!)
-        assert(
+        expect(
             request.sourceKey == enlarged.sourceKey && request.url != enlarged.url,
             "Resolution changes must preserve the currently displayed artwork until the replacement arrives")
         let server = ArtworkServer(bytes: bytes)
@@ -70,22 +70,22 @@ struct ArtworkDataStoreTests {
             for await image in group { found.append(image) }
             return found
         }
-        assert(images.allSatisfy { (try? $0.get()) == bytes })
+        expect(images.allSatisfy { (try? $0.get()) == bytes })
         let calls = await server.calls
-        assert(calls == 1, "Concurrent consumers downloaded the same artwork repeatedly")
+        expect(calls == 1, "Concurrent consumers downloaded the same artwork repeatedly")
 
         let recreated = ArtworkDataStore(directory: directory, transport: { try await server.fetch($0) })
         let restored = await recreated.data(for: request)
-        assert((try? restored.get()) == bytes)
+        expect((try? restored.get()) == bytes)
         let restoredCalls = await server.calls
-        assert(restoredCalls == 1, "A new cache instance did not reuse the stored image")
+        expect(restoredCalls == 1, "A new cache instance did not reuse the stored image")
 
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         try Data("broken image".utf8).write(to: files[0], options: .atomic)
         let repaired = await recreated.data(for: request)
-        assert((try? repaired.get()) == bytes)
+        expect((try? repaired.get()) == bytes)
         let repairedCalls = await server.calls
-        assert(repairedCalls == 2, "A corrupt disk entry was not fetched again")
+        expect(repairedCalls == 2, "A corrupt disk entry was not fetched again")
 
         let version = ArtworkRequest(
             url: URL(string: "https://one.example/Items/a/Images/Primary?maxWidth=144&maxHeight=144&tag=v2")!)
@@ -94,18 +94,18 @@ struct ArtworkDataStoreTests {
         _ = await recreated.data(for: version)
         _ = await recreated.data(for: otherServer)
         let separatedCalls = await server.calls
-        assert(separatedCalls == 4, "Changed image tags and servers must not share old bytes")
+        expect(separatedCalls == 4, "Changed image tags and servers must not share old bytes")
 
         let retryRequest = ArtworkRequest(url: URL(string: "https://one.example/retry")!)
         await server.setStatus(503)
         let failed = await recreated.data(for: retryRequest)
-        assert(failed.failure?.isRetryable == true)
+        expect(failed.failure?.isRetryable == true)
         await server.setStatus(200)
         let retried = await recreated.data(for: retryRequest)
-        assert((try? retried.get()) == bytes, "A transient failure poisoned subsequent requests")
+        expect((try? retried.get()) == bytes, "A transient failure poisoned subsequent requests")
         await server.setStatus(404)
         let missing = await recreated.data(for: ArtworkRequest(url: URL(string: "https://one.example/missing")!))
-        assert(missing.failure?.isRetryable == false)
+        expect(missing.failure?.isRetryable == false)
         await server.setStatus(200)
 
         let invalid = ArtworkDataStore(directory: root.appendingPathComponent("invalid")) { request in
@@ -115,7 +115,7 @@ struct ArtworkDataStoreTests {
             )
         }
         let invalidResult = await invalid.data(for: request)
-        assert(invalidResult.failure == .invalidImage, "Invalid bytes were accepted as a successful image")
+        expect(invalidResult.failure == .invalidImage, "Invalid bytes were accepted as a successful image")
 
         let small = ArtworkDataStore(directory: root.appendingPathComponent("limited"), byteLimit: bytes.count + 1) {
             try await server.fetch($0)
@@ -125,7 +125,7 @@ struct ArtworkDataStoreTests {
         let stored = try FileManager.default.contentsOfDirectory(
             at: root.appendingPathComponent("limited"), includingPropertiesForKeys: [.fileSizeKey])
         let diskBytes = try stored.reduce(0) { $0 + (try $1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
-        assert(diskBytes <= bytes.count + 1, "The persistent cache exceeded its configured budget")
+        expect(diskBytes <= bytes.count + 1, "The persistent cache exceeded its configured budget")
         let gate = GatedArtworkServer(bytes: bytes)
         let priorityCache = ArtworkDataStore(directory: root.appendingPathComponent("priority")) {
             try await gate.fetch($0)
@@ -139,7 +139,7 @@ struct ArtworkDataStoreTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         let initialPaths = await gate.paths
-        assert(initialPaths.count == 2, "Prefetch must use at most two requests")
+        expect(initialPaths.count == 2, "Prefetch must use at most two requests")
         let visibleRequest = ArtworkRequest(url: URL(string: "https://one.example/visible")!)
         let visible = Task { await priorityCache.data(for: visibleRequest) }
         for _ in 0..<100 {
@@ -147,7 +147,7 @@ struct ArtworkDataStoreTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         let beforeRelease = await gate.paths
-        assert(
+        expect(
             beforeRelease == ["/background/0", "/background/1", "/visible"]
                 || beforeRelease == ["/background/1", "/background/0", "/visible"],
             "A displayed image waited for all prefetch work")
@@ -157,11 +157,11 @@ struct ArtworkDataStoreTests {
         let sharedResult = await shared.value
         let visibleResult = await visible.value
         await prefetch.value
-        assert(
+        expect(
             (try? sharedResult.get()) == bytes && (try? visibleResult.get()) == bytes,
             "Cancelling prefetch destroyed a shared displayed request")
         let finalPaths = await gate.paths
-        assert(finalPaths.count == 3, "Cancelled prefetch kept starting offscreen requests")
+        expect(finalPaths.count == 3, "Cancelled prefetch kept starting offscreen requests")
         try await ArtworkRequestLifecycleTests.run(root: root, bytes: bytes)
         print(
             "ArtworkDataStore: persistence, recovery, bounded prefetch, foreground priority and shared cancellation passed"
@@ -174,4 +174,13 @@ nonisolated extension Result where Failure == ArtworkFailure {
         if case .failure(let failure) = self { return failure }
         return nil
     }
+}
+
+/// `assert` は `-O` で消えて検証が素通りするため、最適化に関係なく失敗させる。
+private nonisolated func expect(
+    _ condition: @autoclosure () -> Bool, _ message: String = "", file: StaticString = #fileID, line: UInt = #line
+) {
+    guard !condition() else { return }
+    FileHandle.standardError.write(Data("\(file):\(line): expectation failed \(message)\n".utf8))
+    exit(1)
 }

@@ -42,6 +42,8 @@ struct LoginView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                            // 文言は言語とサーバー応答で変わるので、UI テストは識別子で掴む。
+                            .accessibilityIdentifier("login.error")
                     }
                 }
             }
@@ -102,6 +104,7 @@ struct LoginView: View {
                     .padding(16)
                     .background(.background, in: .rect(cornerRadius: 14))
                     .accessibilityLabel("サーバー URL")
+                    .accessibilityIdentifier("login.server-url")
                     .disabled(isBusy)
                     .onSubmit { connect() }
             }
@@ -114,6 +117,7 @@ struct LoginView: View {
             }
             .compatibleGlassProminentButton()
             .disabled(!canConnect)
+            .accessibilityIdentifier("login.connect")
         }
     }
 
@@ -157,6 +161,7 @@ struct LoginView: View {
                     .submitLabel(.next)
                     .focused($focusedField, equals: .username)
                     .padding(16)
+                    .accessibilityIdentifier("login.username")
                     .onSubmit { focusedField = .password }
                 Divider().padding(.horizontal, 16)
                 SecureField("パスワード", text: $password)
@@ -164,6 +169,7 @@ struct LoginView: View {
                     .submitLabel(.go)
                     .focused($focusedField, equals: .password)
                     .padding(16)
+                    .accessibilityIdentifier("login.password")
                     .onSubmit { signIn() }
             }
             .background(.background, in: .rect(cornerRadius: 14))
@@ -176,6 +182,7 @@ struct LoginView: View {
             }
             .compatibleGlassProminentButton()
             .disabled(trimmedUsername.isEmpty)
+            .accessibilityIdentifier("login.sign-in")
         }
     }
 
@@ -191,6 +198,8 @@ struct LoginView: View {
                         .minimumScaleFactor(0.5)
                         .accessibilityLabel("Quick Connect コード")
                         .accessibilityValue(code.map { String($0) }.joined(separator: " "))
+                        // 取得中から出ている取り消しボタンと区別して、コードの到着を UI テストが待てるようにする。
+                        .accessibilityIdentifier("login.quick-connect.code")
                     Text("Jellyfin の Web 画面で Quick Connect を開いてこのコードを入力してください。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)

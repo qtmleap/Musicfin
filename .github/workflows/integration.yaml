@@ -184,6 +184,8 @@ jobs:
           persist-credentials: false
       - name: Run unit tests
         run: ./scripts/run-unit-tests.sh
+      - name: Run Python IPA verifier tests
+        run: python3 -B -m unittest scripts/test_verify_ipa.py
 
   actionlint:
     name: actionlint

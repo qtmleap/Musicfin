@@ -145,8 +145,8 @@ struct PlaybackReporterTests {
         reporter.progressIfNeeded(itemID: "a", position: 16, isPaused: false)
         reporter.progress(itemID: "other", position: 17, isPaused: false)
         await reporter.flush()
-        assert(client.summaries == ["start a 0.0", "paused a 5.0", "playing a 5.0", "playing a 6.0", "playing a 16.0"])
-        assert(Set(client.calls.map(\.sessionID)).count == 1)
+        expect(client.summaries == ["start a 0.0", "paused a 5.0", "playing a 5.0", "playing a 6.0", "playing a 16.0"])
+        expect(Set(client.calls.map(\.sessionID)).count == 1)
     }
 
     private static func restartAfterStopCreatesSession() async {
@@ -158,9 +158,9 @@ struct PlaybackReporterTests {
         reporter.stop(itemID: "a", position: 30)
         reporter.start(itemID: "a", position: 0)
         await reporter.flush()
-        assert(client.summaries == ["start a 0.0", "stop a 30.0", "start a 0.0"])
+        expect(client.summaries == ["start a 0.0", "stop a 30.0", "start a 0.0"])
         let sessions = client.calls.map(\.sessionID)
-        assert(sessions[0] == sessions[1] && sessions[1] != sessions[2])
+        expect(sessions[0] == sessions[1] && sessions[1] != sessions[2])
     }
 
     private static func sendsInOrderWhileStalled() async {
@@ -174,11 +174,11 @@ struct PlaybackReporterTests {
         reporter.stop(itemID: "a", position: 2)
         reporter.start(itemID: "b", position: 0)
         for _ in 0..<100 { await Task.yield() }
-        assert(client.calls.count == 1)
+        expect(client.calls.count == 1)
         client.openGate()
         await reporter.flush()
-        assert(client.summaries == ["start a 0.0", "paused a 1.0", "playing a 1.0", "stop a 2.0", "start b 0.0"])
-        assert(client.maxInFlight == 1)
+        expect(client.summaries == ["start a 0.0", "paused a 1.0", "playing a 1.0", "stop a 2.0", "start b 0.0"])
+        expect(client.maxInFlight == 1)
     }
 
     private static func coalescesPeriodicProgress() async {
@@ -200,7 +200,7 @@ struct PlaybackReporterTests {
         reporter.progressIfNeeded(itemID: "b", position: 10, isPaused: false)
         client.openGate()
         await reporter.flush()
-        assert(
+        expect(
             client.summaries == [
                 "start a 0.0", "playing a 30.0", "paused a 31.0", "playing a 31.0", "playing a 51.0",
                 "stop a 52.0", "start b 0.0", "playing b 10.0",
@@ -215,7 +215,7 @@ struct PlaybackReporterTests {
         reporter.progress(itemID: "a", position: 1, isPaused: true)
         reporter.stop(itemID: "a", position: 2)
         await reporter.flush()
-        assert(client.summaries == ["start a 0.0", "paused a 1.0", "stop a 2.0"])
+        expect(client.summaries == ["start a 0.0", "paused a 1.0", "stop a 2.0"])
     }
 
     private static func closedReporterDoesNotHang() async {
@@ -233,7 +233,7 @@ struct PlaybackReporterTests {
         client.openGate()
         await client.waitForCalls(2)
         await reporter.flush()
-        assert(client.summaries == ["start a 0.0", "stop a 1.0"])
+        expect(client.summaries == ["start a 0.0", "stop a 1.0"])
     }
 
     private static func releaseDrainsQueue() async {
@@ -250,12 +250,21 @@ struct PlaybackReporterTests {
                 await client.waitForCalls(1)
                 reporter.stop(itemID: "a", position: 3)
             }
-            assert(weakReporter == nil)
+            expect(weakReporter == nil)
             client.openGate()
             await client.waitForCalls(2)
-            assert(client.summaries == ["start a 0.0", "stop a 3.0"])
+            expect(client.summaries == ["start a 0.0", "stop a 3.0"])
         }
         // 代役を握っているのは送信側のタスクだけなので、解放されればタスクが終わったと分かる。
         while weakClient != nil { await Task.yield() }
     }
+}
+
+/// `assert` は `-O` で消えて検証が素通りするため、最適化に関係なく失敗させる。
+private nonisolated func expect(
+    _ condition: @autoclosure () -> Bool, _ message: String = "", file: StaticString = #fileID, line: UInt = #line
+) {
+    guard !condition() else { return }
+    FileHandle.standardError.write(Data("\(file):\(line): expectation failed \(message)\n".utf8))
+    exit(1)
 }

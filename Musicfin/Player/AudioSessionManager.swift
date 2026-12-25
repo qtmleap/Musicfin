@@ -1,6 +1,32 @@
 import AVFoundation
 import os
 
+/// 端末のオーディオセッションへの操作。他アプリの音を止めずに、有効化の順序と失敗を検証できるようにする。
+@MainActor
+protocol AudioSessionBackend: AnyObject {
+    func setCategory(
+        _ category: AVAudioSession.Category,
+        mode: AVAudioSession.Mode,
+        policy: AVAudioSession.RouteSharingPolicy
+    ) throws
+    func setActive(_ active: Bool) throws
+}
+
+@MainActor
+final class SystemAudioSessionBackend: AudioSessionBackend {
+    func setCategory(
+        _ category: AVAudioSession.Category,
+        mode: AVAudioSession.Mode,
+        policy: AVAudioSession.RouteSharingPolicy
+    ) throws {
+        try AVAudioSession.sharedInstance().setCategory(category, mode: mode, policy: policy)
+    }
+
+    func setActive(_ active: Bool) throws {
+        try AVAudioSession.sharedInstance().setActive(active)
+    }
+}
+
 /// バックグラウンド再生・電話などによる中断・イヤホン抜き差しへの対応をまとめる。
 @MainActor
 final class AudioSessionManager: PlaybackAudioSession {
@@ -12,20 +38,21 @@ final class AudioSessionManager: PlaybackAudioSession {
     var onRouteUnavailable: (() -> Void)?
 
     private let logger = Logger(subsystem: "jp.qleap.musicfin", category: "AudioSession")
+    private let backend: any AudioSessionBackend
     private let cleanup = CleanupBox()
 
     /// 最初の読み込み中にイヤホンが外れても気づけるよう、有効化を待たずに監視を始める。
     /// 有効化は他アプリの音を止めるので、実際に再生するときまで行わない。
-    init() {
+    init(backend: any AudioSessionBackend = SystemAudioSessionBackend()) {
+        self.backend = backend
         registerObservers()
     }
 
     func activate() {
-        let session = AVAudioSession.sharedInstance()
         do {
             // .playback にすることでサイレントスイッチを無視し、バックグラウンドでも鳴り続ける。
-            try session.setCategory(.playback, mode: .default, policy: .longFormAudio)
-            try session.setActive(true)
+            try backend.setCategory(.playback, mode: .default, policy: .longFormAudio)
+            try backend.setActive(true)
         } catch {
             logger.error("オーディオセッションの有効化に失敗: \(error.localizedDescription, privacy: .public)")
         }
