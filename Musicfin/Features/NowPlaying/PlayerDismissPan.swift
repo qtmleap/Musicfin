@@ -5,14 +5,6 @@ import UIKit
 /// 終了 pan。接触が始まった時点の内側 `UIScrollView` と、その先頭にいたかを覚える（仕様 4.1.1 章）。
 /// 本文先頭からの下向きだけを終了にし、途中から始めたスクロールはその接触が終わるまでスクロールに固定する。
 final class PlayerDismissPan: UIPanGestureRecognizer {
-    /// 先頭判定の許容。`adjustedContentInset` は小数になり、弾みの戻りも残るので厳密な等号では取り落とす。
-    private static let topEpsilon: CGFloat = 0.5
-    /// UIKit は `shouldBegin` を接触ごとに 1 回しか問い合わせず、その 1 回は内部の閾値に達した
-    /// 直後の、まだ動きの向きが定まっていないサンプルで来ることがある（実測で `(±4..6, 0.0)`）。
-    /// この移動量に届くまで `touchesMoved` を UIKit 自身の認識機構へ渡さないことで、
-    /// 意味のある変位が出るまで最初の問い合わせそのものを遅らせる。
-    private static let directionSlop: CGFloat = 10
-
     private var hasRecorded = false
     private(set) var trackedScrollView: UIScrollView?
     private(set) var startedAtTop = true
@@ -43,8 +35,11 @@ final class PlayerDismissPan: UIPanGestureRecognizer {
                 x: location.x - initialTouchLocation.x,
                 y: location.y - initialTouchLocation.y
             )
-            let distance = hypot(directionDisplacement.x, directionDisplacement.y)
-            guard distance >= Self.directionSlop else { return }
+            // UIKit は `shouldBegin` を接触ごとに 1 回しか問い合わせず、その 1 回は内部の閾値に達した
+            // 直後の、まだ動きの向きが定まっていないサンプルで来ることがある（実測で `(±4..6, 0.0)`）。
+            // `dismissDirectionSlop` に届くまで `touchesMoved` を UIKit 自身の認識機構へ渡さないことで、
+            // 意味のある変位が出るまで最初の問い合わせそのものを遅らせる。
+            guard PlayerGestureMath.hasDismissDirectionSlop(directionDisplacement) else { return }
         }
         super.touchesMoved(touches, with: event)
     }
@@ -59,7 +54,10 @@ final class PlayerDismissPan: UIPanGestureRecognizer {
         let scrollView = Self.enclosingScrollView(at: location(in: view), in: view)
         trackedScrollView = scrollView
         startedAtTop =
-            scrollView.map { $0.contentOffset.y <= -$0.adjustedContentInset.top + Self.topEpsilon } ?? true
+            scrollView.map {
+                PlayerGestureMath.isAtTop(
+                    contentOffsetY: $0.contentOffset.y, adjustedTopInset: $0.adjustedContentInset.top)
+            } ?? true
     }
 
     override func reset() {

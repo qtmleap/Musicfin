@@ -1,0 +1,275 @@
+import Foundation
+import Synchronization
+
+/// Jellyfin と同じ PascalCase の JSON を返し、送られた要求を記録する代役。
+private nonisolated final class LibraryServer: JellyfinTransport {
+    private struct State {
+        var sent: [URLRequest] = []
+        var failing: Set<LibraryFeed> = []
+        var failsFavorite = false
+        var hasHistory = true
+        var isHeld = false
+        var waiting: [CheckedContinuation<Void, Never>] = []
+    }
+
+    private let state = Mutex(State())
+    let arrivals: AsyncStream<Void>
+    private let arrived: AsyncStream<Void>.Continuation
+
+    init() { (arrivals, arrived) = AsyncStream.makeStream(of: Void.self) }
+
+    var sent: [URLRequest] { state.withLock { $0.sent } }
+    func clear() { state.withLock { $0.sent = [] } }
+    func fail(_ feeds: Set<LibraryFeed>) { state.withLock { $0.failing = feeds } }
+    func failFavorites(_ value: Bool) { state.withLock { $0.failsFavorite = value } }
+    func clearHistory() { state.withLock { $0.hasHistory = false } }
+    func hold() { state.withLock { $0.isHeld = true } }
+
+    func release() {
+        let waiting = state.withLock { state in
+            state.isHeld = false
+            defer { state.waiting = [] }
+            return state.waiting
+        }
+        for continuation in waiting { continuation.resume() }
+    }
+
+    func data(for request: URLRequest, isReport: Bool) async throws -> (Data, URLResponse) {
+        await withCheckedContinuation { continuation in
+            let held = state.withLock { state in
+                state.sent.append(request)
+                if state.isHeld { state.waiting.append(continuation) }
+                return state.isHeld
+            }
+            arrived.yield()
+            if !held { continuation.resume() }
+        }
+        let url = request.url!
+        let (status, body) = state.withLock { reply(to: url, state: $0) }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        return (Data(body.utf8), response)
+    }
+
+    func playlistLines(
+        for request: URLRequest, acceptingMIMETypes: Set<String>
+    ) async throws -> (lines: [String], response: HTTPURLResponse)? { nil }
+
+    private func reply(to url: URL, state: State) -> (Int, String) {
+        if url.path.contains("/UserFavoriteItems/") { return (state.failsFavorite ? 500 : 200, "{}") }
+        let query = Self.query(url)
+        if let feed = Self.feed(query) {
+            if state.failing.contains(feed) { return (500, "feed down") }
+            let history = feed == .recentlyPlayedAlbums || feed == .recentlyPlayedTracks
+            let ids = history && !state.hasHistory ? [] : ["\(feed)-1", "\(feed)-2"]
+            let type = query["includeItemTypes"]!
+            return (200, Self.page(ids.map { Self.item($0, type: type) }, total: ids.count, start: 0))
+        }
+        // 残りはアルバム一覧。要求された範囲だけを切り出して返す。
+        let start = Int(query["startIndex"] ?? "") ?? 0
+        let limit = Int(query["limit"] ?? "") ?? 0
+        let range = start..<min(start + limit, 250)
+        let items = range.map { index in
+            let genre = index == 249 ? "Ambient" : index % 2 == 0 ? "Rock" : "Jazz"
+            return Self.item(Self.albumID(index), type: "MusicAlbum", genre: genre)
+        }
+        return (200, Self.page(items, total: 250, start: start))
+    }
+
+    static func albumID(_ index: Int) -> String { "album-\(index)" }
+
+    static func query(_ url: URL) -> [String: String] {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+    }
+
+    /// 並びと絞り込みの組でホームの枠を見分ける。アルバム一覧（名前順・絞り込みなし）は nil。
+    static func feed(_ query: [String: String]) -> LibraryFeed? {
+        let audio = query["includeItemTypes"] == "Audio"
+        switch (query["sortBy"], query["filters"]) {
+        case ("DateCreated", nil): return .recentlyAdded
+        case ("PlayCount", "IsPlayed"): return .frequentlyPlayed
+        case ("SortName", "IsFavorite"): return .favoriteTracks
+        case ("DatePlayed", "IsPlayed"): return audio ? .recentlyPlayedTracks : .recentlyPlayedAlbums
+        default: return nil
+        }
+    }
+
+    private static func item(_ id: String, type: String, genre: String = "Pop") -> String {
+        #"{"Id":"\#(id)","Name":"\#(id)","Type":"\#(type)","Genres":["\#(genre)"],"#
+            + #""UserData":{"IsFavorite":false,"PlayCount":3}}"#
+    }
+
+    private static func page(_ items: [String], total: Int, start: Int) -> String {
+        #"{"Items":[\#(items.joined(separator: ","))],"TotalRecordCount":\#(total),"StartIndex":\#(start)}"#
+    }
+}
+
+@main
+struct HomeAndPagingIntegrationTests {
+    private static let homeFeeds = LibraryFeed.allCases.filter { $0 != .tracks }
+
+    static func main() async throws {
+        // 要求が届かない不具合は到着待ちのまま止まるので、期限で失敗にする。
+        let watchdog = DispatchWorkItem { expect(false, "Home and paging tests timed out") }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: watchdog)
+        defer { watchdog.cancel() }
+        for feed in homeFeeds { await survivesOneFailedFeed(feed) }
+        await clearsHistoryOnRefresh()
+        await ignoresDuplicateHomeRequests()
+        try await pagesAlbumsThroughClient()
+        await sendsFavoriteChanges()
+        print("HomeAndPaging: partial failure, recovery, history, duplicate guard, 250 albums and favorites passed")
+    }
+
+    private static func makeClient(_ server: LibraryServer) -> JellyfinClient {
+        JellyfinClient(
+            serverURL: URL(string: "https://music.example/jellyfin")!, deviceID: "device", accessToken: "token",
+            userID: "user", transport: server)
+    }
+
+    private static func makeStore(_ server: LibraryServer) -> LibraryStore {
+        let store = LibraryStore()
+        store.configure(client: makeClient(server))
+        return store
+    }
+
+    private static func ids(_ feed: LibraryFeed) -> [String] { ["\(feed)-1", "\(feed)-2"] }
+
+    private static func requestedFeeds(_ server: LibraryServer) -> [LibraryFeed] {
+        server.sent.compactMap { LibraryServer.feed(LibraryServer.query($0.url!)) }
+    }
+
+    private static func failureMessage(_ state: LibraryStore.LoadState) -> String? {
+        if case .failed(let message) = state { return message }
+        return nil
+    }
+
+    private static func survivesOneFailedFeed(_ broken: LibraryFeed) async {
+        let server = LibraryServer()
+        let store = makeStore(server)
+        server.fail([broken])
+        await store.loadHome()
+        expect(failureMessage(store.homeState)?.contains("500") == true, "\(broken): \(store.homeState)")
+        for feed in homeFeeds {
+            let page = store.page(for: feed)
+            expect(page.items.map(\.id) == (feed == broken ? [] : ids(feed)), "\(broken) affected \(feed)")
+            expect((page.errorMessage != nil) == (feed == broken))
+        }
+        let expectedLast = broken == .recentlyPlayedAlbums ? nil : ids(.recentlyPlayedAlbums).first
+        expect(store.lastPlayedAlbum?.id == expectedLast)
+        expect(requestedFeeds(server).count == 5)
+
+        server.fail([])
+        server.clear()
+        await store.loadHome(force: true)
+        expect(store.homeState == .loaded, "\(broken) did not recover: \(store.homeState)")
+        for feed in homeFeeds { expect(store.page(for: feed).items.map(\.id) == ids(feed)) }
+        expect(store.lastPlayedAlbum?.id == ids(.recentlyPlayedAlbums).first)
+        expect(Set(requestedFeeds(server)) == Set(homeFeeds) && server.sent.count == 5)
+        for request in server.sent {
+            let query = LibraryServer.query(request.url!)
+            expect(query["startIndex"] == "0" && query["limit"] == "20" && query["userId"] == "user")
+            expect(request.httpMethod == "GET" && request.url!.path == "/jellyfin/Items")
+        }
+
+        // 更新で 1 枠が失敗しても、直前まで見えていた中身は残す。
+        server.fail([broken])
+        await store.loadHome(force: true)
+        expect(failureMessage(store.homeState) != nil)
+        for feed in homeFeeds { expect(store.page(for: feed).items.map(\.id) == ids(feed), "\(feed) was lost") }
+    }
+
+    private static func clearsHistoryOnRefresh() async {
+        let server = LibraryServer()
+        let store = makeStore(server)
+        await store.loadHome()
+        expect(store.lastPlayedAlbum != nil && !store.recentlyPlayedTracks.isEmpty)
+        server.clearHistory()
+        await store.loadHome(force: true)
+        expect(store.homeState == .loaded)
+        expect(store.recentlyPlayedAlbums.isEmpty && store.recentlyPlayedTracks.isEmpty)
+        expect(store.lastPlayedAlbum == nil, "A cleared history left the last played album")
+        expect(store.recentlyAdded.map(\.id) == ids(.recentlyAdded))
+
+        store.configure(client: nil)
+        expect(store.homeState == .idle && store.recentlyAdded.isEmpty && store.lastPlayedAlbum == nil)
+        server.clear()
+        await store.loadHome(force: true)
+        expect(server.sent.isEmpty && store.homeState == .idle)
+    }
+
+    private static func ignoresDuplicateHomeRequests() async {
+        let server = LibraryServer()
+        let store = makeStore(server)
+        server.hold()
+        let first = Task { await store.loadHome() }
+        var arrivals = server.arrivals.makeAsyncIterator()
+        for _ in homeFeeds { await arrivals.next() }
+        expect(store.homeState == .loading)
+        await store.loadHome()
+        await store.loadHome(force: true)
+        expect(server.sent.count == 5, "A load in progress was requested again")
+        server.release()
+        await first.value
+        expect(store.homeState == .loaded)
+        await store.loadHome()
+        expect(server.sent.count == 5, "A loaded home was requested again")
+    }
+
+    private static func pagesAlbumsThroughClient() async throws {
+        let server = LibraryServer()
+        let client = makeClient(server)
+        let catalog = AlbumCatalog()
+        await catalog.loadNext { try await client.fetchAlbums(startIndex: $0) }
+        expect(catalog.items.count == 100 && !catalog.isComplete)
+        expect(catalog.genres.isEmpty && catalog.albums(in: "Rock").isEmpty, "Genres settled on a partial list")
+        await catalog.loadAll { try await client.fetchAlbums(startIndex: $0) }
+        expect(catalog.isComplete && catalog.errorMessage == nil && !catalog.needsManualContinuation)
+        expect(catalog.items.map(\.id) == (0..<250).map(LibraryServer.albumID))
+        expect(catalog.items.allSatisfy { $0.type == .musicAlbum && $0.userData?.playCount == 3 })
+        expect(catalog.genres == ["Ambient", "Jazz", "Rock"], "\(catalog.genres)")
+        expect(catalog.albums(in: "Ambient").map(\.id) == ["album-249"])
+        expect(catalog.albums(in: "Rock").count == 125 && catalog.albums(in: "Jazz").count == 124)
+
+        let queries = server.sent.map { LibraryServer.query($0.url!) }
+        expect(queries.map { $0["startIndex"] } == ["0", "100", "200"], "\(queries)")
+        expect(queries.allSatisfy { $0["limit"] == "100" && $0["includeItemTypes"] == "MusicAlbum" })
+        await catalog.loadAll { try await client.fetchAlbums(startIndex: $0) }
+        await catalog.loadNext { try await client.fetchAlbums(startIndex: $0) }
+        expect(server.sent.count == 3, "A completed catalog was requested again")
+    }
+
+    private static func sendsFavoriteChanges() async {
+        let server = LibraryServer()
+        let store = makeStore(server)
+        await store.loadHome()
+        let item = store.recentlyPlayedTracks[0]
+        server.clear()
+        await store.toggleFavorite(item)
+        expect(store.isFavorite(for: item) && store.recentlyPlayedTracks[0].isFavorite)
+        await store.toggleFavorite(item)
+        expect(!store.isFavorite(for: item) && !store.recentlyPlayedTracks[0].isFavorite)
+        expect(server.sent.map(\.httpMethod) == ["POST", "DELETE"])
+        for request in server.sent {
+            expect(request.url!.path == "/jellyfin/UserFavoriteItems/\(item.id)", request.url!.path)
+            expect(LibraryServer.query(request.url!) == ["userId": "user"])
+            expect(request.httpBody == nil && request.value(forHTTPHeaderField: "Content-Type") == nil)
+            expect(request.value(forHTTPHeaderField: "Authorization")?.contains(#"Token="token""#) == true)
+        }
+
+        server.failFavorites(true)
+        server.clear()
+        await store.toggleFavorite(item)
+        expect(server.sent.map(\.httpMethod) == ["POST"])
+        expect(!store.isFavorite(for: item) && !store.recentlyPlayedTracks[0].isFavorite, "A 500 was not rolled back")
+    }
+}
+
+/// `assert` は `-O` で消えて検証が素通りするため、最適化に関係なく失敗させる。
+private nonisolated func expect(
+    _ condition: @autoclosure () -> Bool, _ message: String = "", file: StaticString = #fileID, line: UInt = #line
+) {
+    guard !condition() else { return }
+    FileHandle.standardError.write(Data("\(file):\(line): expectation failed \(message)\n".utf8))
+    exit(1)
+}

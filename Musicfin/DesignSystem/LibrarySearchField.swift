@@ -30,20 +30,12 @@ private struct LibrarySearchField: UIViewRepresentable {
     func updateUIView(_ field: UISearchTextField, context: Context) {
         context.coordinator.text = $text
         field.placeholder = prompt
-        // 変換途中の文字を SwiftUI の再評価で壊さない。
-        guard field.markedTextRange == nil, field.text != text else { return }
-        // 再評価は入力より遅れて届くので、この欄が自分で送った値が古いまま返ってくる。
-        // 速く打つと「Ray」が「R」に戻るのはこれ。ただし編集中を丸ごと除くと、sidebar の
-        // 検索を選び直したときの `searchQuery = ""` まで届かなくなる。そこで「自分が送った値」
-        // だけを無視し、外から来た値は編集中でも反映する。
-        // 送った順に消すのは、編集中に一度空にした履歴が残ったままだと、
-        // 後から来た外部の空文字まで自分の echo と見なして無視してしまうため。
-        if let echo = context.coordinator.sentTexts.firstIndex(of: text) {
-            context.coordinator.sentTexts.removeFirst(echo + 1)
-            return
-        }
+        // 遅れて届く再評価で入力中の文字を壊さないかは `SearchFieldEchoTracker` が決める。
+        guard
+            context.coordinator.echoes.shouldApply(
+                text, fieldText: field.text, hasMarkedText: field.markedTextRange != nil)
+        else { return }
         field.text = text
-        context.coordinator.sentTexts.removeAll()
     }
 
     func sizeThatFits(
@@ -59,14 +51,14 @@ private struct LibrarySearchField: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var text: Binding<String>
-        /// この欄が binding へ送った値を送った順に憶える。遅れて返ってくる再評価を外からの変更と見分ける。
-        var sentTexts: [String] = []
+        /// 遅れて返ってくる再評価を外からの変更と見分ける。
+        var echoes = SearchFieldEchoTracker()
 
         init(text: Binding<String>) { self.text = text }
 
         @objc func textChanged(_ field: UISearchTextField) {
             let current = field.text ?? ""
-            sentTexts.append(current)
+            echoes.recordSent(current)
             text.wrappedValue = current
         }
 
@@ -76,9 +68,8 @@ private struct LibrarySearchField: UIViewRepresentable {
             return true
         }
 
-        /// 編集を抜けたら憶えた値を捨てる。次の編集まで持ち越すと、外からの変更を取りこぼす。
         func textFieldDidEndEditing(_ textField: UITextField) {
-            sentTexts.removeAll()
+            echoes.endEditing()
         }
     }
 }

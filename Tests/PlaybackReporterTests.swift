@@ -126,10 +126,14 @@ struct PlaybackReporterTests {
         await restartAfterStopCreatesSession()
         await sendsInOrderWhileStalled()
         await coalescesPeriodicProgress()
+        await reportsBackwardJumpAtInterval()
+        await measuresIntervalFromExplicitSeek()
+        await ignoresProgressOfOtherTracks()
+        await honorsCustomInterval()
         await continuesAfterFailure()
         await closedReporterDoesNotHang()
         await releaseDrainsQueue()
-        print("PlaybackReporter: sessions, FIFO order, coalescing, failures, close and release passed")
+        print("PlaybackReporter: sessions, FIFO order, coalescing, intervals, failures, close and release passed")
     }
 
     private static func resumeKeepsSession() async {
@@ -205,6 +209,81 @@ struct PlaybackReporterTests {
                 "start a 0.0", "playing a 30.0", "paused a 31.0", "playing a 31.0", "playing a 51.0",
                 "stop a 52.0", "start b 0.0", "playing b 10.0",
             ])
+    }
+
+    /// 定期報告を 1 件だけ試し、送られた分を照合する。
+    /// 続けて投入するとまとめられて境界の判定が見えなくなるので、1 件ごとに送り切る。
+    private static func expectPeriodic(
+        _ reporter: PlaybackReporter, _ client: FakeClient, _ itemID: String? = "a", at position: TimeInterval,
+        sends expected: [String], line: UInt = #line
+    ) async {
+        await reporter.flush()
+        let sent = client.calls.count
+        reporter.progressIfNeeded(itemID: itemID, position: position, isPaused: false)
+        await reporter.flush()
+        let added = Array(client.summaries.dropFirst(sent))
+        expect(added == expected, "at \(position): \(added)", line: line)
+    }
+
+    private static func reportsBackwardJumpAtInterval() async {
+        let client = FakeClient()
+        let reporter = PlaybackReporter(client: client)
+        reporter.start(itemID: "a", position: 100)
+        await expectPeriodic(reporter, client, at: 90.01, sends: [])
+        await expectPeriodic(reporter, client, at: 90, sends: ["playing a 90.0"])
+        // 戻った先が次の基準になるので、元の位置との差では判定しない。
+        await expectPeriodic(reporter, client, at: 80.01, sends: [])
+        await expectPeriodic(reporter, client, at: 99.99, sends: [])
+        await expectPeriodic(reporter, client, at: 80, sends: ["playing a 80.0"])
+        await expectPeriodic(reporter, client, at: 0, sends: ["playing a 0.0"])
+        expect(Set(client.calls.map(\.sessionID)).count == 1, "jumping back must keep the session")
+    }
+
+    private static func measuresIntervalFromExplicitSeek() async {
+        // 前後どちらへのシークでも、シーク前の位置からは 10 秒以上離れている位置で確かめる。
+        for (origin, target) in [(0.0, 60.0), (100.0, 40.0)] {
+            for direction in [-1.0, 1.0] {
+                let client = FakeClient()
+                let reporter = PlaybackReporter(client: client)
+                reporter.start(itemID: "a", position: origin)
+                reporter.progress(itemID: "a", position: target, isPaused: false)
+                let far = target + 10 * direction
+                await expectPeriodic(reporter, client, at: target + 9.99 * direction, sends: [])
+                await expectPeriodic(reporter, client, at: far, sends: ["playing a \(far)"])
+                expect(client.summaries.prefix(2) == ["start a \(origin)", "playing a \(target)"])
+            }
+        }
+    }
+
+    /// 別の曲の位置で基準が動くと、今の曲の次の報告が早まったり抜けたりする。
+    private static func ignoresProgressOfOtherTracks() async {
+        for itemID in ["other", nil] {
+            let client = FakeClient()
+            let reporter = PlaybackReporter(client: client)
+            await expectPeriodic(reporter, client, itemID, at: 50, sends: [])
+            reporter.start(itemID: "a", position: 0)
+            await expectPeriodic(reporter, client, itemID, at: 50, sends: [])
+            await expectPeriodic(reporter, client, at: 9.99, sends: [])
+            await expectPeriodic(reporter, client, itemID, at: 15, sends: [])
+            reporter.progress(itemID: itemID, position: 15, isPaused: true)
+            await expectPeriodic(reporter, client, at: 10, sends: ["playing a 10.0"])
+            reporter.stop(itemID: "a", position: 11)
+            await expectPeriodic(reporter, client, at: 50, sends: [])
+            expect(client.summaries == ["start a 0.0", "playing a 10.0", "stop a 11.0"])
+        }
+    }
+
+    private static func honorsCustomInterval() async {
+        // 既定の 10 秒より短い場合と長い場合の両方で、既定値に戻っていないことを確かめる。
+        for interval in [3.0, 25.0] {
+            let client = FakeClient()
+            let reporter = PlaybackReporter(client: client, progressInterval: interval)
+            reporter.start(itemID: "a", position: 50)
+            await expectPeriodic(reporter, client, at: 49.99 + interval, sends: [])
+            await expectPeriodic(reporter, client, at: 50 + interval, sends: ["playing a \(50 + interval)"])
+            await expectPeriodic(reporter, client, at: 50.01, sends: [])
+            await expectPeriodic(reporter, client, at: 50, sends: ["playing a 50.0"])
+        }
     }
 
     private static func continuesAfterFailure() async {

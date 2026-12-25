@@ -90,18 +90,13 @@ private struct SeekGesture: UIGestureRecognizerRepresentable {
 /// 本文の縦スクロールを奪ったままになるため。失敗へ落とせるのは UIKit 側の認識器だけ。
 /// `private` にしないのは、終了 pan がこの型の失敗を待つ依存を作るため（仕様 4.1.1 章）。
 final class SeekGestureRecognizer: UIGestureRecognizer {
-    /// 方向を判定するまでの待機量と、横と認める比。**このアプリの操作上の決定値**であり、
-    /// Apple Music の実測値でも `ScrollView` の内部しきい値でもない（仕様 4.2 章）。
-    private static let decisionDistance: CGFloat = 10
-    private static let horizontalRatio: CGFloat = 1.5
-
     private var origin: CGPoint?
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
         // 2 本目以降は確定させない。成立前なら失敗、成立後なら取り消しで、どちらもシークしない。
         guard numberOfTouches == 1, let touch = touches.first else {
-            state = state == .possible ? .failed : .cancelled
+            state = releaseState(isInterrupted: true)
             return
         }
         origin = touch.location(in: view)
@@ -110,33 +105,38 @@ final class SeekGestureRecognizer: UIGestureRecognizer {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesMoved(touches, with: event)
         guard let origin, let touch = touches.first else { return }
+        let isTracking: Bool
         switch state {
-        case .possible:
-            let movement = CGPoint(
-                x: touch.location(in: view).x - origin.x,
-                y: touch.location(in: view).y - origin.y
-            )
-            // 10 pt に届くまでは何も決めない。`.possible` のままなので本文のスクロールも妨げない。
-            guard max(abs(movement.x), abs(movement.y)) >= Self.decisionDistance else { return }
-            // 判定は一度だけ。横と言い切れない斜め・同値はスクロール側へ渡し、この接触ではもう戻らない。
-            state = abs(movement.x) > abs(movement.y) * Self.horizontalRatio ? .began : .failed
-        case .began, .changed:
-            // 開始後は固定する。指が縦へ流れても、領域の外へ出ても同じ接触のまま続ける（仕様 4.2 章）。
-            state = .changed
-        default:
-            break
+        case .possible: isTracking = false
+        case .began, .changed: isTracking = true
+        default: return
+        }
+        let location = touch.location(in: view)
+        let movement = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
+        switch PlayerGestureMath.seekMove(isTracking: isTracking, movement: movement) {
+        case .undecided: break
+        case .yield: state = .failed
+        case .begin: state = .began
+        case .change: state = .changed
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesEnded(touches, with: event)
-        // 10 pt に届かないまま離したタップはここで失敗させる。`.ended` にすると押した位置へ飛ぶ。
-        state = state == .possible ? .failed : .ended
+        state = releaseState(isInterrupted: false)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesCancelled(touches, with: event)
-        state = state == .possible ? .failed : .cancelled
+        state = releaseState(isInterrupted: true)
+    }
+
+    private func releaseState(isInterrupted: Bool) -> UIGestureRecognizer.State {
+        switch PlayerGestureMath.seekRelease(isTracking: state != .possible, isInterrupted: isInterrupted) {
+        case .failed: .failed
+        case .ended: .ended
+        case .cancelled: .cancelled
+        }
     }
 
     override func reset() {
