@@ -233,6 +233,9 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation 
   Musicfin/Features/Library/LibraryFeed.swift \
   Musicfin/Features/Library/MediaPageCollection.swift \
   Musicfin/Features/Library/LibraryStore.swift \
+  Musicfin/DesignSystem/ArtworkRequest.swift \
+  Musicfin/DesignSystem/ArtworkDataStore.swift \
+  Musicfin/DesignSystem/ArtworkPrefetch.swift \
   Musicfin/Features/Library/LibraryStore+Jellyfin.swift \
   Musicfin/Player/*.swift \
   Musicfin/AppSessionCoordinator.swift \

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// ホーム。最近追加・よく聴く・お気に入り・アルバム一覧を縦に並べる（`docs/ui-spec.md` 2 章）。
+/// ホーム。Top Picks・最近再生したアルバムと曲・お気に入りの曲・アルバム探索を縦に並べる（`docs/ui-spec.md` 2 章）。
 struct HomeView: View {
     let showAlbums: () -> Void
     @Environment(AuthStore.self) private var auth

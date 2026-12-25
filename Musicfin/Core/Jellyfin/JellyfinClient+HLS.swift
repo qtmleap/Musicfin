@@ -11,19 +11,27 @@ nonisolated extension JellyfinClient {
     /// （`TranscodeReasons=ContainerNotSupported, VideoCodecNotSupported`）、AVFoundation がそのまま要求して
     /// -1005 で失敗する。ここでマスターを先読みし、補正した子 URI（メディアプレイリスト）を直接渡す。
     /// 直接再生やメディアプレイリストの場合、また取得に失敗した場合は元の URL を返し、成否は AVPlayer に委ねる。
+    /// 取り消されたときだけは `CancellationError` を投げる。
     @concurrent
     func resolvedAudioStreamURL(itemID: String, quality: StreamQuality) async throws -> URL {
-        guard let url = audioStreamURL(itemID: itemID, quality: quality) else {
+        guard let url = try audioStreamURL(itemID: Self.pathSegment(itemID), quality: quality) else {
             throw JellyfinError.missingCredentials
         }
 
         var request = URLRequest(url: url)
         request.setValue("application/vnd.apple.mpegurl, */*", forHTTPHeaderField: "Accept")
 
-        guard
-            let playlist = try? await transport.playlistLines(for: request, acceptingMIMETypes: Self.hlsMIMETypes)
-        else { return url }
-        return Self.variantURL(inMasterPlaylist: playlist.lines, relativeTo: playlist.response.url ?? url) ?? url
+        do {
+            let playlist = try await transport.playlistLines(for: request, acceptingMIMETypes: Self.hlsMIMETypes)
+            guard let playlist else { return url }
+            return Self.variantURL(inMasterPlaylist: playlist.lines, relativeTo: playlist.response.url ?? url) ?? url
+        } catch {
+            // 取り消しを先読みの失敗と混同すると、もう要らない曲の URL を返して再生器に積ませてしまう。
+            if error is CancellationError || (error as? URLError)?.code == .cancelled || Task.isCancelled {
+                throw CancellationError()
+            }
+            return url
+        }
     }
 
     /// マスタープレイリストから最初のバリアントの絶対 URL を取り出す。メディアプレイリストなら nil。

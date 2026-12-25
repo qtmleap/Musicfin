@@ -73,11 +73,18 @@ extension NowPlayingCenter {
             commands: commands,
             infoStore: SystemNowPlayingInfoStore(),
             commandRegistrar: SystemRemoteCommandRegistrar(),
-            artworkLoader: { await ArtworkLoader.shared.image(for: $0) }
+            artworkLoader: { reference in
+                let request = ArtworkRequest(url: reference.url, authorization: reference.authorization)
+                return try? await ArtworkLoader.shared.image(for: request).get()
+            }
         )
     }
 
     func updateClient(_ client: JellyfinClient) {
-        updateArtworkURLProvider { client.artworkURL(for: $0, maxSize: 600) }
+        // 画面側と同じ認証と寸法の段に揃え、大きなアートワークの保存済み画像と進行中の取得を分け合う。
+        updateArtworkProvider { item in
+            ArtworkRequest(item: item, client: client, size: 600)
+                .map { ArtworkReference(url: $0.url, authorization: $0.authorization) }
+        }
     }
 }

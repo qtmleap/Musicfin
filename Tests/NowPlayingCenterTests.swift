@@ -17,7 +17,7 @@ struct NowPlayingCenterTests {
         omitsMissingFields()
         updatesElapsedTimeOnly()
         await loadsArtworkOncePerTrack()
-        await ignoresArtworkOfPreviousTrack()
+        await ignoresArtworkOfPreviousSource()
         await discardsArtworkAfterClear()
         await toleratesMissingArtwork()
         releasesRemoteCommands()
@@ -84,10 +84,9 @@ struct NowPlayingCenterTests {
                 center.playCommand, center.pauseCommand, center.togglePlayPauseCommand, center.nextTrackCommand,
                 center.previousTrackCommand, center.changePlaybackPositionCommand,
             ]
+            let skips = [center.skipForwardCommand, center.skipBackwardCommand]
             expect(enabled.allSatisfy(\.isEnabled), "every supported command must be enabled")
-            expect(
-                !center.skipForwardCommand.isEnabled && !center.skipBackwardCommand.isEnabled,
-                "skipping must give way to track changes")
+            expect(skips.allSatisfy { !$0.isEnabled }, "skipping must give way to track changes")
         }
         expect(registrar == nil, "the handlers must not retain the registrar")
         expect(second == nil, "releasing the registrar must remove its handlers")
@@ -114,28 +113,22 @@ struct NowPlayingCenterTests {
     private static func publishesTrackInformation() {
         let rig = Rig()
         rig.center.update(item: track("A"), isPlaying: true, position: 12, duration: 180)
-        expect(rig.string(MPMediaItemPropertyTitle) == "Title A", "the title must be published")
-        expect(rig.string(MPMediaItemPropertyArtist) == "Artist A", "the artist must be published")
-        expect(rig.string(MPMediaItemPropertyAlbumTitle) == "Album A", "the album must be published")
-        expect(rig.number(MPMediaItemPropertyPlaybackDuration) == 180, "the duration must be published")
-        expect(rig.number(MPMediaItemPropertyAlbumTrackNumber) == 3, "the track number must be published")
-        expect(rig.number(MPMediaItemPropertyDiscNumber) == 2, "the disc number must be published")
-        expect(rig.number(MPNowPlayingInfoPropertyElapsedPlaybackTime) == 12, "the position must be published")
-        expect(rig.number(MPNowPlayingInfoPropertyPlaybackRate) == 1, "a playing track must advance")
-        expect(
-            rig.number(MPMediaItemPropertyMediaType) == Double(MPMediaType.music.rawValue), "the type must be music")
-        expect(
-            rig.store.nowPlayingInfo?[MPNowPlayingInfoPropertyIsLiveStream] as? Bool == false,
-            "a track must not be shown as a live stream")
+        let expected: [String: AnyHashable] = [
+            MPMediaItemPropertyTitle: "Title A", MPMediaItemPropertyArtist: "Artist A",
+            MPMediaItemPropertyAlbumTitle: "Album A", MPMediaItemPropertyPlaybackDuration: 180.0,
+            MPMediaItemPropertyAlbumTrackNumber: 3, MPMediaItemPropertyDiscNumber: 2,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: 12.0, MPNowPlayingInfoPropertyPlaybackRate: 1.0,
+            MPMediaItemPropertyMediaType: MPMediaType.music.rawValue, MPNowPlayingInfoPropertyIsLiveStream: false,
+        ]
+        expect(rig.store.nowPlayingInfo as? [String: AnyHashable] == expected, "every field must be published")
         expect(rig.store.playbackState == .playing, "the state must follow playback")
 
         rig.center.update(item: track("A"), isPlaying: false, position: 13, duration: 180)
-        expect(rig.number(MPNowPlayingInfoPropertyPlaybackRate) == 0, "a paused track must not advance")
-        expect(rig.store.playbackState == .paused, "the state must follow the pause")
+        let isStopped = rig.number(MPNowPlayingInfoPropertyPlaybackRate) == 0 && rig.store.playbackState == .paused
+        expect(isStopped, "a paused track must not advance")
 
         rig.center.update(item: nil, isPlaying: true, position: 0, duration: 0)
-        expect(rig.store.nowPlayingInfo == nil, "a missing track must clear the information")
-        expect(rig.store.playbackState == .stopped, "a missing track must stop the state")
+        expect(rig.isCleared, "a missing track must clear the information")
     }
 
     /// 前の曲の値が残ると、別の曲の情報として表示されてしまう。
@@ -159,91 +152,88 @@ struct NowPlayingCenterTests {
         expect(rig.store.nowPlayingInfo == nil, "a late tick must not revive cleared information")
 
         rig.center.update(item: track("A"), isPlaying: true, position: 0, duration: 180)
-        let keys = rig.store.nowPlayingInfo.map { Set($0.keys) }
+        var expected = rig.store.nowPlayingInfo as? [String: AnyHashable]
+        expected?[MPNowPlayingInfoPropertyElapsedPlaybackTime] = 7.0
+        expected?[MPNowPlayingInfoPropertyPlaybackRate] = 0.0
         rig.center.updateElapsed(7, isPlaying: false)
-        expect(rig.number(MPNowPlayingInfoPropertyElapsedPlaybackTime) == 7, "the elapsed time must be replaced")
-        expect(rig.number(MPNowPlayingInfoPropertyPlaybackRate) == 0, "the rate must be replaced")
-        expect(rig.store.nowPlayingInfo.map { Set($0.keys) } == keys, "the other fields must survive")
-        expect(rig.string(MPMediaItemPropertyTitle) == "Title A", "the title must survive")
-        expect(rig.number(MPMediaItemPropertyPlaybackDuration) == 180, "the duration must survive")
+        let isReplaced = expected != nil && rig.store.nowPlayingInfo as? [String: AnyHashable] == expected
+        expect(isReplaced, "only the elapsed time and the rate must be replaced")
     }
 
     // MARK: - アートワーク
 
     private static func loadsArtworkOncePerTrack() async {
-        let rig = Rig(expecting: ["/A"])
-        rig.center.update(item: track("A"), isPlaying: true, position: 0, duration: 180)
-        await rig.loader.waitForRequests(1)
+        let rig = Rig(expecting: ["/A", "/A bob"])
+        await rig.show(track("A"), request: 1)
         rig.center.updateElapsed(4, isPlaying: true)
-        rig.loader.finish(0, with: image(side: 2))
-        await rig.center.waitForArtworkTask()
+        await rig.finishArtwork(0, with: image(side: 2))
         let artwork = rig.artwork
-        expect(artwork?.bounds.width == 2, "the loaded artwork must be published")
-        expect(rig.number(MPNowPlayingInfoPropertyElapsedPlaybackTime) == 4, "the artwork must not rewind the time")
+        let isAtTick = rig.number(MPNowPlayingInfoPropertyElapsedPlaybackTime) == 4
+        expect(artwork?.bounds.width == 2 && isAtTick, "the artwork must be published without rewinding the time")
 
         rig.center.update(item: track("A"), isPlaying: false, position: 9, duration: 180)
         rig.center.update(item: track("A"), isPlaying: true, position: 9, duration: 180)
         await rig.center.waitForArtworkTask()
         expect(artwork != nil && rig.artwork === artwork, "the same track must keep its artwork")
+
+        rig.provideArtwork(authorization: "bob")
+        await rig.show(track("A"), request: 2)
+        expect(rig.artwork == nil, "another account must not inherit the artwork")
+        await rig.finishArtwork(1, with: image(side: 3))
+        expect(rig.artwork?.bounds.width == 3, "another account must load its own artwork")
         rig.expectSettled()
     }
 
-    private static func ignoresArtworkOfPreviousTrack() async {
-        let rig = Rig(expecting: ["/A", "/B"])
-        rig.center.update(item: track("A"), isPlaying: true, position: 0, duration: 180)
-        await rig.loader.waitForRequests(1)
-        let stale = await rig.pendingArtworkTask()
+    /// 曲の ID が同じでもアカウントが違えば、遅れて届いた絵を受け取ってはならない。
+    private static func ignoresArtworkOfPreviousSource() async {
+        for (id, authorization, request) in [("B", nil, "/B"), ("A", "bob", "/A bob")] {
+            let rig = Rig(expecting: ["/A", request])
+            await rig.show(track("A"), request: 1)
+            let stale = await rig.pendingArtworkTask()
 
-        rig.center.update(item: track("B"), isPlaying: true, position: 0, duration: 180)
-        await rig.loader.waitForRequests(2)
-        rig.loader.finish(1, with: image(side: 3))
-        await rig.center.waitForArtworkTask()
-        expect(rig.artwork?.bounds.width == 3, "the current artwork must be published")
+            rig.provideArtwork(authorization: authorization)
+            await rig.show(track(id), request: 2)
+            await rig.finishArtwork(1, with: image(side: 3))
+            expect(rig.artwork?.bounds.width == 3, "the current artwork must be published: \(request)")
 
-        rig.loader.finish(0, with: image(side: 2))
-        await stale.value
-        expect(rig.artwork?.bounds.width == 3, "a late artwork must not replace the current one")
-        expect(rig.string(MPMediaItemPropertyTitle) == "Title B", "a late artwork must not touch the track")
-        rig.expectSettled()
+            rig.loader.finish(0, with: image(side: 2))
+            await stale.value
+            let isCurrent = rig.artwork?.bounds.width == 3 && rig.string(MPMediaItemPropertyTitle) == "Title \(id)"
+            expect(isCurrent, "a late artwork must not replace the current one: \(request)")
+            rig.expectSettled()
+        }
     }
 
     private static func discardsArtworkAfterClear() async {
         let rig = Rig(expecting: ["/A", "/A", "/A"])
-        rig.center.update(item: track("A"), isPlaying: true, position: 0, duration: 180)
-        await rig.loader.waitForRequests(1)
+        await rig.show(track("A"), request: 1)
         let cleared = await rig.pendingArtworkTask()
         rig.center.clear()
-        expect(rig.store.nowPlayingInfo == nil, "clearing must remove the information")
-        expect(rig.store.playbackState == .stopped, "clearing must stop the state")
+        expect(rig.isCleared, "clearing must remove the information")
         rig.loader.finish(0, with: image(side: 2))
         await cleared.value
         expect(rig.store.nowPlayingInfo == nil, "a late artwork must not revive the information")
 
         // 同じ曲を鳴らし直すと曲の ID では古い結果を見分けられないため、取り消しだけが頼りになる。
-        rig.center.update(item: track("A"), isPlaying: true, position: 0, duration: 180)
-        await rig.loader.waitForRequests(2)
+        await rig.show(track("A"), request: 2)
         let replaced = await rig.pendingArtworkTask()
         rig.center.clear()
-        rig.center.update(item: track("A"), isPlaying: true, position: 0, duration: 180)
-        await rig.loader.waitForRequests(3)
+        await rig.show(track("A"), request: 3)
         rig.loader.finish(1, with: image(side: 2))
         await replaced.value
         expect(rig.artwork == nil, "a cancelled artwork must not reach the restarted track")
-        rig.loader.finish(2, with: image(side: 3))
-        await rig.center.waitForArtworkTask()
+        await rig.finishArtwork(2, with: image(side: 3))
         expect(rig.artwork?.bounds.width == 3, "the restarted track must load its own artwork")
         rig.expectSettled()
     }
 
     private static func toleratesMissingArtwork() async {
         let rig = Rig(expecting: ["/A"])
-        rig.center.update(item: track("A"), isPlaying: true, position: 0, duration: 180)
-        await rig.loader.waitForRequests(1)
-        rig.loader.finish(0, with: nil)
-        await rig.center.waitForArtworkTask()
+        await rig.show(track("A"), request: 1)
+        await rig.finishArtwork(0, with: nil)
         expect(rig.artwork == nil && rig.string(MPMediaItemPropertyTitle) == "Title A", "a failed load must be quiet")
 
-        rig.center.updateArtworkURLProvider(nil)
+        rig.center.updateArtworkProvider(nil)
         rig.center.update(item: track("B"), isPlaying: true, position: 0, duration: 180)
         await rig.center.waitForArtworkTask()
         expect(rig.string(MPMediaItemPropertyTitle) == "Title B", "a track without a URL must still be published")
@@ -306,11 +296,27 @@ private final class Rig {
             commands: .init(play: {}, pause: {}, toggle: {}, next: {}, previous: {}, seek: { _ in }),
             infoStore: store, commandRegistrar: SystemRemoteCommandRegistrar(center: FakeRemoteCommandSlots()),
             artworkLoader: { [loader] in await loader.load($0) })
-        guard !artworkPaths.isEmpty else { return }
-        center.updateArtworkURLProvider { URL(filePath: "/\($0.id)") }
+        if !artworkPaths.isEmpty { provideArtwork(authorization: nil) }
+    }
+
+    /// 曲を出し、その分のアートワークの取得が始まるまで待つ。
+    func show(_ item: MediaItem, request count: Int) async {
+        center.update(item: item, isPlaying: true, position: 0, duration: 180)
+        await waitUntil("\(count) artworks must be requested") { loader.requests.count >= count }
+    }
+
+    func finishArtwork(_ index: Int, with image: UIImage?) async {
+        loader.finish(index, with: image)
+        await center.waitForArtworkTask()
+    }
+
+    func provideArtwork(authorization: String?) {
+        center.updateArtworkProvider { .init(url: URL(filePath: "/\($0.id)"), authorization: authorization) }
     }
 
     var artwork: MPMediaItemArtwork? { store.nowPlayingInfo?[MPMediaItemPropertyArtwork] as? MPMediaItemArtwork }
+
+    var isCleared: Bool { store.nowPlayingInfo == nil && store.playbackState == .stopped }
 
     func string(_ key: String) -> String? { store.nowPlayingInfo?[key] as? String }
     func number(_ key: String) -> Double? { (store.nowPlayingInfo?[key] as? NSNumber)?.doubleValue }
@@ -371,7 +377,7 @@ private final class FakeRemoteCommandSlots: RemoteCommandSlots {
 /// 取り消しに応じず、指示した順にだけ完了する読み込み。遅れて届く結果を時間待ちなしで再現する。
 private final class GatedArtworkLoader {
     private let expected: [String]
-    private var requests: [String] = []
+    private(set) var requests: [String] = []
     private var unfinished = 0
     private var waiters: [CheckedContinuation<UIImage?, Never>] = []
 
@@ -379,8 +385,8 @@ private final class GatedArtworkLoader {
 
     var isSettled: Bool { requests == expected && unfinished == 0 }
 
-    func load(_ url: URL) async -> UIImage? {
-        requests.append(url.path())
+    func load(_ reference: ArtworkReference) async -> UIImage? {
+        requests.append([reference.url.path(), reference.authorization].compactMap(\.self).joined(separator: " "))
         // 余分な読み込みは誰も完了させないので、待ち続ける前にその場で失敗にする。
         NowPlayingCenterTests.expect(expected.starts(with: requests), "unexpected artwork requests: \(requests)")
         unfinished += 1
@@ -389,8 +395,4 @@ private final class GatedArtworkLoader {
     }
 
     func finish(_ index: Int, with image: UIImage?) { waiters[index].resume(returning: image) }
-
-    func waitForRequests(_ count: Int) async {
-        await waitUntil("\(count) artworks must be requested") { requests.count >= count }
-    }
 }

@@ -127,7 +127,9 @@ extension PlaybackEngine {
             startPlaybackIfWanted()
         } else {
             // シーク中は状態の通知を無視しているので、ここで現在値に追いつく。
-            handleTimeControlStateChange(driver.timeControlState)
+            applyTimeControlState(driver.timeControlState)
+            // シークを始めた時点で伝えた位置は、完了を待つ間に OS の補間で先へ進んでいる。
+            publishElapsed()
         }
     }
 
@@ -284,11 +286,18 @@ extension PlaybackEngine {
         else { return }
         forgetDepartedItem(afterPlaying: seconds)
         setCurrentTime(seconds)
-        nowPlaying?.updateElapsed(seconds, isPlaying: isPlaying)
+        correctElapsedDrift()
         reporter?.progressIfNeeded(itemID: activeTrackID, position: seconds, isPaused: !isPlaying)
     }
 
     func handleTimeControlStateChange(_ state: PlaybackTimeControlState) {
+        let previous = actualState
+        applyTimeControlState(state)
+        // 停止は `suspendPlayback` が伝える。ここでは、待ちの間に補間が先走った位置を合わせ直す。
+        if actualState != previous, actualState != .paused { publishElapsed() }
+    }
+
+    private func applyTimeControlState(_ state: PlaybackTimeControlState) {
         guard isTrackLoaded, pendingSeekGeneration == nil else { return }
         switch state {
         case .playing:
@@ -301,6 +310,24 @@ extension PlaybackEngine {
             actualState = .paused
         }
         syncPublishedState()
+    }
+
+    // MARK: - ロック画面の経過時間
+
+    /// 補間とのずれをここまでは許す。時刻の通知の揺らぎで書き込みを繰り返さないための幅。
+    private static let elapsedDriftTolerance: TimeInterval = 1.5
+
+    private func publishElapsed() {
+        publishedElapsed = (currentTime, now())
+        nowPlaying?.updateElapsed(currentTime, isPlaying: isPlaying)
+    }
+
+    /// 再生中の進みは OS に任せ、状態の通知を伴わない飛びや停滞で食い違ったときだけ伝え直す。
+    private func correctElapsedDrift() {
+        guard let publishedElapsed else { return }
+        let interpolated = isPlaying ? publishedElapsed.at.duration(to: now()) / .seconds(1) : 0
+        let expected = publishedElapsed.position + interpolated
+        if abs(currentTime - expected) > Self.elapsedDriftTolerance { publishElapsed() }
     }
 
     // MARK: - オーディオセッションからの通知

@@ -3,6 +3,7 @@ import os
 
 nonisolated enum JellyfinError: LocalizedError, Sendable {
     case invalidServerURL
+    case invalidPathSegment
     case unauthorized
     case http(status: Int, body: String?)
     case decoding(underlying: String)
@@ -13,6 +14,9 @@ nonisolated enum JellyfinError: LocalizedError, Sendable {
         switch self {
         case .invalidServerURL:
             String(localized: "サーバーの URL が正しくありません。")
+        case .invalidPathSegment:
+            // ID はサーバーの応答から来るので、使えない ID は応答の異常として伝える。
+            String(localized: "サーバーの応答を解釈できませんでした。")
         case .unauthorized:
             String(localized: "認証に失敗しました。再度ログインしてください。")
         case .http(let status, let body):
@@ -41,32 +45,40 @@ nonisolated protocol JellyfinTransport: Sendable {
 }
 
 nonisolated struct URLSessionJellyfinTransport: JellyfinTransport {
-    private static let session: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 20
-        config.waitsForConnectivity = true
+    private static let session = URLSession(configuration: interactiveSessionConfiguration())
+    private static let reportingSession = URLSession(configuration: reportingSessionConfiguration())
+    private static let playlistSession = URLSession(configuration: hlsSessionConfiguration())
+
+    /// 画面の取得用。接続回復を待たせると要求の期限が効かず、圏外で既定の 7 日間も読み込み中のままになる。
+    /// 待たずに失敗させ、再試行は画面側に委ねる。
+    static func interactiveSessionConfiguration() -> URLSessionConfiguration {
+        let config = finite(.default, request: 15, resource: 30)
         config.httpAdditionalHeaders = ["Accept": "application/json"]
-        return URLSession(configuration: config)
-    }()
+        return config
+    }
+
+    /// プレイリスト取得専用。応答の種類は要求ごとに指定するので、共通の `Accept: application/json` は付けない。
+    /// 先読みに失敗しても元の URL で再生を試せるため、画面の取得より短く諦める。
+    static func hlsSessionConfiguration() -> URLSessionConfiguration {
+        finite(.ephemeral, request: 10, resource: 15)
+    }
 
     /// 再生報告専用。報告は 1 件ずつ順に送るので、接続回復を長く待つと後続がすべて詰まる。
     /// 回復を待たず、短い期限で諦めて次へ進む。
-    private static let reportingSession: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 10
-        config.timeoutIntervalForResource = 15
-        config.waitsForConnectivity = false
+    static func reportingSessionConfiguration() -> URLSessionConfiguration {
+        let config = finite(.default, request: 10, resource: 15)
         config.httpAdditionalHeaders = ["Accept": "application/json"]
-        return URLSession(configuration: config)
-    }()
+        return config
+    }
 
-    /// プレイリスト取得専用のセッション。共通セッションは `Accept: application/json` を付けるので使わない。
-    private static let playlistSession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 20
-        config.waitsForConnectivity = true
-        return URLSession(configuration: config)
-    }()
+    private static func finite(
+        _ config: URLSessionConfiguration, request: TimeInterval, resource: TimeInterval
+    ) -> URLSessionConfiguration {
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = request
+        config.timeoutIntervalForResource = resource
+        return config
+    }
 
     func data(for request: URLRequest, isReport: Bool) async throws -> (Data, URLResponse) {
         try await (isReport ? Self.reportingSession : Self.session).data(for: request)
@@ -154,7 +166,21 @@ nonisolated struct JellyfinClient: Sendable, Equatable {
 
     // MARK: - URL 組み立て
 
+    /// パスに埋め込む ID を検証し、そのまま返す。区切りや `..` を通すと、意図しない別の API を呼んでしまう。
+    /// 符号化は `url(_:query:)` が 1 度だけ行うので、ここでは行わない。
+    static func pathSegment(_ id: String) throws -> String {
+        guard !id.isEmpty, id != ".", id != "..", !id.contains("/"), !id.contains("\\") else {
+            throw JellyfinError.invalidPathSegment
+        }
+        return id
+    }
+
+    /// 空や `..` の区間を含むパスには nil を返す。`pathSegment(_:)` を通さずに組んだパスへの備えで、
+    /// ID に紛れた `/` は本来の区切りと見分けられない。ID は呼び出し側で検証する。
     func url(_ path: String, query: [String: String?] = [:]) -> URL? {
+        let segments = (path.hasPrefix("/") ? path.dropFirst() : path[...])
+            .split(separator: "/", omittingEmptySubsequences: false)
+        guard segments.allSatisfy({ (try? Self.pathSegment(String($0))) != nil }) else { return nil }
         guard var components = URLComponents(url: serverURL, resolvingAgainstBaseURL: false) else { return nil }
         let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
         components.path = basePath + (path.hasPrefix("/") ? path : "/" + path)

@@ -596,20 +596,21 @@ struct SongsView: View {
     @Environment(PlaybackEngine.self) private var player
     @State private var query = ""
 
-    /// 区分の頭文字は作品名から採るので、並びの基準も作品名に合わせる（仕様 1.1 章）。
-    /// サーバーの SortName 順のままだと B → T → C のように区分が前後して見える。
-    private var tracks: [MediaItem] { LibrarySort.title.sort(library.tracks.matching(query)) }
+    private typealias TrackSection = (key: String, tracks: [MediaItem])
     private var horizontalMargin: CGFloat {
         UIDevice.current.userInterfaceIdiom == .pad ? 34.5 : 20
     }
 
-    private var sections: [(key: String, tracks: [MediaItem])] { LibrarySectionIndex.sections(from: tracks) }
-
     var body: some View {
+        // 算出プロパティのままだと行を作るたびに全曲を並べ直すので、評価 1 回につき一度だけ作って配る。
+        // 区分の頭文字は作品名から採るため、並びの基準も作品名に合わせる（仕様 1.1 章）。
+        // サーバーの SortName 順のままだと B → T → C のように区分が前後して見える。
+        let tracks = LibrarySort.title.sort(library.tracks.matching(query))
+        let sections = LibrarySectionIndex.sections(from: tracks)
         ScrollViewReader { proxy in
-            list
+            list(tracks: tracks, sections: sections)
                 .overlay(alignment: .trailing) {
-                    if sections.count > 1 { sectionIndex(proxy: proxy) }
+                    if sections.count > 1 { sectionIndex(sections, proxy: proxy) }
                 }
         }
         .background(AppBackdrop())
@@ -619,11 +620,11 @@ struct SongsView: View {
         .navigationBarTitleDisplayMode(.large)
         .librarySearchable(text: $query, prompt: "検索", horizontalMargin: horizontalMargin)
         .libraryNavigationMargins(horizontalMargin)
-        .overlay { status }
+        .overlay { status(hasMatches: !tracks.isEmpty) }
         .task { await library.loadTracks() }
     }
 
-    private var list: some View {
+    private func list(tracks: [MediaItem], sections: [TrackSection]) -> some View {
         List {
             if !library.tracks.isEmpty {
                 TrackListActions(
@@ -684,7 +685,7 @@ struct SongsView: View {
     }
 
     /// 右端の頭文字索引。幅 16 pt を右端に寄せると文字の中心が Apple 実機と同じ約 385 pt に来る。
-    private func sectionIndex(proxy: ScrollViewProxy) -> some View {
+    private func sectionIndex(_ sections: [TrackSection], proxy: ScrollViewProxy) -> some View {
         VStack(spacing: 1) {
             ForEach(sections, id: \.key) { section in
                 Button {
@@ -701,8 +702,8 @@ struct SongsView: View {
     }
 
     @ViewBuilder
-    private var status: some View {
-        if !library.tracks.isEmpty, tracks.isEmpty {
+    private func status(hasMatches: Bool) -> some View {
+        if !library.tracks.isEmpty, !hasMatches {
             ContentUnavailableView.search(text: query)
         } else if library.tracks.isEmpty {
             switch library.tracksState {

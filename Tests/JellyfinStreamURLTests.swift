@@ -12,10 +12,14 @@ private nonisolated final class FakeTransport: JellyfinTransport {
     }
 
     private let reply: Reply?
+    private let error: any Error
     private let sent = Mutex<[URLRequest]>([])
 
-    /// - Parameter reply: nil なら通信そのものを失敗させる。
-    init(_ reply: Reply?) { self.reply = reply }
+    /// - Parameter reply: nil なら通信そのものを `error` で失敗させる。
+    init(_ reply: Reply?, error: any Error = URLError(.networkConnectionLost)) {
+        self.reply = reply
+        self.error = error
+    }
 
     var requests: [URLRequest] { sent.withLock { $0 } }
 
@@ -31,7 +35,7 @@ private nonisolated final class FakeTransport: JellyfinTransport {
         guard let reply, let url = reply.finalURL ?? request.url,
             let response = HTTPURLResponse(
                 url: url, statusCode: reply.status, httpVersion: nil, headerFields: ["Content-Type": reply.mimeType])
-        else { throw URLError(.networkConnectionLost) }
+        else { throw error }
         return URLSessionJellyfinTransport.playlistResponse(response, acceptingMIMETypes: acceptingMIMETypes)
             .map { (reply.lines, $0) }
     }
@@ -53,8 +57,10 @@ struct JellyfinStreamURLTests {
         ignoresNonMasterPlaylists()
         try await resolvesMasterPlaylist()
         try await fallsBackToOriginalURL()
+        await propagatesCancellation()
         await resolveRequiresCredentials()
-        print("JellyfinStreamURL: audio, artwork, backdrop, variants and playlist resolution passed")
+        await rejectsUnsafeItemIDs()
+        print("JellyfinStreamURL: audio, artwork, backdrop, variants, playlist resolution and cancellation passed")
     }
 
     // MARK: - 音声
@@ -186,6 +192,53 @@ struct JellyfinStreamURLTests {
             let client = makeClient(transport: FakeTransport(reply))
             let url = try await client.resolvedAudioStreamURL(itemID: "a", quality: .lossless)
             expect(url == client.audioStreamURL(itemID: "a", quality: .lossless), "\(name)は元の URL を返す")
+        }
+        let timedOut = makeClient(transport: FakeTransport(nil, error: URLError(.timedOut)))
+        let url = try await timedOut.resolvedAudioStreamURL(itemID: "a", quality: .high)
+        expect(url == timedOut.audioStreamURL(itemID: "a", quality: .high), "時間切れは元の URL を返す")
+    }
+
+    /// 取り消しを先読みの失敗として扱うと、もう要らない曲の URL が再生器へ渡る。
+    private static func propagatesCancellation() async {
+        for error in [CancellationError(), URLError(.cancelled)] as [any Error] {
+            let client = makeClient(transport: FakeTransport(nil, error: error))
+            await expectCancellation { try await client.resolvedAudioStreamURL(itemID: "a", quality: .high) }
+        }
+
+        // 取り消しと同時に別の通信エラーが届いた場合も、取り消しとして扱う。
+        let lost = makeClient(transport: FakeTransport(nil))
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await lost.resolvedAudioStreamURL(itemID: "a", quality: .high)
+        }
+        await expectCancellation { try await task.value }
+    }
+
+    private static func expectCancellation(line: UInt = #line, _ body: () async throws -> URL) async {
+        do {
+            let url = try await body()
+            fail("元の URL に戻さず失敗するはず: \(url)", line: line)
+        } catch {
+            expect(error is CancellationError, "取り消しのまま伝える: \(error)", line: line)
+        }
+    }
+
+    private static func rejectsUnsafeItemIDs() async {
+        let transport = FakeTransport(.init(lines: master))
+        for id in ["", ".", "..", "/", "a/b", "../a", #"a\b"#] {
+            do {
+                _ = try await makeClient(transport: transport).resolvedAudioStreamURL(itemID: id, quality: .high)
+                fail("ID「\(id)」を拒否するはず", line: #line)
+            } catch JellyfinError.invalidPathSegment {
+            } catch { fail("想定外の失敗: \(error)", line: #line) }
+        }
+        expect(transport.requests.isEmpty, "不正な ID では要求を送らない")
+
+        let client = makeClient()
+        for id in ["", ".", "..", "../a", #"a\b"#] {
+            expect(client.audioStreamURL(itemID: id, quality: .high) == nil, "音声の ID「\(id)」を拒否する")
+            expect(client.artworkURL(itemID: id, tag: nil, maxSize: 100) == nil, "画像の ID「\(id)」を拒否する")
+            expect(client.backdropURL(itemID: id, tag: nil) == nil, "背景の ID「\(id)」を拒否する")
         }
     }
 

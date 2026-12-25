@@ -30,6 +30,8 @@ struct PlaybackEngineTests {
         await selectsQualityByNetworkPath()
         await forwardsRemoteCommands()
         await updatesNowPlayingSinkAccurately()
+        await leavesSteadyProgressToTheSystem()
+        await correctsElapsedAfterDiscontinuities()
         await wrapsPreviousTrackWhenRepeatAll()
         print("PlaybackEngine: transitions, failures, loading, seeking, queue edits, interruptions and reports passed")
         print("PlaybackEngine: stream quality, remote commands and now playing updates passed")
@@ -768,12 +770,12 @@ struct PlaybackEngineTests {
         let rig = await Rig.playing(["A", "B"])
         let sink = rig.sink
         expect(sink.takeUpdates() == [.init("A", isPlaying: true, position: 0)], "starting must publish the track")
-        rig.driver.tick(5)
-        expect(sink.takeElapsed() == [.init(position: 5, isPlaying: true)], "a tick must publish the elapsed time")
+        rig.play(for: 5)
         expect(sink.takeUpdates().isEmpty, "a tick must not rebuild the whole information")
 
         rig.engine.pause()
         expect(sink.takeUpdates() == [.init("A", isPlaying: false, position: 5)], "pausing must keep the position")
+        _ = sink.takeElapsed()
         rig.driver.tick(6)
         expect(sink.takeElapsed().isEmpty, "a paused track must not advance")
         rig.engine.seek(to: 42)
@@ -788,8 +790,9 @@ struct PlaybackEngineTests {
         rig.driver.advance()
         await rig.settle()
         expect(sink.takeUpdates() == [.init("B", isPlaying: true, position: 0)], "the next track must be published")
-        rig.driver.tick(3)
-        expect(sink.takeElapsed() == [.init(position: 3, isPlaying: true)], "the next track must keep ticking")
+        _ = sink.takeElapsed()
+        rig.play(for: 3)
+        expect(sink.takeElapsed().isEmpty, "the next track must be interpolated from its own start")
         rig.driver.end()
         rig.driver.advance()
         expect(
@@ -798,6 +801,76 @@ struct PlaybackEngineTests {
         expect(sink.clearCount == 0, "nothing must be cleared while a queue remains")
         rig.engine.stop()
         expect(sink.clearCount == 1 && sink.takeUpdates().isEmpty, "stopping must clear the information once")
+    }
+
+    /// 経過時間は OS が補間するので、順調に進む間の書き込みは電力の無駄になる。
+    private static func leavesSteadyProgressToTheSystem() async {
+        let rig = await Rig.playing(["A", "B"])
+        let sink = rig.sink
+        _ = (sink.takeUpdates(), sink.takeElapsed())
+        for step in 1...20 {
+            rig.clock.advance(by: .milliseconds(200))
+            rig.driver.tick(Double(step) * 0.2)
+            expect(rig.engine.currentTime == Double(step) * 0.2, "every tick must still reach the screen")
+        }
+        expect(sink.takeElapsed().isEmpty && sink.takeUpdates().isEmpty, "steady ticks must not write anything")
+
+        // 一時停止していた時間を補間に含めると、再開した直後の通知でずれたと誤解する。
+        rig.engine.pause()
+        expect(sink.takeUpdates() == [.init("A", isPlaying: false, position: 4)], "pausing must publish the position")
+        rig.clock.advance(by: .seconds(30))
+        rig.engine.play()
+        expect(sink.takeUpdates() == [.init("A", isPlaying: true, position: 4)], "resuming must publish the position")
+        _ = sink.takeElapsed()
+        rig.play(for: 4)
+        expect(sink.takeElapsed().isEmpty, "a resumed track must be interpolated again")
+
+        rig.session.onInterruptionBegan?()
+        expect(sink.takeUpdates() == [.init("A", isPlaying: false, position: 8)], "an interruption must publish a stop")
+        rig.session.onInterruptionEnded?(true)
+        expect(sink.takeUpdates() == [.init("A", isPlaying: true, position: 8)], "its end must publish the resumption")
+    }
+
+    /// 補間の前提が崩れたときは、書き込みを減らしても正しい位置へ戻さなければならない。
+    private static func correctsElapsedAfterDiscontinuities() async {
+        let rig = await Rig.playing(["A", "B"])
+        let sink = rig.sink
+        rig.play(for: 2)
+        _ = (sink.takeUpdates(), sink.takeElapsed())
+
+        // 待っている間も補間は進むため、入りと戻りの両方で位置を合わせる。
+        rig.driver.onTimeControlStateChange?(.waiting)
+        expect(sink.takeElapsed() == [.init(position: 2, isPlaying: true)], "a stall must publish its position")
+        rig.driver.onTimeControlStateChange?(.waiting)
+        expect(sink.takeElapsed().isEmpty, "a repeated state must not publish again")
+        rig.clock.advance(by: .seconds(6))
+        rig.driver.onTimeControlStateChange?(.playing)
+        expect(sink.takeElapsed() == [.init(position: 2, isPlaying: true)], "a recovery must undo the interpolation")
+        rig.play(for: 2)
+        expect(sink.takeElapsed().isEmpty, "a recovered track must be interpolated again")
+
+        rig.driver.holdsSeeks = true
+        rig.engine.seek(to: 40)
+        expect(sink.takeUpdates() == [.init("A", isPlaying: true, position: 40)], "a seek must publish its target")
+        rig.clock.advance(by: .seconds(3))
+        expect(sink.takeElapsed().isEmpty, "a pending seek must stay quiet")
+        rig.driver.completeSeek()
+        expect(sink.takeElapsed() == [.init(position: 40, isPlaying: true)], "a completed seek must publish once")
+        rig.play(for: 1)
+        expect(sink.takeElapsed().isEmpty, "a completed seek must be interpolated again")
+
+        // 状態の通知を伴わない飛びと停滞は、時刻の通知からしか分からない。
+        rig.driver.tick(42.4)
+        expect(sink.takeElapsed().isEmpty, "a small jitter must be tolerated")
+        for (position, elapsed) in [(60.0, 0), (30.0, 0), (30.2, 5)] {
+            rig.clock.advance(by: .seconds(elapsed))
+            rig.driver.tick(position)
+            expect(
+                sink.takeElapsed() == [.init(position: position, isPlaying: true)],
+                "a jump to \(position) must be corrected once")
+        }
+        rig.play(for: 1)
+        expect(sink.takeElapsed().isEmpty && sink.takeUpdates().isEmpty, "a corrected track must be left alone")
     }
 
     private static func wrapsPreviousTrackWhenRepeatAll() async {
@@ -851,13 +924,15 @@ private final class Rig {
     let session = FakeAudioSession()
     let sink = FakeNowPlayingSink()
     let network = FakeNetworkPathMonitor()
+    let clock = FakeClock()
     let resolver = FakeStreamResolver()
     let client = RecordingReportingClient()
     let engine: PlaybackEngine
 
     init(account: PlaybackAccount? = nil) {
         engine = PlaybackEngine(
-            driver: driver, audioSession: session, networkMonitor: network, shuffle: { $0.reversed() })
+            driver: driver, audioSession: session, networkMonitor: network, now: { [clock] in clock.now },
+            shuffle: { $0.reversed() })
         engine.configureDependencies(
             account: account, streamResolver: resolver, reportingClient: client, nowPlaying: sink)
     }
@@ -870,6 +945,15 @@ private final class Rig {
         rig.engine.play(items: PlaybackEngineTests.tracks(ids), startingAt: index)
         await rig.settle()
         return rig
+    }
+
+    /// 実機と同じ 0.2 秒間隔で、時計と曲の位置を揃えて進める。
+    func play(for seconds: Int) {
+        let start = engine.currentTime
+        for step in 1...(seconds * 5) {
+            clock.advance(by: .milliseconds(200))
+            driver.tick(start + Double(step) / 5)
+        }
     }
 
     func settle(lookahead: Bool = true) async {
@@ -1006,6 +1090,12 @@ private final class FakePlaybackQueueDriver: PlaybackQueueDriver {
         onCurrentItemChange?(currentItemHandle)
         onTimeControlStateChange?(timeControlState)
     }
+}
+
+private final class FakeClock {
+    private(set) var now = ContinuousClock.now
+
+    func advance(by duration: Duration) { now += duration }
 }
 
 private final class FakeAudioSession: PlaybackAudioSession {

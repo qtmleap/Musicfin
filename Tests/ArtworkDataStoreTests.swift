@@ -163,9 +163,72 @@ struct ArtworkDataStoreTests {
         let finalPaths = await gate.paths
         expect(finalPaths.count == 3, "Cancelled prefetch kept starting offscreen requests")
         try await ArtworkRequestLifecycleTests.run(root: root, bytes: bytes)
+        try await verifyAccounting(root: root.appendingPathComponent("accounting"), bytes: bytes)
         print(
             "ArtworkDataStore: persistence, recovery, bounded prefetch, foreground priority and shared cancellation passed"
         )
+    }
+}
+
+extension ArtworkDataStoreTests {
+    /// 使用量の増分管理が実ファイルと一致し、整列は上限を超えたときだけ走ることを確かめる。
+    static func verifyAccounting(root: URL, bytes: Data) async throws {
+        let server = ArtworkServer(bytes: bytes)
+        let requests = ["a", "b", "c"].map { ArtworkRequest(url: URL(string: "https://one.example/\($0)")!) }
+        let size = bytes.count
+        func open(_ name: String, limit: Int) -> ArtworkDataStore {
+            ArtworkDataStore(directory: root.appendingPathComponent(name), byteLimit: limit) {
+                try await server.fetch($0)
+            }
+        }
+        func path(_ name: String, _ request: ArtworkRequest) -> URL {
+            root.appendingPathComponent(name).appendingPathComponent(request.storageKey + ".artwork")
+        }
+        func stored(_ name: String) -> [Bool] {
+            requests.map { FileManager.default.fileExists(atPath: path(name, $0).path) }
+        }
+        func expectState(_ cache: ArtworkDataStore, bytes: Int, sorts: Int, line: UInt = #line) async {
+            let trackedBytes = await cache.trackedBytes
+            let evictionSorts = await cache.evictionSorts
+            expect(trackedBytes == bytes, "tracked \(trackedBytes) != \(bytes)", line: line)
+            expect(evictionSorts == sorts, "sorted \(evictionSorts) times, not \(sorts)", line: line)
+        }
+
+        let roomy = open("roomy", limit: size * 3)
+        for request in requests { _ = await roomy.data(for: request) }
+        await expectState(roomy, bytes: size * 3, sorts: 0)
+
+        // 作り直した側は、最初のアクセスで既存ファイルから合計を組み直す。
+        let reopened = open("roomy", limit: size * 3)
+        _ = await reopened.data(for: requests[0])
+        await expectState(reopened, bytes: size * 3, sorts: 0)
+
+        // 壊れた項目は記録した大きさだけ差し引き、取り直した分を一度だけ足す。
+        try Data("broken".utf8).write(to: path("roomy", requests[1]), options: .atomic)
+        _ = await reopened.data(for: requests[1])
+        await expectState(reopened, bytes: size * 3, sorts: 0)
+        try Data("broken".utf8).write(to: path("roomy", requests[2]), options: .atomic)
+        await server.setStatus(404)
+        _ = await reopened.data(for: requests[2])
+        await expectState(reopened, bytes: size * 2, sorts: 0)
+        await server.setStatus(200)
+
+        let tight = open("tight", limit: size * 2)
+        _ = await tight.data(for: requests[0])
+        try await Task.sleep(for: .milliseconds(20))
+        _ = await tight.data(for: requests[1])
+        try await Task.sleep(for: .milliseconds(20))
+        _ = await tight.data(for: requests[0])
+        await expectState(tight, bytes: size * 2, sorts: 0)
+        _ = await tight.data(for: requests[2])
+        await expectState(tight, bytes: size * 2, sorts: 1)
+        expect(stored("tight") == [true, false, true], "The least recently used entry was not evicted")
+
+        // 上限が縮んだ状態で開き直したら、読み込みの時点で収める。
+        let shrunk = open("tight", limit: size)
+        _ = await shrunk.data(for: requests[2])
+        await expectState(shrunk, bytes: size, sorts: 1)
+        expect(stored("tight") == [false, false, true], "Reopening did not trim to the new limit")
     }
 }
 

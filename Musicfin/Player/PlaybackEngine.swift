@@ -100,6 +100,8 @@ final class PlaybackEngine {
     @ObservationIgnored let audioSession: any PlaybackAudioSession
     @ObservationIgnored let entryShuffler: ([PlaybackQueueEntry]) -> [PlaybackQueueEntry]
     @ObservationIgnored let logger = Logger(subsystem: "jp.qleap.musicfin", category: "PlaybackEngine")
+    /// ロック画面が補間している位置を見積もるための時計。時間待ちなしで検証できるよう差し替えられる。
+    @ObservationIgnored let now: () -> ContinuousClock.Instant
     @ObservationIgnored private let networkMonitor: (any NetworkPathMonitoring)?
     @ObservationIgnored private var settings: PlaybackSettings?
     @ObservationIgnored private(set) var streamResolver: (any PlaybackStreamResolving)?
@@ -137,6 +139,9 @@ final class PlaybackEngine {
     /// 曲が装填されていない間に指定された位置。次の装填で使う。
     @ObservationIgnored var pendingStartPosition: TimeInterval?
 
+    /// ロック画面へ最後に伝えた位置と時刻。OS はここから経過時間を補間する。
+    @ObservationIgnored var publishedElapsed: (position: TimeInterval, at: ContinuousClock.Instant)?
+
     @ObservationIgnored var queueEntries: [PlaybackQueueEntry] = []
     /// シャッフル解除時に元の並びへ戻すための控え。
     @ObservationIgnored var unshuffledEntries: [PlaybackQueueEntry] = []
@@ -155,11 +160,13 @@ final class PlaybackEngine {
         driver: any PlaybackQueueDriver,
         audioSession: any PlaybackAudioSession,
         networkMonitor: (any NetworkPathMonitoring)? = nil,
+        now: @escaping () -> ContinuousClock.Instant = { .now },
         shuffle: @escaping ([PlaybackQueueEntry]) -> [PlaybackQueueEntry] = { $0.shuffled() }
     ) {
         self.driver = driver
         self.audioSession = audioSession
         self.networkMonitor = networkMonitor
+        self.now = now
         entryShuffler = shuffle
 
         driver.onCurrentItemChange = { [weak self] _ in self?.reconcileTrackTransition() }
@@ -382,6 +389,7 @@ final class PlaybackEngine {
     }
 
     func updateNowPlaying() {
+        publishedElapsed = (currentTime, now())
         nowPlaying?.update(item: currentItem, isPlaying: isPlaying, position: currentTime, duration: duration)
     }
 }

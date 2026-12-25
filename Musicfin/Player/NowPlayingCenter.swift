@@ -14,6 +14,12 @@ protocol RemoteCommandRegistering: AnyObject {
     func register(_ commands: NowPlayingCenter.Commands)
 }
 
+/// アートワークの取得先。URL が同じでも認証が違えば別の画像とみなすため、両方で同一性を決める。
+nonisolated struct ArtworkReference: Hashable, Sendable {
+    let url: URL
+    var authorization: String?
+}
+
 /// ロック画面・コントロールセンター・AirPods のリモコン操作との橋渡し。
 @MainActor
 final class NowPlayingCenter {
@@ -26,21 +32,27 @@ final class NowPlayingCenter {
         var seek: (TimeInterval) -> Void
     }
 
+    /// 曲の ID だけでは、アカウントや画像のタグが変わっても古い絵を使い続けてしまう。
+    private struct ArtworkKey: Equatable {
+        let itemID: String
+        let reference: ArtworkReference?
+    }
+
     private let infoStore: any NowPlayingInfoStoring
     /// 手放すとリモートコマンドの登録も外れるため、この型と同じ寿命で持ち続ける。
     private let commandRegistrar: any RemoteCommandRegistering
-    private let artworkLoader: @Sendable (URL) async -> UIImage?
-    private var artworkURLProvider: (@Sendable (MediaItem) -> URL?)?
+    private let artworkLoader: @Sendable (ArtworkReference) async -> UIImage?
+    private var artworkProvider: (@Sendable (MediaItem) -> ArtworkReference?)?
     private var artworkTask: Task<Void, Never>?
-    /// 同じ曲でアートワークを取り直さないための目印。
-    private var artworkItemID: String?
+    /// 同じアートワークを取り直さないための目印。
+    private var artworkKey: ArtworkKey?
 
     /// 通信と画像の読み込みは外から受け取り、Jellyfin への依存なしに単体テストで組み立てられるようにする。
     init(
         commands: Commands,
         infoStore: any NowPlayingInfoStoring = SystemNowPlayingInfoStore(),
         commandRegistrar: any RemoteCommandRegistering = SystemRemoteCommandRegistrar(),
-        artworkLoader: @escaping @Sendable (URL) async -> UIImage? = { _ in nil }
+        artworkLoader: @escaping @Sendable (ArtworkReference) async -> UIImage? = { _ in nil }
     ) {
         self.infoStore = infoStore
         self.commandRegistrar = commandRegistrar
@@ -48,8 +60,9 @@ final class NowPlayingCenter {
         commandRegistrar.register(commands)
     }
 
-    func updateArtworkURLProvider(_ provider: (@Sendable (MediaItem) -> URL?)?) {
-        artworkURLProvider = provider
+    /// 差し替えた結果は次の `update` から反映される。
+    func updateArtworkProvider(_ provider: (@Sendable (MediaItem) -> ArtworkReference?)?) {
+        artworkProvider = provider
     }
 
     /// 進行中のアートワーク取得が終わるまで待つ。書き戻しの有無をテストから確かめるために使う。
@@ -78,21 +91,22 @@ final class NowPlayingCenter {
         if let track = item.indexNumber { info[MPMediaItemPropertyAlbumTrackNumber] = track }
         if let disc = item.parentIndexNumber { info[MPMediaItemPropertyDiscNumber] = disc }
 
-        // 既存のアートワークは引き継ぎ、曲が変わったときだけ取り直す。
-        if artworkItemID == item.id, let existing = infoStore.nowPlayingInfo?[MPMediaItemPropertyArtwork] {
+        // 既存のアートワークは引き継ぎ、曲か取得先が変わったときだけ取り直す。
+        let key = ArtworkKey(itemID: item.id, reference: artworkProvider?(item))
+        if artworkKey == key, let existing = infoStore.nowPlayingInfo?[MPMediaItemPropertyArtwork] {
             info[MPMediaItemPropertyArtwork] = existing
         }
 
         infoStore.nowPlayingInfo = info
         infoStore.playbackState = isPlaying ? .playing : .paused
 
-        if artworkItemID != item.id {
-            artworkItemID = item.id
-            loadArtwork(for: item)
+        if artworkKey != key {
+            artworkKey = key
+            loadArtwork(for: key)
         }
     }
 
-    /// 経過時間だけを差し替える軽量な更新。0.2 秒ごとに呼ばれるため辞書を作り直さない。
+    /// 経過時間だけを合わせ直す軽量な更新。再生中の進みは OS が補間するので、状態の変化やずれのときだけ呼ばれる。
     func updateElapsed(_ position: TimeInterval, isPlaying: Bool) {
         guard var info = infoStore.nowPlayingInfo else { return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
@@ -102,18 +116,18 @@ final class NowPlayingCenter {
 
     func clear() {
         artworkTask?.cancel()
-        artworkItemID = nil
+        artworkKey = nil
         infoStore.nowPlayingInfo = nil
         infoStore.playbackState = .stopped
     }
 
-    private func loadArtwork(for item: MediaItem) {
+    private func loadArtwork(for key: ArtworkKey) {
         artworkTask?.cancel()
-        guard let url = artworkURLProvider?(item) else { return }
+        guard let reference = key.reference else { return }
 
         artworkTask = Task { [weak self, artworkLoader] in
-            guard let image = await artworkLoader(url) else { return }
-            guard let self, !Task.isCancelled, artworkItemID == item.id else { return }
+            guard let image = await artworkLoader(reference) else { return }
+            guard let self, !Task.isCancelled, artworkKey == key else { return }
             // MediaPlayer はこのクロージャをバックグラウンドキューから呼ぶため、MainActor 隔離にしない。
             let artwork = MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
             var info = infoStore.nowPlayingInfo ?? [:]

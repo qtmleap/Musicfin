@@ -59,7 +59,44 @@ struct AlbumCatalogTests {
         for _ in 0..<4 { await duplicateCatalog.loadNext { _ in repeated } }
         expect(duplicateCatalog.items.count == 1 && duplicateCatalog.revision == 4)
         expect(duplicateCatalog.needsManualContinuation && !duplicateCatalog.isComplete)
+        try await verifyGenreIndex()
         print("AlbumCatalog: pagination, hidden partial genres, retry, grouping, empty and completion passed")
+    }
+
+    /// 集約済みの値が、一覧から都度計算した結果と一致することを確かめる。
+    @MainActor static func verifyGenreIndex() async throws {
+        let catalog = AlbumCatalog()
+        let first = try page(
+            """
+            {"items":[{"id":"a","genres":[" Rock ","Rock","jazz",""]},{"id":"b"}],"totalRecordCount":4}
+            """)
+        let second = try page(
+            """
+            {"items":[{"id":"c","genres":["Pop 10","Pop 2","Rock\\n"]},{"id":"d","genres":["jazz","  "]}],
+             "totalRecordCount":4}
+            """)
+        await catalog.loadNext { _ in first }
+        expect(catalog.genres.isEmpty && catalog.albums(in: "Rock").isEmpty, "partial genres leaked")
+        await catalog.loadNext { _ in second }
+        expectIndex(catalog)
+        expect(catalog.genres == ["jazz", "Pop 2", "Pop 10", "Rock"])
+        expect(catalog.albums(in: "Rock").map(\.id) == ["a", "c"], "trimmed duplicates must list an album once")
+
+        let replacement = try page("{\"items\":[{\"id\":\"e\",\"genres\":[\"Soul\"]}],\"totalRecordCount\":1}")
+        await catalog.refresh { _ in replacement }
+        expectIndex(catalog)
+        expect(catalog.genres == ["Soul"] && catalog.albums(in: "Rock").isEmpty, "stale genres after refresh")
+    }
+
+    @MainActor static func expectIndex(_ catalog: AlbumCatalog) {
+        func trimmed(_ item: MediaItem) -> [String] {
+            (item.genres ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+        let names = Set(catalog.items.flatMap(trimmed).filter { !$0.isEmpty })
+        expect(catalog.genres == names.sorted { $0.localizedStandardCompare($1) == .orderedAscending })
+        for name in names {
+            expect(catalog.albums(in: name) == catalog.items.filter { trimmed($0).contains(name) }, name)
+        }
     }
 
     static func page(_ json: String) throws -> QueryResult<MediaItem> {

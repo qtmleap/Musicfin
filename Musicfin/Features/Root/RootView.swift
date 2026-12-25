@@ -1,7 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// アプリのルート。3 タブ + ミニプレイヤー + フルプレイヤー sheet（`docs/ui-spec.md` 1・3・4・6 章）。
+/// アプリのルート。5 タブ（ホーム・新着・ラジオ・ライブラリ・検索）または iPad の sidebar と、
+/// ミニプレイヤー・フルプレイヤーを組み合わせる（`docs/ui-spec.md` 1・3・4・6 章）。
 struct RootView: View {
     private enum RootTab: Hashable { case home, new, radio, library, search }
     /// iPad の外枠寸法。基準画像 `docs/app/iPad/home.webp`（2732 × 2048 px、2 倍）の実測を pt に直した値。

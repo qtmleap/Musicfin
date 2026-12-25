@@ -107,20 +107,6 @@ nonisolated extension JellyfinClient {
             ]))
     }
 
-    /// ライブラリ内の全曲。件数が多くても画面を先に出せるよう、ページ単位で取得する。
-    func fetchTracks(startIndex: Int = 0, limit: Int = 100) async throws -> QueryResult<MediaItem> {
-        try await get(
-            "/Items",
-            query: itemsQuery(extra: [
-                "includeItemTypes": "Audio",
-                "recursive": "true",
-                "sortBy": "SortName",
-                "sortOrder": "Ascending",
-                "startIndex": String(startIndex),
-                "limit": String(limit),
-            ]))
-    }
-
     /// アルバム内のトラック。ディスク番号 → トラック番号の順で並べる。
     func fetchTracks(inAlbum albumID: String) async throws -> QueryResult<MediaItem> {
         try await get(
@@ -137,7 +123,7 @@ nonisolated extension JellyfinClient {
     func fetchTracks(inPlaylist playlistID: String) async throws -> QueryResult<MediaItem> {
         guard let userID else { throw JellyfinError.missingCredentials }
         return try await get(
-            "/Playlists/\(playlistID)/Items",
+            "/Playlists/\(Self.pathSegment(playlistID))/Items",
             query: [
                 "userId": userID,
                 "fields": Self.listFields,
@@ -160,40 +146,7 @@ nonisolated extension JellyfinClient {
 
     func fetchItem(id: String) async throws -> MediaItem {
         guard let userID else { throw JellyfinError.missingCredentials }
-        return try await get("/Items/\(id)", query: ["userId": userID, "fields": Self.listFields])
-    }
-
-    // MARK: ホーム画面用のセクション
-
-    func fetchRecentlyAdded(limit: Int = 20) async throws -> [MediaItem] {
-        try await fetchAlbums(limit: limit, sortBy: "DateCreated", sortOrder: "Descending").items
-    }
-
-    func fetchFrequentlyPlayed(limit: Int = 20) async throws -> [MediaItem] {
-        let result: QueryResult<MediaItem> = try await get(
-            "/Items",
-            query: itemsQuery(extra: [
-                "includeItemTypes": "MusicAlbum",
-                "recursive": "true",
-                "sortBy": "PlayCount",
-                "sortOrder": "Descending",
-                "filters": "IsPlayed",
-                "limit": String(limit),
-            ]))
-        return result.items
-    }
-
-    func fetchFavoriteTracks(limit: Int = 200) async throws -> [MediaItem] {
-        let result: QueryResult<MediaItem> = try await get(
-            "/Items",
-            query: itemsQuery(extra: [
-                "includeItemTypes": "Audio",
-                "recursive": "true",
-                "filters": "IsFavorite",
-                "sortBy": "SortName",
-                "limit": String(limit),
-            ]))
-        return result.items
+        return try await get("/Items/\(Self.pathSegment(id))", query: ["userId": userID, "fields": Self.listFields])
     }
 
     // MARK: 検索
@@ -213,7 +166,7 @@ nonisolated extension JellyfinClient {
     func fetchInstantMix(from itemID: String, limit: Int = 100) async throws -> [MediaItem] {
         guard let userID else { throw JellyfinError.missingCredentials }
         let result: QueryResult<MediaItem> = try await get(
-            "/Items/\(itemID)/InstantMix",
+            "/Items/\(Self.pathSegment(itemID))/InstantMix",
             query: [
                 "userId": userID,
                 "fields": Self.listFields,
@@ -227,7 +180,7 @@ nonisolated extension JellyfinClient {
     /// 時間同期歌詞。サーバーに歌詞が無い場合は 404 になるので nil を返す。
     func fetchLyrics(itemID: String) async throws -> [LyricLine]? {
         do {
-            let response: LyricResponse = try await get("/Audio/\(itemID)/Lyrics")
+            let response: LyricResponse = try await get("/Audio/\(Self.pathSegment(itemID))/Lyrics")
             return response.lyrics
         } catch let JellyfinError.http(status, _) where status == 404 {
             return nil
@@ -238,7 +191,7 @@ nonisolated extension JellyfinClient {
 
     func setFavorite(_ isFavorite: Bool, itemID: String) async throws {
         guard let userID else { throw JellyfinError.missingCredentials }
-        let path = "/UserFavoriteItems/\(itemID)"
+        let path = try "/UserFavoriteItems/\(Self.pathSegment(itemID))"
         if isFavorite {
             try await post(path, query: ["userId": userID])
         } else {

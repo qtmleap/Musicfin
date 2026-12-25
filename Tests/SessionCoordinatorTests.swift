@@ -104,6 +104,9 @@ struct SessionCoordinatorTests {
         check(MPNowPlayingInfoCenter.title == "Bob の曲", "B の再生情報を出す")
         check(rig.driver.urls.last?.contains("ApiKey=token-bob") == true, "B の認証情報で再生する")
         check(rig.driver.queued == 1, "A の曲を再生器に残さない")
+        await wait("B の認証情報で画像を取得する") {
+            ArtworkLoader.shared.authorization.withLock { $0 } == rig.auth.client?.authorizationHeader
+        }
 
         rig.expectStopReport(position: 12)
         let started = rig.server.requests(Rig.started)
@@ -389,7 +392,12 @@ nonisolated final class MPNowPlayingInfoCenter: Sendable {
 /// アートワークは検証の対象外なので、画像の取得で外部へ通信しないようにする。
 actor ArtworkLoader {
     static let shared = ArtworkLoader()
-    func image(for url: URL) async -> UIImage? { nil }
+    nonisolated let authorization = Mutex<String?>(nil)
+
+    func image(for request: ArtworkRequest) async -> Result<UIImage, ArtworkFailure> {
+        authorization.withLock { $0 = request.authorization }
+        return .failure(.invalidImage)
+    }
 }
 
 // 最適化ビルドでも検証が消えないよう、`assert` を使わずに終了コードで失敗を伝える。

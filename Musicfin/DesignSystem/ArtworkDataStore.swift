@@ -20,6 +20,10 @@ actor ArtworkDataStore {
     private var activePrefetch = 0
     private var waiting: [Waiter] = []
     private var entries: [String: Entry]?
+    /// 保存のたびに全件を足し直さないよう、`entries` と一緒に増減させる。
+    private(set) var trackedBytes = 0
+    /// 追い出しのために全件を整列した回数。上限内の保存で走らないことを検証するために公開する。
+    private(set) var evictionSorts = 0
 
     private nonisolated struct Entry {
         let bytes: Int
@@ -238,7 +242,15 @@ actor ArtworkDataStore {
                 bytes: values.fileSize ?? 0, touched: values.contentModificationDate ?? .distantPast)
         }
         entries = found
+        // 前回の起動や外部の変更とのずれは、読み直したこの時点で解消する。
+        trackedBytes = found.values.reduce(0) { $0 + $1.bytes }
         trim()
+    }
+
+    /// 合計がずれないよう、項目の追加・置換・削除はここを通す。
+    private func setEntry(_ entry: Entry?, for key: String) {
+        trackedBytes += (entry?.bytes ?? 0) - (entries?[key]?.bytes ?? 0)
+        entries?[key] = entry
     }
 
     private func file(for key: String) -> URL { directory.appendingPathComponent(key + ".artwork") }
@@ -248,7 +260,7 @@ actor ArtworkDataStore {
         guard entries?[key] != nil else { return nil }
         let path = file(for: key)
         guard let bytes = try? Data(contentsOf: path, options: .mappedIfSafe), Self.isImage(bytes) else {
-            entries?[key] = nil
+            setEntry(nil, for: key)
             try? FileManager.default.removeItem(at: path)
             return nil
         }
@@ -263,7 +275,7 @@ actor ArtworkDataStore {
         guard data.count <= byteLimit else { return }
         do {
             try data.write(to: file(for: key), options: .atomic)
-            entries?[key] = Entry(bytes: data.count, touched: Date())
+            setEntry(Entry(bytes: data.count, touched: Date()), for: key)
             trim()
         } catch {
             // 保存できなくても今回の表示は成功させ、次の要求で取得し直せるようにする。
@@ -271,13 +283,12 @@ actor ArtworkDataStore {
     }
 
     private func trim() {
-        guard let entries else { return }
-        var total = entries.values.reduce(0) { $0 + $1.bytes }
-        for (key, entry) in entries.sorted(by: { $0.value.touched < $1.value.touched }) {
-            guard total > byteLimit else { break }
+        guard trackedBytes > byteLimit, let entries else { return }
+        evictionSorts += 1
+        for (key, _) in entries.sorted(by: { $0.value.touched < $1.value.touched }) {
+            guard trackedBytes > byteLimit else { break }
             try? FileManager.default.removeItem(at: file(for: key))
-            self.entries?[key] = nil
-            total -= entry.bytes
+            setEntry(nil, for: key)
         }
     }
 

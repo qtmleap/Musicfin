@@ -51,7 +51,9 @@ private nonisolated func httpResponse(_ request: URLRequest, status: Int) throws
 @main
 struct JellyfinClientTests {
     static func main() async throws {
+        configuresSessions()
         buildsURLs()
+        try await rejectsUnsafePathSegments()
         buildsAuthorizationHeader()
         comparesByConnection()
         try await setsContentTypeOnlyWithBody()
@@ -61,7 +63,29 @@ struct JellyfinClientTests {
         try await treatsMissingLyricsAsNil()
         try await sendsPlaybackReports()
         await requiresCredentials()
-        print("JellyfinClient: URLs, headers, bodies, status mapping, cancellation, lyrics and reports passed")
+        print("JellyfinClient: sessions, URLs, path segments, bodies, failures, cancellation, reports passed")
+    }
+
+    // MARK: - セッション
+
+    private static func configuresSessions() {
+        let json = ["Accept": "application/json"]
+        let interactive = URLSessionJellyfinTransport.interactiveSessionConfiguration()
+        expectConfiguration(interactive, request: 15, resource: 30, headers: json)
+        let reporting = URLSessionJellyfinTransport.reportingSessionConfiguration()
+        expectConfiguration(reporting, request: 10, resource: 15, headers: json)
+        let hls = URLSessionJellyfinTransport.hlsSessionConfiguration()
+        expectConfiguration(hls, request: 10, resource: 15, headers: nil)
+    }
+
+    private static func expectConfiguration(
+        _ config: URLSessionConfiguration, request: TimeInterval, resource: TimeInterval, headers: [String: String]?,
+        line: UInt = #line
+    ) {
+        expect(!config.waitsForConnectivity, "接続回復を待たない", line: line)
+        expect(config.timeoutIntervalForRequest == request, "要求の期限", line: line)
+        expect(config.timeoutIntervalForResource == resource, "全体の期限", line: line)
+        expect(config.httpAdditionalHeaders as? [String: String] == headers, "共通ヘッダー", line: line)
     }
 
     // MARK: - URL とヘッダー
@@ -83,6 +107,39 @@ struct JellyfinClientTests {
         expect(query(client, "a&b=c") == "q=a%26b%3Dc", "区切り文字を値として送る")
         expect(query(client, "宇多田") == "q=%E5%AE%87%E5%A4%9A%E7%94%B0", "日本語は UTF-8 で符号化する")
         expect(query(client, "100% +1") == "q=100%25%20%2B1", "% を二重に符号化しない")
+    }
+
+    private static func rejectsUnsafePathSegments() async throws {
+        let transport = FakeTransport(status: 200, body: #"{"Id":"a"}"#)
+        let client = makeClient(transport)
+        for id in ["", ".", "..", "/", "a/b", "../a", #"a\b"#] {
+            let calls: [() async throws -> Void] = [
+                { _ = try await client.fetchItem(id: id) },
+                { _ = try await client.fetchTracks(inPlaylist: id) },
+                { _ = try await client.fetchInstantMix(from: id) },
+                { _ = try await client.fetchLyrics(itemID: id) },
+                { try await client.setFavorite(true, itemID: id) },
+                { try await client.setFavorite(false, itemID: id) },
+            ]
+            for (index, call) in calls.enumerated() {
+                do {
+                    try await call()
+                    fail("呼び出し \(index) は ID「\(id)」を拒否するはず", line: #line)
+                } catch JellyfinError.invalidPathSegment {
+                } catch { fail("呼び出し \(index) の想定外の失敗: \(error)", line: #line) }
+            }
+        }
+        expect(transport.count == 0, "不正な ID では要求を送らない")
+        for path in ["", "/", "/Items/", "/Items//Images", "/Items/./Images", "/Items/../Images"] {
+            expect(client.url(path) == nil, "不正なパスは URL にしない: \(path)")
+        }
+
+        // 符号化が 0 回だとクエリや断片に化け、2 回だと別の ID になる。
+        for (id, encoded) in [("a..b", "a..b"), ("a b", "a%20b"), ("50%", "50%25"), ("a?b#c", "a%3Fb%23c")] {
+            _ = try await client.fetchItem(id: id)
+            let path = transport.last.request.url?.path(percentEncoded: true)
+            expect(path == "/Items/\(encoded)", "1 度だけ符号化する: \(String(describing: path))")
+        }
     }
 
     private static func query(_ client: JellyfinClient, _ value: String) -> String? {
