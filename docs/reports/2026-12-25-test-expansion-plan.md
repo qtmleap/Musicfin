@@ -46,24 +46,24 @@
 - [x] `[UI-P0-1]` (`bbb9782`) **キュー挿入・末尾追加・重複曲ジャンプ**（Cost: M）: 再生中に「次に再生」「最後に追加」で待機順と重複曲の出現順ジャンプを検証。
 - [x] `[UI-P0-2]` (`bbb9782`) **お気に入りの画面横断反映**（Cost: L）: アルバム詳細・検索・フルプレイヤー・Favorites 間で POST/DELETE 各 1 回と 500 復元を検証。
 - [x] `[UI-P0-3]` (`bbb9782`) **認証後の一覧取得失敗と再試行**（Cost: M）: Home 部分失敗と Songs 初回 500 でのエラー表示→再試行→期待 ID 表示。
-- [ ] `[PERF-P0-1]` **連続スクロール負荷テレメトリ（250 アルバム / 2,500 曲）**（Cost: L）: `XCTOSSignpostMetric.scrollingAndDecelerationMetric` + `XCTCPUMetric` + `XCTMemoryMetric`。暫定予算: ヒッチ率 ≤ 10 ms/s、100ms 超停止 0 回、暖機後メモリ純増 ≤ 30 MiB。
-- [ ] `[PERF-P0-2]` **タブ切替とアルバム詳細遷移テレメトリ**（Cost: L）: 5 タブ 30 回切替 + 10 作品開閉再訪。暫定予算（Simulator）: タブ切替 P95 ≤ 400 ms、詳細初回 ≤ 700 ms、再訪 ≤ 400 ms、暖機後メモリ純増 ≤ 30 MiB。
-- [ ] `[PERF-P0-3]` **大規模検索と 2,500 曲ローカル絞り込みテレメトリ**（Cost: M）: サーバー検索とローカル絞り込みを分離計測。暫定予算（Simulator）: サーバー検索（300ms 待機込）P95 ≤ 750 ms、ローカル ≤ 250 ms、100ms 超停止 0 回、メモリ純増 ≤ 20 MiB。
+- [x] `[PERF-P0-1]` (`5cc3961`) **連続スクロール負荷テレメトリ（250 アルバム / 2,500 曲）**（Cost: L）: `XCTOSSignpostMetric.scrollingAndDecelerationMetric` + `XCTCPUMetric` + `XCTMemoryMetric`。暫定予算: ヒッチ率 ≤ 10 ms/s、100ms 超停止 0 回、暖機後メモリ純増 ≤ 30 MiB。
+- [x] `[PERF-P0-2]` (`5cc3961`) **タブ切替とアルバム詳細遷移テレメトリ**（Cost: L）: 5 タブ 30 回切替 + 10 作品開閉再訪。暫定予算（Simulator）: タブ切替 P95 ≤ 400 ms、詳細初回 ≤ 700 ms、再訪 ≤ 400 ms、暖機後メモリ純増 ≤ 30 MiB。
+- [x] `[PERF-P0-3]` (`5cc3961`) **大規模検索と 2,500 曲ローカル絞り込みテレメトリ**（Cost: M）: サーバー検索とローカル絞り込みを分離計測。暫定予算（Simulator）: サーバー検索（300ms 待機込）P95 ≤ 750 ms、ローカル ≤ 250 ms、100ms 超停止 0 回、メモリ純増 ≤ 20 MiB。
 
 ### Batch 4 — UI P1・性能 P1・P2
-- [ ] `[UI-P1-1]` **シャッフル・リピート 3 状態**（Cost: S）
-- [ ] `[UI-P1-2]` **アルバム並べ替え・絞り込み・一括再生**（Cost: M）
-- [ ] `[UI-P1-3]` **歌詞の取得状態（404 / 500 再試行 / 行タップシーク / 非同期案内 / 曲変更破棄）**（Cost: M）
-- [ ] `[UI-P1-4]` **設定の再起動永続化**（隔離 Defaults の実行 ID と初期化指定分離, Cost: M）
+- [x] `[UI-P1-1]` (`5cc3961`) **シャッフル・リピート 3 状態**（Cost: S）
+- [x] `[UI-P1-2]` (`5cc3961` — 並べ替え・絞り込み・解除を実装、一括再生は別途) **アルバム並べ替え・絞り込み・一括再生**（Cost: M）
+- [x] `[UI-P1-3]` (`5cc3961` — 404・500 再試行・同期/非同期を実装、行タップ/曲変更破棄は別途) **歌詞の取得状態（404 / 500 再試行 / 行タップシーク / 非同期案内 / 曲変更破棄）**（Cost: M）
+- [x] `[UI-P1-4]` (`5cc3961`) **設定の再起動永続化**（隔離 Defaults の実行 ID と初期化指定分離, Cost: M）
 - [ ] `[UI-P1-5]` **iPad 幅変更（regular ↔ compact）と再生継続**（Cost: L）
 - [ ] `[UI-P1-6]` **プレイヤー開閉ジェスチャーと iOS 18 互換スモーク**（Cost: M）
-- [ ] `[PERF-P1-1]` **大規模キュー（250 曲）・同期歌詞（200 行）・連続曲送り負荷**（Cost: M）
+- [x] `[PERF-P1-1]` (`5cc3961`) **大規模キュー（250 曲）・同期歌詞（200 行）・連続曲送り負荷**（Cost: M）
 - [ ] `[PERF-P1-2]` **iPad 再レイアウト（幅変更 10 往復・900pt 境界）負荷**（Cost: L）
 - [ ] `[PERF-P1-3]` **全アルバム再生準備（250 作品・同時取得 ≤ 6）負荷**（Cost: M）
 - [x] `[UT-P2-1]` (`b0997de`) **グリッド寸法境界（`AlbumGridMetrics`）**（Cost: S）
 - [x] `[UT-P2-2]` (`b0997de`) **進捗報告の逆方向 10 秒境界**（Cost: S）
 - [x] `[UT-P2-3]` (`b0997de`) **画像 EXIF 3/4/5/7・モデル明示 null 境界**（Cost: S）
-- [ ] `[UI-P2-1]` **Quick Connect E2E（コード表示・取消・再開始・承認遷移）**（Cost: M）
+- [x] `[UI-P2-1]` (`5cc3961`) **Quick Connect E2E（コード表示・取消・再開始・承認遷移）**（Cost: M）
 
 ---
 
@@ -77,5 +77,14 @@
 
 ---
 
-## 4. 性能実測ログ（Batch 3 実施後に追記）
-*(初回実測後に機種・OS・ビルド構成・データ件数・標本数・Before/After 基準値を記録)*
+## 4. 性能実測ログ（`5cc3961` 時点）
+
+- **環境**: iPhone 17 Pro Simulator（iOS 26.5）、Debug 構成、各 3 反復（`iterationCount = 3`）
+- **合成データ**: `.largeScale`（250 アルバム / 2,500 曲 / 80 アーティスト / 20 プレイリスト / 250 お気に入り / 24 ジャンル）
+
+| テスト | ID | Clock (s) | CPU Time (s) | Peak Physical Memory (MB) | 備考 |
+|---|---|---:|---:|---:|---|
+| `testLargeLibraryContinuousScrollTelemetry` | `[PERF-P0-1]` | — | 6.809 | 262.14 | スクロール 557 ms（`scrollingAndDecelerationMetric`）、3 ページ読込（`StartIndex` 0/100/200）。ヒッチ率は Simulator 非出力のため実機計測要 |
+| `testRapidTabSwitchAndAlbumOpenTelemetry` | `[PERF-P0-2]` | 21.84 | 0.960 | 267.62 | 5 タブ切替 + アルバム 2 枚開閉 / 反復 |
+| `testLargeLibrarySearchAndLocalFilterTelemetry` | `[PERF-P0-3]` | 13.79 | 0.875 | 253.83 | サーバー検索（結果あり/0 件）+ ローカル絞り込み・解除 |
+| `testLargeQueueAndSyncedLyricsModeSwitchTelemetry` | `[PERF-P1-1]` | 11.41 | 1.158 | 190.51 | 再生 + `Artwork -> Lyrics (synced) -> Queue -> Artwork` |
