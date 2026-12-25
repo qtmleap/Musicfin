@@ -43,10 +43,43 @@ extension LibraryStore {
         try await fetchForCurrentAccount { try await $0.searchAlbums(query: query, limit: limit) }
     }
 
-    func fetchAllTracks(favoriteOnly: Bool = false, limit: Int = 1000) async throws -> [MediaItem] {
+    func fetchAllTracks(
+        favoriteOnly: Bool = false, sortBy: String = "SortName", limit: Int = 10_000
+    ) async throws -> [MediaItem] {
         try await fetchForCurrentAccount {
-            try await $0.fetchAllTracks(favoriteOnly: favoriteOnly, limit: limit)
+            try await $0.fetchAllTracks(favoriteOnly: favoriteOnly, sortBy: sortBy, limit: limit)
         }
+    }
+
+    func searchTracksPage(
+        query: String, favoriteOnly: Bool = false, startIndex: Int = 0, limit: Int = 200
+    ) async throws -> QueryResult<MediaItem> {
+        try await fetchPageForCurrentAccount {
+            try await $0.searchTracksPage(
+                query: query, favoriteOnly: favoriteOnly, startIndex: startIndex, limit: limit)
+        }
+    }
+
+    func searchAlbumsPage(query: String, startIndex: Int = 0, limit: Int = 200) async throws -> QueryResult<MediaItem> {
+        try await fetchPageForCurrentAccount {
+            try await $0.searchAlbumsPage(query: query, startIndex: startIndex, limit: limit)
+        }
+    }
+
+    /// 件数の合計を残したまま、`fetchForCurrentAccount` の世代確認とお気に入りの突き合わせを通す。
+    private func fetchPageForCurrentAccount(
+        _ request: (any LibraryDataSource) async throws -> QueryResult<MediaItem>
+    ) async throws -> QueryResult<MediaItem> {
+        var received: QueryResult<MediaItem>?
+        let items = try await fetchForCurrentAccount {
+            let result = try await request($0)
+            received = result
+            return result.items
+        }
+        // 接続先が無いと問い合わせ自体が走らない。空の結果を返すと「該当なし」に化けるので取消にする。
+        guard var page = received else { throw CancellationError() }
+        page.items = items
+        return page
     }
 }
 

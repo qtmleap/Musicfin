@@ -45,6 +45,7 @@ private nonisolated func httpResponse(_ request: URLRequest, status: Int) -> HTT
     HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
 }
 
+private nonisolated func ids(_ range: Range<Int>) -> [String] { range.map { "item-\($0)" } }
 private nonisolated func queryItems(_ request: URLRequest) -> [String: String] {
     let items = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
     return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
@@ -71,8 +72,6 @@ struct JellyfinClientTests {
         print("JellyfinClient: sessions, URLs, bodies, failures, cancellation, reports, paging, queries passed")
     }
 
-    // MARK: - セッション
-
     private static func configuresSessions() {
         typealias Transport = URLSessionJellyfinTransport
         let json = ["Accept": "application/json"]
@@ -93,14 +92,11 @@ struct JellyfinClientTests {
     private static func buildsURLs() {
         for base in ["https://example.com/jellyfin", "https://example.com/jellyfin/"] {
             let client = makeClient(FakeTransport(status: 200), base: base)
-            for path in ["/Items", "Items"] {
-                expect(client.url(path)?.absoluteString == "https://example.com/jellyfin/Items", "\(base) + \(path)")
-            }
+            let urls = ["/Items", "Items"].map { client.url($0)?.absoluteString }
+            expect(urls.allSatisfy { $0 == "https://example.com/jellyfin/Items" }, "\(base): \(urls)")
         }
         let client = makeClient(FakeTransport(status: 200))
-        expect(
-            client.url("/Items", query: ["b": "2", "a": "1", "c": nil])?.absoluteString
-                == "https://example.com/Items?a=1&b=2", "名前順に並べ、nil は省く")
+        expect(client.url("/Items", query: ["b": "2", "a": "1", "c": nil])?.query() == "a=1&b=2", "名前順に並べ、nil は省く")
         expect(client.url("/Items", query: ["a": nil])?.query() == nil, "空のクエリ")
         expect(query(client, "a+b") == "q=a%2Bb", "+ は空白と誤解されないよう符号化する")
         expect(query(client, "a&b=c") == "q=a%26b%3Dc", "区切り文字を値として送る")
@@ -117,9 +113,7 @@ struct JellyfinClientTests {
                 { _ = try await client.fetchInstantMix(from: id) }, { _ = try await client.fetchLyrics(itemID: id) },
                 { try await client.setFavorite(true, itemID: id) }, { try await client.setFavorite(false, itemID: id) },
             ]
-            for (index, call) in calls.enumerated() {
-                await expectFailure("invalidPathSegment", "\(index) は「\(id)」を拒否する", call)
-            }
+            for (n, call) in calls.enumerated() { await expectFailure("invalidPathSegment", "\(n) は「\(id)」を拒否", call) }
         }
         expect(transport.count == 0, "不正な ID では要求を送らない")
         for path in ["", "/", "/Items/", "/Items//Images", "/Items/./Images", "/Items/../Images"] {
@@ -270,9 +264,8 @@ struct JellyfinClientTests {
         let lines = try await makeClient(transport).fetchLyrics(itemID: "a")
         expect(lines?.first?.startSeconds == 1.5 && lines?.first?.text == "la", "歌詞を読む")
         expect(transport.last.request.url?.path == "/Audio/a/Lyrics", "歌詞のパス")
-        await expectFailure("http(status: 500, body: nil)", "サーバー障害を歌詞なしと混同しない") {
-            _ = try await makeClient(FakeTransport(status: 500)).fetchLyrics(itemID: "a")
-        }
+        let broken = makeClient(FakeTransport(status: 500))
+        await expectFailure("http(status: 500, body: nil)", "障害は別扱い") { _ = try await broken.fetchLyrics(itemID: "a") }
     }
 
     private static func sendsPlaybackReports() async throws {
@@ -310,14 +303,14 @@ struct JellyfinClientTests {
             for (total, available, starts) in sizes {
                 let transport = FakeTransport(total: total, available: available)
                 let items = try await call(makeClient(transport))
-                expect(items.map(\.id) == (0..<available).map { "item-\($0)" }, "一覧 \(index) の \(total) 件")
+                expect(items.map(\.id) == ids(0..<available), "一覧 \(index) の \(total) 件")
                 let sent = transport.all.map { "\($0.request.url!.path) \(queryItems($0.request)["startIndex"]!)" }
                 expect(sent == starts.map { "\(path) \($0)" }, "一覧 \(index) の取得位置: \(sent)")
             }
         }
         let endless = FakeTransport(total: 1_000_000)
-        let capped = try await makeClient(endless).fetchArtistTracks(artistID: "a")
-        expect(capped.count == 10_000 && endless.count == 50, "際限なく読み続けない: \(capped.count)")
+        let capped = try await makeClient(endless).fetchAllTracks(sortBy: "Album")
+        expect(capped.count == 10_000 && endless.count == 50, "1,000 曲を超えても欠けず、際限なくは読まない: \(capped.count)")
         // 件数を選べる取得は、必要な分だけを読む。
         for (limit, pages) in [(450, ["200", "200", "50"]), (5, ["5"])] {
             let transport = FakeTransport(total: 1_000)
@@ -338,6 +331,15 @@ struct JellyfinClientTests {
         let kinds: [ItemKind] = [.musicArtist, .musicAlbum, .audio, .musicAlbum, .audio, .audio]
         expect(result.items.prefix(6).map(\.type) == kinds, "どの種別も先頭付近に出す: \(result.items.prefix(6))")
         expect(result.items.count == 53 && result.totalRecordCount == 303, "結果を合わせる: \(result.items.count)")
+        let next = try await makeClient(transport).search(term: "a+b", startIndex: 50, limitPerType: 40)
+        let pages = transport.all.suffix(4).map { queryItems($0.request) }
+        expect(pages.allSatisfy { $0["startIndex"] == "50" && $0["limit"] == "40" }, "どの種別も続きから: \(pages)")
+        expect(next.items.map(\.id) == ids(50..<90) && next.totalRecordCount == 303, "続きだけを返し、合計は変えない")
+        let client = makeClient(FakeTransport(total: 230))
+        let tracks = try await client.searchTracksPage(query: "a", startIndex: 200)
+        let albums = try await client.searchAlbumsPage(query: "a", startIndex: 200)
+        expect(tracks.items.map(\.id) == ids(200..<230) && tracks.totalRecordCount == 230, "曲の続きと合計")
+        expect(albums.items.map(\.id) == ids(200..<230) && albums.totalRecordCount == 230, "アルバムの続きと合計")
     }
 
     private static func queriesMusic() async throws {
@@ -349,19 +351,17 @@ struct JellyfinClientTests {
             expect(url == "https://example.com/\(expected)&userId=user", "問い合わせ: \(url)", line: line)
         }
         try await expectSent("MusicGenres?recursive=true&sortBy=SortName", client.fetchMusicGenres())
-        try await expectSent(
-            "Items?genreIds=g&includeItemTypes=MusicAlbum&limit=200&recursive=true&sortBy=SortName",
-            client.fetchAlbums(genreID: "g"))
+        let album = "includeItemTypes=MusicAlbum&limit=200&recursive=true"
+        try await expectSent("Items?genreIds=g&\(album)&sortBy=SortName", client.fetchAlbums(genreID: "g"))
         let audio = "includeItemTypes=Audio&limit=200&recursive=true"
         let loved = "Items?filters=IsFavorite&includeItemTypes=Audio&limit=5&recursive=true"
-        try await expectSent(
-            "Items?artistIds=a&\(audio)&sortBy=Album,ParentIndexNumber,IndexNumber",
-            client.fetchArtistTracks(artistID: "a"))
+        let byAlbum = "Album,ParentIndexNumber,IndexNumber"
+        try await expectSent("Items?artistIds=a&\(audio)&sortBy=\(byAlbum)", client.fetchArtistTracks(artistID: "a"))
+        try await expectSent("Items?\(audio)&sortBy=\(byAlbum)", client.fetchAllTracks(sortBy: byAlbum))
         try await expectSent("Items?\(audio)&sortBy=Random", client.fetchRandomTracks())
         try await expectSent("\(loved)&sortBy=Random", client.fetchRandomTracks(limit: 5, favoriteOnly: true))
         try await expectSent("Items?\(audio)&searchTerm=a%2Bb", client.searchTracks(query: "a+b"))
-        let sorted = "limit=200&recursive=true&searchTerm=a%2Bb&sortBy=SortName"
-        try await expectSent("Items?includeItemTypes=MusicAlbum&\(sorted)", client.searchAlbums(query: "a+b"))
+        try await expectSent("Items?\(album)&searchTerm=a%2Bb&sortBy=SortName", client.searchAlbums(query: "a+b"))
         try await expectSent("Items?\(audio)&sortBy=SortName", client.fetchAllTracks())
         try await expectSent("\(loved)&sortBy=SortName", client.fetchAllTracks(favoriteOnly: true, limit: 5))
         try await expectSent("\(loved)&searchTerm=a", client.searchTracks(query: "a", favoriteOnly: true, limit: 5))

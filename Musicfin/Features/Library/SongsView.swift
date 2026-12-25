@@ -11,6 +11,8 @@ struct SongsView: View {
     @State private var searchError: String?
     @State private var searchAttempt = 0
     @State private var isPreparing = false
+    /// 行から始めた再生の続きの取得。
+    @State private var continuation: Task<Void, Never>?
 
     private typealias TrackSection = (key: String, tracks: [MediaItem])
     private var horizontalMargin: CGFloat {
@@ -38,9 +40,14 @@ struct SongsView: View {
         .libraryNavigationMargins(horizontalMargin)
         .overlay { status(hasMatches: !tracks.isEmpty) }
         .task { await library.loadTracks() }
-        .serverSearch(query: query, attempt: searchAttempt, result: $search, errorMessage: $searchError) {
-            try await library.searchTracks(query: $0)
-        }
+        .serverSearch(
+            query: query, attempt: searchAttempt, result: $search, errorMessage: $searchError,
+            onFailure: { message in
+                // 手元の一致があると全面の失敗表示は出ないので、サーバー分が欠けていることを浮き表示で知らせる。
+                if !library.tracks.matching(query).isEmpty { library.favoriteErrorMessage = message }
+            },
+            fetch: { try await library.searchTracksPage(query: $0, startIndex: $1) }
+        )
     }
 
     private func list(tracks: [MediaItem], sections: [TrackSection]) -> some View {
@@ -57,8 +64,11 @@ struct SongsView: View {
             ForEach(sections, id: \.key) { section in
                 Section {
                     ForEach(section.tracks) { track in
-                        SongListRow(track: track, queue: tracks, horizontalMargin: horizontalMargin)
-                            .accessibilityIdentifier("song.row")
+                        SongListRow(
+                            track: track, horizontalMargin: horizontalMargin,
+                            play: { play(track, in: tracks) }
+                        )
+                        .accessibilityIdentifier("song.row")
                     }
                 } header: {
                     Text(section.key)
@@ -84,6 +94,11 @@ struct SongsView: View {
             if query.isEmpty {
                 LibraryFeedLoader(feed: .tracks)
                     .listRowSeparator(.hidden)
+            } else {
+                ServerSearchPager(query: query, search: $search) {
+                    try await library.searchTracksPage(query: $0, startIndex: $1)
+                }
+                .listRowSeparator(.hidden)
             }
         }
         .listStyle(.plain)
@@ -120,7 +135,21 @@ struct SongsView: View {
         .frame(width: 16)
     }
 
+    private func play(_ track: MediaItem, in queue: [MediaItem]) {
+        guard let index = queue.firstIndex(where: { $0.id == track.id }) else { return }
+        continuation?.cancel()
+        // 絞り込み中は見えている結果だけ。全件を読み終えていれば、足す続きはない。
+        guard ServerTrackSearch.term(for: query).isEmpty, !library.page(for: .tracks).isComplete else {
+            player.play(items: queue, startingAt: index)
+            return
+        }
+        continuation = player.play(queue, startingAt: index, reportingTo: library) {
+            LibrarySort.title.sort(try await library.fetchAllTracks())
+        }
+    }
+
     private func playAll(_ displayed: [MediaItem], shuffled: Bool) {
+        continuation?.cancel()
         // 絞り込み中は、見えている結果だけを対象にする。
         guard ServerTrackSearch.term(for: query).isEmpty else {
             player.play(items: displayed, startingAt: shuffled ? nil : 0, shuffled: shuffled)
@@ -132,6 +161,7 @@ struct SongsView: View {
             defer { isPreparing = false }
             // 読み込み済みの分は先頭のページでしかないので、サーバーの全曲を対象にする。
             var fetched: [MediaItem] = []
+            var failure: String?
             do {
                 if shuffled {
                     fetched = try await library.fetchRandomTracks()
@@ -143,9 +173,12 @@ struct SongsView: View {
                 return
             } catch {
                 // 通信できないときは、下で読み込み済みの分を使う。
+                failure = error.localizedDescription
             }
             // 待つ間に別の曲を選んだりログアウトしたりしたら、古い要求で上書きしない。
             guard player.isCurrentPlaybackRequest(token) else { return }
+            // 一部しか積まれないことに気付けるよう、理由を知らせる。
+            if let failure { library.favoriteErrorMessage = failure }
             let items = fetched.isEmpty ? displayed : fetched
             player.play(items: items, startingAt: shuffled ? nil : 0, shuffled: shuffled)
         }
@@ -176,8 +209,8 @@ struct SongsView: View {
 
 private struct SongListRow: View {
     let track: MediaItem
-    let queue: [MediaItem]
     let horizontalMargin: CGFloat
+    let play: () -> Void
 
     @Environment(LibraryStore.self) private var library
     @Environment(PlaybackEngine.self) private var player
@@ -185,9 +218,7 @@ private struct SongListRow: View {
     var body: some View {
         HStack(spacing: 0) {
             Button {
-                if let index = queue.firstIndex(where: { $0.id == track.id }) {
-                    player.play(items: queue, startingAt: index)
-                }
+                play()
             } label: {
                 TrackRow(
                     track: track, showsArtwork: true, artworkSize: 48,
@@ -229,6 +260,11 @@ private struct SongListRow: View {
 struct ServerTrackSearch {
     private var term = ""
     private var results: [MediaItem] = []
+    /// サーバー上で次に読む位置。重複を除くと表示件数とはずれるので別に持つ。
+    private(set) var nextIndex = 0
+    private var reachedEnd = true
+    private(set) var isLoadingMore = false
+    private(set) var failedToLoadMore = false
 
     static func term(for query: String) -> String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -246,16 +282,52 @@ struct ServerTrackSearch {
         return local + results.filter { known.insert($0.id).inserted }
     }
 
+    func hasMore(for query: String) -> Bool { Self.term(for: query) == term && !reachedEnd }
+
+    /// 続きの取得を始め、問い合わせる語句と位置を返す。二重には走らせない。
+    mutating func beginNextPage(for query: String) -> (term: String, startIndex: Int)? {
+        guard hasMore(for: query), !isLoadingMore else { return nil }
+        isLoadingMore = true
+        failedToLoadMore = false
+        return (term, nextIndex)
+    }
+
+    /// 取得の後始末。`page` が nil なら何も足さない。
+    mutating func endNextPage(
+        _ page: QueryResult<MediaItem>?, for request: (term: String, startIndex: Int), failed: Bool
+    ) {
+        // 待つ間に別の語句の結果へ差し替わっていたら、そちらの状態には触れない。
+        guard request.term == term, request.startIndex == nextIndex else { return }
+        isLoadingMore = false
+        failedToLoadMore = failed
+        if let page { append(page) }
+    }
+
+    private mutating func append(_ page: QueryResult<MediaItem>) {
+        var known = Set(results.map(\.id))
+        let unique = page.items.filter { known.insert($0.id).inserted }
+        results += unique
+        nextIndex += page.items.count
+        // 件数の申告が壊れていても終わるよう、新しい項目が無いページでも打ち切る。
+        reachedEnd = unique.isEmpty || nextIndex >= page.totalRecordCount
+    }
+
     /// 入力のたびに呼ぶ。次の入力で取り消されたときは nil を返し、今の表示を変えない。
     /// 失敗は「該当なし」と区別して再試行を出せるよう、投げて返す。
-    static func load(query: String, fetch: (String) async throws -> [MediaItem]) async throws -> Self? {
+    static func load(
+        query: String, fetch: (_ term: String, _ startIndex: Int) async throws -> QueryResult<MediaItem>
+    ) async throws -> Self? {
         let term = term(for: query)
         guard !term.isEmpty else { return Self() }
         do {
             // 打つたびに問い合わせない。
             try await Task.sleep(for: .milliseconds(300))
-            let found = try await fetch(term)
-            return Task.isCancelled ? nil : Self(term: term, results: found)
+            let page = try await fetch(term, 0)
+            guard !Task.isCancelled else { return nil }
+            var search = Self()
+            search.term = term
+            search.append(page)
+            return search
         } catch {
             if Task.isCancelled || error is CancellationError { return nil }
             throw error
@@ -273,7 +345,8 @@ extension View {
     /// 曲・お気に入り・アルバムの一覧で、サーバー検索の手順と失敗の扱いを揃える。
     func serverSearch(
         query: String, attempt: Int, result: Binding<ServerTrackSearch>, errorMessage: Binding<String?>,
-        fetch: @escaping (String) async throws -> [MediaItem]
+        onFailure: @escaping (String) -> Void,
+        fetch: @escaping (_ term: String, _ startIndex: Int) async throws -> QueryResult<MediaItem>
     ) -> some View {
         task(id: ServerSearchKey(query: query, attempt: attempt)) {
             errorMessage.wrappedValue = nil
@@ -283,6 +356,7 @@ extension View {
                 }
             } catch {
                 errorMessage.wrappedValue = error.localizedDescription
+                onFailure(error.localizedDescription)
             }
         }
     }

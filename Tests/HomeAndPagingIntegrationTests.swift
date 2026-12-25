@@ -8,6 +8,7 @@ private nonisolated final class LibraryServer: JellyfinTransport {
         var failing: Set<LibraryFeed> = []
         var failsFavorite = false
         var hasHistory = true
+        var trackTotal = 250
         var isHeld = false
         var waiting: [CheckedContinuation<Void, Never>] = []
     }
@@ -23,6 +24,7 @@ private nonisolated final class LibraryServer: JellyfinTransport {
     func fail(_ feeds: Set<LibraryFeed>) { state.withLock { $0.failing = feeds } }
     func failFavorites(_ value: Bool) { state.withLock { $0.failsFavorite = value } }
     func clearHistory() { state.withLock { $0.hasHistory = false } }
+    func setTrackTotal(_ total: Int) { state.withLock { $0.trackTotal = total } }
     func hold() { state.withLock { $0.isHeld = true } }
 
     func release() {
@@ -64,15 +66,16 @@ private nonisolated final class LibraryServer: JellyfinTransport {
             let type = query["includeItemTypes"]!
             return (200, Self.page(ids.map { Self.item($0, type: type) }, total: ids.count, start: 0))
         }
-        // 残りはアルバム一覧。要求された範囲だけを切り出して返す。
+        // 残りはアルバム一覧と曲の全件・検索。要求された範囲だけを切り出して返す。
         let start = Int(query["startIndex"] ?? "") ?? 0
         let limit = Int(query["limit"] ?? "") ?? 0
-        let range = start..<min(start + limit, 250)
+        let total = query["includeItemTypes"] == "Audio" ? state.trackTotal : 250
+        let range = min(start, total)..<min(start + limit, total)
         let items = range.map { index in
             let genre = index == 249 ? "Ambient" : index % 2 == 0 ? "Rock" : "Jazz"
             return Self.item(Self.albumID(index), type: "MusicAlbum", genre: genre)
         }
-        return (200, Self.page(items, total: 250, start: start))
+        return (200, Self.page(items, total: total, start: start))
     }
 
     static func albumID(_ index: Int) -> String { "album-\(index)" }
@@ -122,7 +125,8 @@ struct HomeAndPagingIntegrationTests {
         await insertsNewFavorites()
         try await searchesAlbumsThroughClient()
         try await fetchesAllTracksThroughClient()
-        print("HomeAndPaging: feeds, history, duplicate guard, 250 albums, favorites, search and all tracks passed")
+        try await pagesBeyondOneThousandTracks()
+        print("HomeAndPaging: feeds, history, duplicate guard, 250 albums, favorites, paged search, all tracks passed")
     }
 
     private static func makeClient(_ server: LibraryServer) -> JellyfinClient {
@@ -321,6 +325,35 @@ struct HomeAndPagingIntegrationTests {
         } catch {
             expect(error is JellyfinError, "\(error)")
         }
+    }
+
+    /// 以前の上限だった 1,000 曲を超えても欠けず、検索は合計を保ったまま続きを読める。
+    private static func pagesBeyondOneThousandTracks() async throws {
+        let server = LibraryServer()
+        server.setTrackTotal(1_250)
+        let store = makeStore(server)
+        let order = "Album,ParentIndexNumber,IndexNumber"
+        let all = try await store.fetchAllTracks(sortBy: order)
+        expect(all.map(\.id) == (0..<1_250).map(LibraryServer.albumID), "\(all.count)")
+        var queries = server.sent.map { LibraryServer.query($0.url!) }
+        expect(queries.map { $0["startIndex"] } == stride(from: 0, to: 1_250, by: 200).map(String.init), "\(queries)")
+        expect(queries.allSatisfy { $0["sortBy"] == order })
+
+        server.clear()
+        let first = try await store.searchTracksPage(query: "term")
+        expect(first.items.count == 200 && first.totalRecordCount == 1_250)
+        let last = try await store.searchTracksPage(query: "term", startIndex: 1_200)
+        expect(last.items.map(\.id) == (1_200..<1_250).map(LibraryServer.albumID), "\(last.items.count)")
+        _ = try await store.searchTracksPage(query: "term", favoriteOnly: true, startIndex: 200, limit: 5)
+        let albums = try await store.searchAlbumsPage(query: "term", startIndex: 200)
+        expect(albums.items.map(\.id) == (200..<250).map(LibraryServer.albumID), "\(albums.items.count)")
+        expect(albums.totalRecordCount == 250 && albums.startIndex == 200)
+        queries = server.sent.map { LibraryServer.query($0.url!) }
+        expect(queries.map { $0["startIndex"] } == ["0", "1200", "200", "200"], "\(queries)")
+        expect(queries.map { $0["limit"] } == ["200", "200", "5", "200"], "\(queries)")
+        expect(queries.map { $0["includeItemTypes"] } == ["Audio", "Audio", "Audio", "MusicAlbum"])
+        expect(queries.map { $0["filters"] } == [nil, nil, "IsFavorite", nil], "\(queries)")
+        expect(queries.allSatisfy { $0["searchTerm"] == "term" })
     }
 
     /// 読んだ後に登録した曲は、取り直さずに並びの位置へ現れる。曲以外と未取得の一覧には足さない。

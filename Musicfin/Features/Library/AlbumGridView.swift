@@ -113,10 +113,13 @@ struct AlbumGridView: View {
         .tabNavigationTitle(Text(title), isEnabled: isTabRoot)
         .task(id: genreID) { await loadGenre() }
         .serverSearch(
-            query: searchesServer ? query : "", attempt: searchAttempt, result: $search, errorMessage: $searchError
-        ) {
-            try await library.searchAlbums(query: $0)
-        }
+            query: searchesServer ? query : "", attempt: searchAttempt, result: $search, errorMessage: $searchError,
+            onFailure: { message in
+                // 手元の一致があると全面の失敗表示は出ないので、浮き表示で知らせる。
+                if !source.matching(query).isEmpty { library.favoriteErrorMessage = message }
+            },
+            fetch: { try await library.searchAlbumsPage(query: $0, startIndex: $1) }
+        )
     }
 
     private var phoneGrid: some View {
@@ -191,7 +194,7 @@ struct AlbumGridView: View {
 
     @ViewBuilder
     private var pagination: some View {
-        // 絞り込み中に次ページを読み続けると一覧が飛ぶので、全件表示のときだけ継ぎ足す。
+        // 一覧の続きは全件表示のときだけ継ぎ足す。絞り込み中はサーバー検索の続きを読む。
         if query.isEmpty, let activeFeed {
             LibraryFeedLoader(feed: activeFeed)
         } else if browsesCatalog, query.isEmpty {
@@ -202,6 +205,10 @@ struct AlbumGridView: View {
             } else if !catalog.isComplete {
                 PaginationLoader(
                     revision: catalog.revision, isLoading: { catalog.isLoading }, load: { await loadNext() })
+            }
+        } else if searchesServer {
+            ServerSearchPager(query: query, search: $search) {
+                try await library.searchAlbumsPage(query: $0, startIndex: $1)
             }
         }
     }
@@ -231,8 +238,8 @@ struct AlbumGridView: View {
     /// 一覧に出ているアルバムの全曲を対象にする（仕様 1.1 章）。
     private func play(shuffled: Bool) {
         let albums = items
-        // 全体を混ぜるときは読み込み済みのページに限らず、サーバーに全曲から選ばせる。
-        let drawsFromServer = shuffled && browsesCatalog && query.isEmpty
+        // 全体を出しているときは読み込み済みのページに限らず、サーバーの全曲を対象にする。
+        let drawsFromServer = browsesCatalog && query.isEmpty
         let token = player.beginAsyncPlaybackRequest()
         isPreparing = true
         Task {
@@ -240,11 +247,18 @@ struct AlbumGridView: View {
             var tracks: [MediaItem] = []
             if drawsFromServer {
                 do {
-                    tracks = try await library.fetchRandomTracks()
+                    if shuffled {
+                        tracks = try await library.fetchRandomTracks()
+                    } else {
+                        let all = try await library.fetchAllTracks(sortBy: "Album,ParentIndexNumber,IndexNumber")
+                        tracks = all.grouped(inOrderOf: albums)
+                    }
                 } catch is CancellationError {
                     return
                 } catch {
-                    // 取得できなければ、下で一覧に出ている分を使う。
+                    // 取得できなければ下で一覧に出ている分を使うが、一部だけになる理由は知らせる。
+                    guard player.isCurrentPlaybackRequest(token) else { return }
+                    library.favoriteErrorMessage = error.localizedDescription
                 }
             }
             if tracks.isEmpty { tracks = await library.tracks(forAll: albums) }
@@ -285,5 +299,19 @@ private struct AlbumGridChildNavigationTitle: ViewModifier {
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.large)
         }
+    }
+}
+
+nonisolated extension [MediaItem] {
+    /// 曲をアルバム一覧の並びへ寄せる。サーバーの作品名順は画面の並べ替えや照合順と一致せず、
+    /// 同名の作品は曲が交互に混ざる。一覧にまだ無い作品の曲は、届いた順のまま後ろへ回す。
+    fileprivate func grouped(inOrderOf albums: [MediaItem]) -> [MediaItem] {
+        let positions = Dictionary(albums.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // 同じ作品の中の収録順を崩さないよう、元の位置を第 2 の鍵にする。
+        return enumerated().sorted { lhs, rhs in
+            let left = lhs.element.albumId.flatMap { positions[$0] } ?? albums.count
+            let right = rhs.element.albumId.flatMap { positions[$0] } ?? albums.count
+            return (left, lhs.offset) < (right, rhs.offset)
+        }.map(\.element)
     }
 }

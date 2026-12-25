@@ -83,19 +83,26 @@ nonisolated extension JellyfinClient {
     private func fetchAll(
         _ path: String, query: [String: String?], pageSize: Int = pageSize, limit: Int = maximumItems
     ) async throws -> QueryResult<MediaItem> {
-        let limit = min(max(1, limit), Self.maximumItems)
-        func page(at startIndex: Int) async throws -> QueryResult<MediaItem> {
+        try await fetchAll(pageSize: pageSize, limit: limit) { startIndex, count in
             var query = query
             query["startIndex"] = String(startIndex)
-            query["limit"] = String(min(max(1, pageSize), limit - startIndex))
+            query["limit"] = String(count)
             return try await get(path, query: query)
         }
+    }
 
-        var result = try await page(at: 0)
+    /// 1 ページの取り方を呼び出し側に任せる。ページ単位で公開した検索と、全件を読む検索で条件がずれないようにする。
+    private func fetchAll(
+        pageSize: Int = pageSize, limit: Int,
+        page: (_ startIndex: Int, _ count: Int) async throws -> QueryResult<MediaItem>
+    ) async throws -> QueryResult<MediaItem> {
+        let limit = min(max(1, limit), Self.maximumItems)
+        let pageSize = max(1, pageSize)
+        var result = try await page(0, min(pageSize, limit))
         while result.items.count < min(result.totalRecordCount, limit) {
             try Task.checkCancellation()
             // 要求した件数より少なく返すサーバーでも飛ばさないよう、受け取った件数だけ進める。
-            let next = try await page(at: result.items.count)
+            let next = try await page(result.items.count, min(pageSize, limit - result.items.count))
             guard !next.items.isEmpty else { break }
             result.items.append(contentsOf: next.items)
             result.totalRecordCount = next.totalRecordCount
@@ -228,15 +235,19 @@ nonisolated extension JellyfinClient {
         return result.items
     }
 
-    /// 曲名順に並べた曲。画面に読み込み済みの範囲だけを再生すると、続きの曲がキューから欠ける。
-    /// - Parameter limit: キューに積む曲数の上限。
-    func fetchAllTracks(favoriteOnly: Bool = false, limit: Int = 1000) async throws -> [MediaItem] {
+    /// 指定した順に並べた曲。画面に読み込み済みの範囲だけを再生すると、続きの曲がキューから欠ける。
+    /// - Parameters:
+    ///   - sortBy: 並び。画面と違う順で受け取ると、上限で切れたときに見えている曲が欠ける。
+    ///   - limit: キューに積む曲数の上限。既定では大きなライブラリの曲も落とさない。
+    func fetchAllTracks(
+        favoriteOnly: Bool = false, sortBy: String = "SortName", limit: Int = 10_000
+    ) async throws -> [MediaItem] {
         try await fetchAll(
             "/Items",
             query: itemsQuery(extra: [
                 "includeItemTypes": "Audio",
                 "recursive": "true",
-                "sortBy": "SortName",
+                "sortBy": sortBy,
                 "filters": favoriteOnly ? "IsFavorite" : nil,
             ]), limit: limit
         ).items
@@ -252,15 +263,24 @@ nonisolated extension JellyfinClient {
     /// 種別を横断した検索。まとめて問い合わせると件数の枠を曲が使い切り、同じ語のアルバムなどが 1 件も残らない。
     ///
     /// 画面は種別で分けない 1 つの一覧なので、どの種別も先頭付近に出るよう 1 件ずつ交互に並べる。
-    /// - Parameter limit: 種別ごとの件数。
-    func search(term: String, limit: Int = 50) async throws -> QueryResult<MediaItem> {
-        async let artists = search(term: term, type: "MusicArtist", limit: limit)
-        async let albums = search(term: term, type: "MusicAlbum", limit: limit)
-        async let playlists = search(term: term, type: "Playlist", limit: limit)
-        async let tracks = search(term: term, type: "Audio", limit: limit)
+    /// 件数の合計は全種別の申告を足したもの。続きは、どの種別も同じ `startIndex` から読み進める。
+    /// - Parameters:
+    ///   - startIndex: 種別ごとの取得位置。
+    ///   - limitPerType: 種別ごとの件数。
+    func search(
+        term: String, startIndex: Int = 0, limitPerType: Int = 50
+    ) async throws -> QueryResult<MediaItem> {
+        func search(type: String) async throws -> QueryResult<MediaItem> {
+            try await searchPage(term: term, type: type, startIndex: startIndex, limit: limitPerType)
+        }
+        async let artists = search(type: "MusicArtist")
+        async let albums = search(type: "MusicAlbum")
+        async let playlists = search(type: "Playlist")
+        async let tracks = search(type: "Audio")
         let results = try await [artists, albums, playlists, tracks]
 
         var merged = results[0]
+        merged.startIndex = startIndex
         merged.totalRecordCount = results.reduce(0) { $0 + $1.totalRecordCount }
         merged.items = (0..<(results.map(\.items.count).max() ?? 0)).flatMap { index in
             results.compactMap { $0.items.indices.contains(index) ? $0.items[index] : nil }
@@ -268,42 +288,50 @@ nonisolated extension JellyfinClient {
         return merged
     }
 
-    private func search(term: String, type: String, limit: Int) async throws -> QueryResult<MediaItem> {
+    /// 1 種別の検索結果を 1 ページだけ取る。
+    /// - Parameter sortBy: 省くとサーバーの関連度順になる。
+    private func searchPage(
+        term: String, type: String, favoriteOnly: Bool = false, sortBy: String? = nil, startIndex: Int, limit: Int
+    ) async throws -> QueryResult<MediaItem> {
         try await get(
             "/Items",
             query: itemsQuery(extra: [
                 "searchTerm": term,
                 "includeItemTypes": type,
                 "recursive": "true",
+                "sortBy": sortBy,
+                "filters": favoriteOnly ? "IsFavorite" : nil,
+                "startIndex": String(startIndex),
                 "limit": String(limit),
             ]))
     }
 
     /// アルバムだけを対象にした検索。取得済みの一覧を絞り込むと、まだ読んでいないアルバムが見つからない。
     func searchAlbums(query: String, limit: Int = 200) async throws -> [MediaItem] {
-        try await fetchAll(
-            "/Items",
-            query: itemsQuery(extra: [
-                "searchTerm": query,
-                "includeItemTypes": "MusicAlbum",
-                "recursive": "true",
-                "sortBy": "SortName",
-            ]), limit: limit
-        ).items
+        try await fetchAll(limit: limit) { startIndex, count in
+            try await searchAlbumsPage(query: query, startIndex: startIndex, limit: count)
+        }.items
+    }
+
+    /// 続きを読めるよう、件数の合計も返すアルバムの検索。
+    func searchAlbumsPage(
+        query: String, startIndex: Int = 0, limit: Int = 200
+    ) async throws -> QueryResult<MediaItem> {
+        try await searchPage(
+            term: query, type: "MusicAlbum", sortBy: "SortName", startIndex: startIndex, limit: limit)
     }
 
     /// 曲だけを対象にした検索。取得済みの一覧を絞り込むと、まだ読んでいない曲が見つからない。
     func searchTracks(query: String, favoriteOnly: Bool = false, limit: Int = 200) async throws -> [MediaItem] {
-        let result: QueryResult<MediaItem> = try await get(
-            "/Items",
-            query: itemsQuery(extra: [
-                "searchTerm": query,
-                "includeItemTypes": "Audio",
-                "recursive": "true",
-                "filters": favoriteOnly ? "IsFavorite" : nil,
-                "limit": String(limit),
-            ]))
-        return result.items
+        try await searchTracksPage(query: query, favoriteOnly: favoriteOnly, limit: limit).items
+    }
+
+    /// 続きを読めるよう、件数の合計も返す曲の検索。
+    func searchTracksPage(
+        query: String, favoriteOnly: Bool = false, startIndex: Int = 0, limit: Int = 200
+    ) async throws -> QueryResult<MediaItem> {
+        try await searchPage(
+            term: query, type: "Audio", favoriteOnly: favoriteOnly, startIndex: startIndex, limit: limit)
     }
 
     /// 指定トラックを起点にした自動生成プレイリスト。

@@ -265,6 +265,8 @@ final class PlaybackEngine {
     }
 
     func pause() {
+        // 曲の取得中に止めたりイヤホンが外れたりした後で、届いた曲が勝手に鳴り出さないようにする。
+        beginAsyncPlaybackRequest()
         resumeAfterInterruption = false
         // 利用者が止めた後に、回線の復帰で勝手に鳴り出さないようにする。
         networkRecovery.reset()

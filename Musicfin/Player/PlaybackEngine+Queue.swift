@@ -176,6 +176,8 @@ extension PlaybackEngine {
     }
 
     private func switchToIndex(_ index: Int, shouldPlay: Bool) {
+        // 取得中の曲より後に選ばれた曲を優先する。曲末の自動送りはここを通らないので、取得は無効にならない。
+        beginAsyncPlaybackRequest()
         resumeAfterInterruption = false
         if shouldPlay, skipToLookahead(at: index) { return }
         finishCurrentTrackSession()

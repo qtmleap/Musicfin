@@ -215,19 +215,65 @@ extension PlaybackEngineTests {
             ("stopping", false, { $0.engine.stop() }),
             ("another account", false, { configure($0, other) }),
             ("renewing the token", true, { configure($0, account) }),
-            ("pausing", true, { $0.engine.pause() }),
+            ("pausing", false, { $0.engine.pause() }),
+            ("losing the output", false, { $0.session.onRouteUnavailable?() }),
+            ("an interruption", false, { $0.session.onInterruptionBegan?() }),
+            ("choosing from the queue", false, { $0.engine.play(at: 2) }),
+            (
+                "skipping to the preloaded track", false,
+                {
+                    expect($0.engine.lookahead != nil, "the next track must be preloaded")
+                    $0.engine.playNext()
+                }
+            ),
+            (
+                "skipping before the preload", false,
+                {
+                    $0.engine.discardLookahead()
+                    $0.engine.playNext()
+                    expect($0.engine.actualState == .loading, "the next track must be loaded again")
+                }
+            ),
+            ("going back", false, { $0.engine.playPrevious() }),
+            // 曲末の自動送りは利用者の選択ではないので、待っている曲を捨てさせない。
+            (
+                "advancing without a gap", true,
+                {
+                    $0.driver.end()
+                    $0.driver.advance()
+                    expect($0.engine.currentIndex == 2, "the queue must advance by itself")
+                }
+            ),
+            (
+                "advancing without the preload", true,
+                {
+                    $0.engine.discardLookahead()
+                    $0.driver.end()
+                    $0.driver.advance()
+                    expect($0.engine.currentIndex == 2, "the queue must advance by loading again")
+                }
+            ),
             ("queueing", true, { $0.engine.appendToQueue(tracks(["B"])) }),
             ("playing nothing", true, { $0.engine.play(items: []) }),
         ]
         for (name, keeps, act) in actions {
             let rig = Rig(account: account)
-            rig.engine.play(items: tracks(["A"]))
+            // 前後の曲へ実際に移れるよう、キューの途中から始める。
+            rig.engine.play(items: tracks(["A", "B", "C"]), startingAt: 1)
             await rig.settle()
             let token = rig.engine.beginAsyncPlaybackRequest()
             expect(rig.engine.isCurrentPlaybackRequest(token), "a new request must be current")
             act(rig)
             await rig.settle()
             expect(rig.engine.isCurrentPlaybackRequest(token) == keeps, "\(name): the request's validity")
+        }
+
+        // まだ何も鳴っていないときに取得を始め、その間に電話やイヤホンの取り外しがあった場合。
+        for lose in [{ $0.session.onRouteUnavailable?() }, { $0.session.onInterruptionBegan?() }] as [(Rig) -> Void] {
+            let idle = Rig(account: account)
+            let token = idle.engine.beginAsyncPlaybackRequest()
+            lose(idle)
+            expect(!idle.engine.isCurrentPlaybackRequest(token), "a lost output must cancel the first request")
         }
     }
 

@@ -153,6 +153,9 @@ nonisolated protocol LibraryBrowsing: Sendable {
     func fetchArtistTracks(artistID: String) async throws -> [MediaItem]
     func fetchRandomTracks(limit: Int, favoriteOnly: Bool) async throws -> [MediaItem]
     func searchTracks(query: String, favoriteOnly: Bool, limit: Int) async throws -> [MediaItem]
+    func searchTracksPage(query: String, favoriteOnly: Bool, startIndex: Int, limit: Int) async throws
+        -> QueryResult<MediaItem>
+    func searchAlbumsPage(query: String, startIndex: Int, limit: Int) async throws -> QueryResult<MediaItem>
 }
 
 /// 接続先がその問い合わせを持たない。
@@ -167,6 +170,14 @@ nonisolated extension LibraryBrowsing {
         throw LibraryRequestUnsupported()
     }
     func searchTracks(query: String, favoriteOnly: Bool, limit: Int) async throws -> [MediaItem] {
+        throw LibraryRequestUnsupported()
+    }
+    func searchTracksPage(query: String, favoriteOnly: Bool, startIndex: Int, limit: Int) async throws
+        -> QueryResult<MediaItem>
+    {
+        throw LibraryRequestUnsupported()
+    }
+    func searchAlbumsPage(query: String, startIndex: Int, limit: Int) async throws -> QueryResult<MediaItem> {
         throw LibraryRequestUnsupported()
     }
 }

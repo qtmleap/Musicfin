@@ -247,7 +247,7 @@ private struct QualityPicker: View {
 }
 
 private enum AppLinks {
-    static let privacyPolicy = URL(string: "https://github.com/qtmleap/Musicfin/blob/develop/PRIVACY.md")!
+    static let privacyPolicy = URL(string: "https://github.com/qtmleap/Musicfin/blob/master/PRIVACY.md")!
     static let support = URL(string: "https://github.com/qtmleap/Musicfin/issues")!
 
     /// 問い合わせで版を特定できるように、ビルド番号まで並べる。

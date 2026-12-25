@@ -82,8 +82,23 @@ struct SearchView: View {
                         $0[.trailing] + separatorTrailingInset
                     }
             }
+
+            if model.hasMore {
+                SearchPageFooter(
+                    failed: model.loadMoreError != nil, revision: model.nextStartIndex,
+                    isLoading: { model.isLoadingMore }, load: loadMore
+                )
+                .listRowSeparator(.hidden)
+            }
         }
         .listStyle(.plain)
+    }
+
+    private func loadMore() async {
+        await model.loadMore { term, startIndex in
+            try await SearchModel.searchServer(term: term, startIndex: startIndex, client: auth.client)
+        }
+        if let message = model.loadMoreError { library.favoriteErrorMessage = message }
     }
 
     /// 入力前の画面。Apple Music の分類タイルに倣い、ジャンルを大きなタイルで並べる。

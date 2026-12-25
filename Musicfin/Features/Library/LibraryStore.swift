@@ -13,13 +13,13 @@ nonisolated protocol LibraryDataSource: LibraryBrowsing {
     func fetchAlbums(byArtist artistID: String) async throws -> QueryResult<MediaItem>
     func setFavorite(_ isFavorite: Bool, itemID: String) async throws
     func searchAlbums(query: String, limit: Int) async throws -> [MediaItem]
-    func fetchAllTracks(favoriteOnly: Bool, limit: Int) async throws -> [MediaItem]
+    func fetchAllTracks(favoriteOnly: Bool, sortBy: String, limit: Int) async throws -> [MediaItem]
 }
 
 // 空の結果を既定にすると取り違えが「該当なし」に化けるので、未実装は失敗にする。
 nonisolated extension LibraryDataSource {
     func searchAlbums(query: String, limit: Int) async throws -> [MediaItem] { throw LibraryRequestUnsupported() }
-    func fetchAllTracks(favoriteOnly: Bool, limit: Int) async throws -> [MediaItem] {
+    func fetchAllTracks(favoriteOnly: Bool, sortBy: String, limit: Int) async throws -> [MediaItem] {
         throw LibraryRequestUnsupported()
     }
 }

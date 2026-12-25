@@ -366,6 +366,8 @@ extension PlaybackEngine {
     // MARK: - オーディオセッションからの通知
 
     func handleInterruptionBegan() {
+        // 何も鳴っていなくても曲の取得中かもしれないので、下の早期終了より先に無効にする。
+        beginAsyncPlaybackRequest()
         // 通話中に回線が戻って鳴り出さないよう、回線を待つ予定は中断の終わりへ引き継ぐ。
         if networkRecovery.awaitsConnection {
             networkRecovery.reset()
