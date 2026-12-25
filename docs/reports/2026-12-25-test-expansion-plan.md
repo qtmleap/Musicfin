@@ -33,37 +33,37 @@
 - [x] (`935f30e`) `[UT-P0-7]` **Keychain の `SecItem*` 更新/追加/削除/エラー経路**（`Keychain`, Cost: S）: テスト側 `SecItem*` 差し替えにより実 Keychain に触れず、`errSecItemNotFound`→`SecItemAdd`、既存更新、権限エラー時 `false`、日本語値、`set(nil)`、二重削除を検証。
 
 ### Batch 2 — Unit / Integration P1
-- [x]  ()`[UT-P1-1]` **再生・報告・Now Playing の実物結合**（`PlaybackEngine` + `PlaybackReporter` + `NowPlayingCenter` + `JellyfinClient`, Cost: L）: 偽 Driver/Transport/InfoStore で接続し、リモート操作・曲 ID・位置・停止順・セッション ID・同一アカウントのトークン更新時の再生維持＆コマンド非重複を検証。
-- [x]  ()`[UT-P1-2]` **Home 部分失敗と実クライアント経由ページング**（`LibraryStore` + `JellyfinClient` + `AlbumCatalog`, Cost: M）: 5 フィード中 1 件 500、成功フィード保持、強制更新、250 件 PascalCase 応答の 100 件単位取得位置・ジャンル確定・お気に入り POST/DELETE。
-- [x]  ()`[UT-P1-3]` **画像セル再利用・先読み昇格・容量境界**（`ArtworkView` 状態抽出 + `ArtworkDataStore`, Cost: M）: 同一作品解像度変更時の保持、別作品/認証変更時の消去、旧応答破棄、待機中キーの表示優先昇格、408/429、容量超過画像の既存キャッシュ保持。
-- [x]  ()`[UT-P1-4]` **iPad 検索欄の echo 抑止と日本語変換**（`BrowseComponents.swift` 状態抽出, Cost: S）: 古い入力反映防止、外部クリア、同値更新時の履歴消費、変換中保護、編集終了リセット。
-- [x]  ()`[UT-P1-5]` **シーク・スクロール・終了ジェスチャーの調停**（`NowPlayingView` / `PlayerPresentation` 幾何関数抽出, Cost: M）: 10pt・水平比 1.5・上端許容 0.5pt・終了進捗 0.33・速度 800pt/s の境界両側・逆方向・途中開始・キャンセル・成立後方向変化。
-- [x]  ()`[UT-P1-6]` **リピートとキュー境界**（`PlaybackEngine+Queue`, Cost: S）: 末尾からの手動/自然折り返し、1 曲全曲リピート、1 曲リピート中の手動送り、空キュー追加時の非自動再生。
-- [x]  ()`[UT-P1-7]` **日英文言・書式・複数形パリティ**（`Musicfin/Resources/`, Cost: S）: 両言語の書式引数型・個数、複数形 0/1/2 曲展開、表示用日本語キーの英訳漏れ検証（英語原文キー 12 件フォールバックは許容）。
-- [x]  ()`[UT-P1-8]` **Radio 優先シード**（`RadioMixCatalog`, Cost: S）: `preferredSeed` 優先取得、失敗シードの先行再試行、重複除外、非 Audio 除外、取消、reset 後再利用。
+- [x] `[UT-P1-1]` (`b0997de`) **再生・報告・Now Playing の実物結合**（`PlaybackEngine` + `PlaybackReporter` + `NowPlayingCenter` + `JellyfinClient`, Cost: L）: 偽 Driver/Transport/InfoStore で接続し、リモート操作・曲 ID・位置・停止順・セッション ID・同一アカウントのトークン更新時の再生維持＆コマンド非重複を検証。
+- [x] `[UT-P1-2]` (`b0997de`) **Home 部分失敗と実クライアント経由ページング**（`LibraryStore` + `JellyfinClient` + `AlbumCatalog`, Cost: M）: 5 フィード中 1 件 500、成功フィード保持、強制更新、250 件 PascalCase 応答の 100 件単位取得位置・ジャンル確定・お気に入り POST/DELETE。
+- [x] `[UT-P1-3]` (`b0997de`) **画像セル再利用・先読み昇格・容量境界**（`ArtworkView` 状態抽出 + `ArtworkDataStore`, Cost: M）: 同一作品解像度変更時の保持、別作品/認証変更時の消去、旧応答破棄、待機中キーの表示優先昇格、408/429、容量超過画像の既存キャッシュ保持。
+- [x] `[UT-P1-4]` (`b0997de`) **iPad 検索欄の echo 抑止と日本語変換**（`BrowseComponents.swift` 状態抽出, Cost: S）: 古い入力反映防止、外部クリア、同値更新時の履歴消費、変換中保護、編集終了リセット。
+- [x] `[UT-P1-5]` (`b0997de`) **シーク・スクロール・終了ジェスチャーの調停**（`NowPlayingView` / `PlayerPresentation` 幾何関数抽出, Cost: M）: 10pt・水平比 1.5・上端許容 0.5pt・終了進捗 0.33・速度 800pt/s の境界両側・逆方向・途中開始・キャンセル・成立後方向変化。
+- [x] `[UT-P1-6]` (`b0997de`) **リピートとキュー境界**（`PlaybackEngine+Queue`, Cost: S）: 末尾からの手動/自然折り返し、1 曲全曲リピート、1 曲リピート中の手動送り、空キュー追加時の非自動再生。
+- [x] `[UT-P1-7]` (`b0997de`) **日英文言・書式・複数形パリティ**（`Musicfin/Resources/`, Cost: S）: 両言語の書式引数型・個数、複数形 0/1/2 曲展開、表示用日本語キーの英訳漏れ検証（英語原文キー 12 件フォールバックは許容）。
+- [x] `[UT-P1-8]` (`b0997de`) **Radio 優先シード**（`RadioMixCatalog`, Cost: S）: `preferredSeed` 優先取得、失敗シードの先行再試行、重複除外、非 Audio 除外、取消、reset 後再利用。
 
 ### Batch 3 — UI E2E P0 & 必須 UI 負荷性能テレメトリ P0
-- [x]  ()`[UI-P0-1]` **キュー挿入・末尾追加・重複曲ジャンプ**（Cost: M）: 再生中に「次に再生」「最後に追加」で待機順と重複曲の出現順ジャンプを検証。
-- [x]  ()`[UI-P0-2]` **お気に入りの画面横断反映**（Cost: L）: アルバム詳細・検索・フルプレイヤー・Favorites 間で POST/DELETE 各 1 回と 500 復元を検証。
-- [x]  ()`[UI-P0-3]` **認証後の一覧取得失敗と再試行**（Cost: M）: Home 部分失敗と Songs 初回 500 でのエラー表示→再試行→期待 ID 表示。
-- [x]  ()`[PERF-P0-1]` **連続スクロール負荷テレメトリ（250 アルバム / 2,500 曲）**（Cost: L）: `XCTOSSignpostMetric.scrollingAndDecelerationMetric` + `XCTCPUMetric` + `XCTMemoryMetric`。暫定予算: ヒッチ率 ≤ 10 ms/s、100ms 超停止 0 回、暖機後メモリ純増 ≤ 30 MiB。
-- [x]  ()`[PERF-P0-2]` **タブ切替とアルバム詳細遷移テレメトリ**（Cost: L）: 5 タブ 30 回切替 + 10 作品開閉再訪。暫定予算（Simulator）: タブ切替 P95 ≤ 400 ms、詳細初回 ≤ 700 ms、再訪 ≤ 400 ms、暖機後メモリ純増 ≤ 30 MiB。
-- [x]  ()`[PERF-P0-3]` **大規模検索と 2,500 曲ローカル絞り込みテレメトリ**（Cost: M）: サーバー検索とローカル絞り込みを分離計測。暫定予算（Simulator）: サーバー検索（300ms 待機込）P95 ≤ 750 ms、ローカル ≤ 250 ms、100ms 超停止 0 回、メモリ純増 ≤ 20 MiB。
+- [x] `[UI-P0-1]` (`bbb9782`) **キュー挿入・末尾追加・重複曲ジャンプ**（Cost: M）: 再生中に「次に再生」「最後に追加」で待機順と重複曲の出現順ジャンプを検証。
+- [x] `[UI-P0-2]` (`bbb9782`) **お気に入りの画面横断反映**（Cost: L）: アルバム詳細・検索・フルプレイヤー・Favorites 間で POST/DELETE 各 1 回と 500 復元を検証。
+- [x] `[UI-P0-3]` (`bbb9782`) **認証後の一覧取得失敗と再試行**（Cost: M）: Home 部分失敗と Songs 初回 500 でのエラー表示→再試行→期待 ID 表示。
+- [ ] `[PERF-P0-1]` **連続スクロール負荷テレメトリ（250 アルバム / 2,500 曲）**（Cost: L）: `XCTOSSignpostMetric.scrollingAndDecelerationMetric` + `XCTCPUMetric` + `XCTMemoryMetric`。暫定予算: ヒッチ率 ≤ 10 ms/s、100ms 超停止 0 回、暖機後メモリ純増 ≤ 30 MiB。
+- [ ] `[PERF-P0-2]` **タブ切替とアルバム詳細遷移テレメトリ**（Cost: L）: 5 タブ 30 回切替 + 10 作品開閉再訪。暫定予算（Simulator）: タブ切替 P95 ≤ 400 ms、詳細初回 ≤ 700 ms、再訪 ≤ 400 ms、暖機後メモリ純増 ≤ 30 MiB。
+- [ ] `[PERF-P0-3]` **大規模検索と 2,500 曲ローカル絞り込みテレメトリ**（Cost: M）: サーバー検索とローカル絞り込みを分離計測。暫定予算（Simulator）: サーバー検索（300ms 待機込）P95 ≤ 750 ms、ローカル ≤ 250 ms、100ms 超停止 0 回、メモリ純増 ≤ 20 MiB。
 
 ### Batch 4 — UI P1・性能 P1・P2
-- [x]  ()`[UI-P1-1]` **シャッフル・リピート 3 状態**（Cost: S）
-- [x]  ()`[UI-P1-2]` **アルバム並べ替え・絞り込み・一括再生**（Cost: M）
-- [x]  ()`[UI-P1-3]` **歌詞の取得状態（404 / 500 再試行 / 行タップシーク / 非同期案内 / 曲変更破棄）**（Cost: M）
-- [x]  ()`[UI-P1-4]` **設定の再起動永続化**（隔離 Defaults の実行 ID と初期化指定分離, Cost: M）
-- [x]  ()`[UI-P1-5]` **iPad 幅変更（regular ↔ compact）と再生継続**（Cost: L）
-- [x]  ()`[UI-P1-6]` **プレイヤー開閉ジェスチャーと iOS 18 互換スモーク**（Cost: M）
-- [x]  ()`[PERF-P1-1]` **大規模キュー（250 曲）・同期歌詞（200 行）・連続曲送り負荷**（Cost: M）
-- [x]  ()`[PERF-P1-2]` **iPad 再レイアウト（幅変更 10 往復・900pt 境界）負荷**（Cost: L）
-- [x]  ()`[PERF-P1-3]` **全アルバム再生準備（250 作品・同時取得 ≤ 6）負荷**（Cost: M）
-- [x]  ()`[UT-P2-1]` **グリッド寸法境界（`AlbumGridMetrics`）**（Cost: S）
-- [x]  ()`[UT-P2-2]` **進捗報告の逆方向 10 秒境界**（Cost: S）
-- [x]  ()`[UT-P2-3]` **画像 EXIF 3/4/5/7・モデル明示 null 境界**（Cost: S）
-- [x]  ()`[UI-P2-1]` **Quick Connect E2E（コード表示・取消・再開始・承認遷移）**（Cost: M）
+- [ ] `[UI-P1-1]` **シャッフル・リピート 3 状態**（Cost: S）
+- [ ] `[UI-P1-2]` **アルバム並べ替え・絞り込み・一括再生**（Cost: M）
+- [ ] `[UI-P1-3]` **歌詞の取得状態（404 / 500 再試行 / 行タップシーク / 非同期案内 / 曲変更破棄）**（Cost: M）
+- [ ] `[UI-P1-4]` **設定の再起動永続化**（隔離 Defaults の実行 ID と初期化指定分離, Cost: M）
+- [ ] `[UI-P1-5]` **iPad 幅変更（regular ↔ compact）と再生継続**（Cost: L）
+- [ ] `[UI-P1-6]` **プレイヤー開閉ジェスチャーと iOS 18 互換スモーク**（Cost: M）
+- [ ] `[PERF-P1-1]` **大規模キュー（250 曲）・同期歌詞（200 行）・連続曲送り負荷**（Cost: M）
+- [ ] `[PERF-P1-2]` **iPad 再レイアウト（幅変更 10 往復・900pt 境界）負荷**（Cost: L）
+- [ ] `[PERF-P1-3]` **全アルバム再生準備（250 作品・同時取得 ≤ 6）負荷**（Cost: M）
+- [x] `[UT-P2-1]` (`b0997de`) **グリッド寸法境界（`AlbumGridMetrics`）**（Cost: S）
+- [x] `[UT-P2-2]` (`b0997de`) **進捗報告の逆方向 10 秒境界**（Cost: S）
+- [x] `[UT-P2-3]` (`b0997de`) **画像 EXIF 3/4/5/7・モデル明示 null 境界**（Cost: S）
+- [ ] `[UI-P2-1]` **Quick Connect E2E（コード表示・取消・再開始・承認遷移）**（Cost: M）
 
 ---
 
