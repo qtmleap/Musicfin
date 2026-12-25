@@ -120,7 +120,10 @@ struct SongsView: View {
         } else if library.tracks.isEmpty {
             switch library.tracksState {
             case .idle, .loading: ProgressView()
-            case .failed(let message): LoadErrorView(message: message) { await library.loadTracks() }
+            case .failed(let message):
+                LoadErrorView(message: message) { await library.loadTracks() }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("songs.error")
             case .loaded: ContentUnavailableView("曲がありません", systemImage: "music.note")
             }
         }

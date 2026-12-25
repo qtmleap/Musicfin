@@ -51,6 +51,8 @@ struct HomeView: View {
                     if !catalog.items.isEmpty { exploreAlbums(width: geometry.size.width) }
                     if case .failed(let message) = library.homeState {
                         LoadErrorView(message: message) { await library.loadHome(force: true) }
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("home.error")
                     }
                     if let message = catalog.errorMessage {
                         LoadErrorView(message: message) { await loadAlbums(force: true) }
@@ -230,6 +232,7 @@ struct HomeView: View {
                                         .frame(minHeight: 64)
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityIdentifier("home.track.\(track.id)")
 
                                     RowMenu {
                                         Button {

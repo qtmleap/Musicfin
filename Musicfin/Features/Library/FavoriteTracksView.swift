@@ -43,6 +43,7 @@ struct FavoriteTracksView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("track-list.track.\(track.id)")
 
                     RowMenu {
                         Button {
@@ -58,6 +59,7 @@ struct FavoriteTracksView: View {
                                 systemImage: track.isFavorite ? "heart.slash" : "heart")
                         }
                     }
+                    .accessibilityIdentifier("track-list.menu.\(track.id)")
                 }
                 .listRowInsets(
                     EdgeInsets(

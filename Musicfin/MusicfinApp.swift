@@ -2,10 +2,6 @@ import Foundation
 import QuantumLeapUpdates
 import SwiftUI
 
-#if DEBUG
-import Synchronization
-#endif
-
 @main
 struct MusicfinApp: App {
     @State private var auth: AuthStore
@@ -40,8 +36,11 @@ struct MusicfinApp: App {
                 preconditionFailure("UI テスト用の保存先を作れない")
             }
             // 前の実行の値に結果が左右されないよう、専用の保存先だけを空にする。
-            defaults.removePersistentDomain(forName: suite)
-            return (defaults, AuthStore(defaults: defaults, tokenStorage: UITestTokenStorage()))
+            // 再起動をまたぐ設定の永続化を確かめるときだけ、2 回目の起動で残すよう明示させる。
+            if !ProcessInfo.processInfo.arguments.contains("-UITestKeepStorage") {
+                defaults.removePersistentDomain(forName: suite)
+            }
+            return (defaults, AuthStore(defaults: defaults, tokenStorage: UITestTokenStorage(suite: suite)))
         }
         #endif
         return (.standard, AuthStore())
@@ -70,15 +69,19 @@ struct MusicfinApp: App {
 }
 
 #if DEBUG
-/// UI テストのトークンを実際の Keychain に触れさせないための、プロセス内だけの保存先。
-private nonisolated final class UITestTokenStorage: TokenStorage {
-    private let values = Mutex<[String: String]>([:])
+/// UI テストのトークンを実際の Keychain に触れさせないための保存先。
+/// 代役サーバーの使い捨ての値しか入らないので、再起動後も残せるよう設定と同じ専用の保存先に置く。
+private nonisolated struct UITestTokenStorage: TokenStorage {
+    let suite: String
 
-    func get(_ account: String) -> String? { values.withLock { $0[account] } }
+    private var defaults: UserDefaults? { UserDefaults(suiteName: suite) }
+
+    func get(_ account: String) -> String? { defaults?.string(forKey: account) }
 
     @discardableResult
     func set(_ value: String?, for account: String) -> Bool {
-        values.withLock { $0[account] = value }
+        guard let defaults else { return false }
+        defaults.set(value, forKey: account)
         return true
     }
 

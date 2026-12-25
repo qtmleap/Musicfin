@@ -66,6 +66,7 @@ extension NowPlayingView {
         }
         .buttonStyle(.plain)
         .disabled(favoriteTrack == nil || isUpdatingFavorite)
+        .accessibilityIdentifier("nowplaying.favorite")
         .accessibilityLabel(
             favoriteTrack?.isFavorite == true
                 ? String(localized: "お気に入りから削除") : String(localized: "お気に入りに追加")
@@ -234,6 +235,7 @@ extension NowPlayingView {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("nowplaying.mode.\(target)")
         .accessibilityLabel(label)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

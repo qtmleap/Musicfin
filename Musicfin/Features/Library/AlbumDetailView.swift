@@ -154,6 +154,7 @@ struct AlbumDetailView: View {
                     )
                 }
             }
+            .accessibilityIdentifier("track.menu.\(track.id)")
         }
         .listRowBackground(Color.clear)
         .listRowSeparatorTint(palette.separator)

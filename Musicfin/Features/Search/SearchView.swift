@@ -158,6 +158,7 @@ struct SearchView: View {
                         )
                     }
                 }
+                .accessibilityIdentifier("search.menu.\(item.id)")
             }
         case .musicArtist:
             NavigationLink {

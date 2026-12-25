@@ -5,24 +5,53 @@ import Synchronization
 /// UI テストが実サーバーに依存せず同じ結果を得るための、`127.0.0.1` だけで待ち受ける Jellyfin の代役。
 /// 追加の依存を持ち込まないよう、HTTP はテストに必要な範囲だけを自前で解釈する。
 nonisolated final class StubJellyfinServer: Sendable {
+    /// 蔵書の規模。画面の内容を固定したいテストは小さい方、負荷計測は大きい方を使う。
+    enum DatasetPreset: Sendable {
+        case compact
+        /// 250 アルバム・2,500 曲・80 アーティスト・20 プレイリスト・お気に入り 250 件・24 ジャンル。
+        case largeScale
+
+        fileprivate var library: StubLibrary {
+            switch self {
+            case .compact: .compact
+            case .largeScale: .largeScale
+            }
+        }
+    }
+
+    enum LyricsMode: Sendable { case synced, unsynced, notFound, serverError }
+
+    /// 届いた要求の控え。画面の表示だけでは、送信の重複や送り忘れを見分けられない。
+    struct RequestRecord: Equatable, Sendable {
+        var method: String
+        var path: String
+    }
+
     static let username = "demo"
     static let password = "secret"
     static let albumID = "album-1"
     static let albumName = "Stub Album"
     static let firstTrackID = "track-1"
     static let firstTrackName = "Stub Track One"
+    static let secondTrackID = "track-2"
+    static let secondTrackName = "Stub Track Two"
 
-    /// 画面操作が遅い端末でも、検証の途中で曲が終わって状態が変わらない長さにする。
-    private static let trackSeconds = 120
-    private static let accessToken = "stub-token"
-    private static let artistName = "Stub Artist"
-
-    private struct Failures {
-        var audio = false
-        var search = false
+    /// テストと通信の両方から触る値。まとめて 1 つの錠で守る。
+    struct State {
+        var shouldFailAudio = false
+        var shouldFailSearch = false
+        var shouldFailSongs = false
+        var shouldFailHomeFeed = false
+        var shouldFailLyrics = false
+        var shouldFailFavorite = false
+        var lyricsMode = LyricsMode.notFound
+        var favoriteIDs: Set<String> = []
+        var isQuickConnectApproved = false
+        var quickConnectAttempts = 0
+        var requests: [RequestRecord] = []
     }
 
-    private struct Request {
+    struct Request {
         var method: String
         var segments: [String]
         var query: [String: String]
@@ -37,7 +66,7 @@ nonisolated final class StubJellyfinServer: Sendable {
         case rejected(status: Int)
     }
 
-    private struct Response {
+    struct Response {
         var status = 200
         var headers: [String: String] = [:]
         var body = Data()
@@ -57,23 +86,84 @@ nonisolated final class StubJellyfinServer: Sendable {
 
     private enum StartFailure: Error { case notReady }
 
-    private let failures = Mutex(Failures())
+    let library: StubLibrary
+    let state: Mutex<State>
     private let connections = Mutex(Connections())
     private let listener: NWListener
     private let queue = DispatchQueue(label: "jp.qleap.musicfin.stub-server")
-    private let audio = StubJellyfinServer.makeSilentWAV()
 
     var shouldFailAudio: Bool {
-        get { failures.withLock { $0.audio } }
-        set { failures.withLock { $0.audio = newValue } }
+        get { state.withLock { $0.shouldFailAudio } }
+        set { state.withLock { $0.shouldFailAudio = newValue } }
     }
 
     var shouldFailSearch: Bool {
-        get { failures.withLock { $0.search } }
-        set { failures.withLock { $0.search = newValue } }
+        get { state.withLock { $0.shouldFailSearch } }
+        set { state.withLock { $0.shouldFailSearch = newValue } }
     }
 
-    init() throws {
+    /// 曲一覧だけを失敗させる。検索やアルバムの収録曲は巻き込まない。
+    var shouldFailSongs: Bool {
+        get { state.withLock { $0.shouldFailSongs } }
+        set { state.withLock { $0.shouldFailSongs = newValue } }
+    }
+
+    /// ホームの一部だけが欠けた状態を作るため、お気に入りの取得だけを失敗させる。
+    var shouldFailHomeFeed: Bool {
+        get { state.withLock { $0.shouldFailHomeFeed } }
+        set { state.withLock { $0.shouldFailHomeFeed = newValue } }
+    }
+
+    /// `lyricsMode` を保ったまま失敗させ、戻せば同じ歌詞で再試行できるようにする。
+    var shouldFailLyrics: Bool {
+        get { state.withLock { $0.shouldFailLyrics } }
+        set { state.withLock { $0.shouldFailLyrics = newValue } }
+    }
+
+    /// 失敗した要求は控えに残すが、お気に入りの状態は変えない。
+    var shouldFailFavorite: Bool {
+        get { state.withLock { $0.shouldFailFavorite } }
+        set { state.withLock { $0.shouldFailFavorite = newValue } }
+    }
+
+    var lyricsMode: LyricsMode {
+        get { state.withLock { $0.lyricsMode } }
+        set { state.withLock { $0.lyricsMode = newValue } }
+    }
+
+    var favoriteIDs: Set<String> {
+        get { state.withLock { $0.favoriteIDs } }
+        set { state.withLock { $0.favoriteIDs = newValue } }
+    }
+
+    /// 最後に発行した Quick Connect のコードを承認済みとして扱う。
+    var isQuickConnectApproved: Bool {
+        get { state.withLock { $0.isQuickConnectApproved } }
+        set { state.withLock { $0.isQuickConnectApproved = newValue } }
+    }
+
+    /// 最後に発行した Quick Connect のコード。まだ始まっていなければ nil。
+    var quickConnectCode: String? {
+        let attempts = state.withLock { $0.quickConnectAttempts }
+        return attempts > 0 ? Self.quickConnectCode(attempt: attempts) : nil
+    }
+
+    var requests: [RequestRecord] { state.withLock { $0.requests } }
+
+    /// お気に入りの更新だけを届いた順に返す。経路の新旧は問わず、`POST <曲 ID>` の形へ揃える。
+    var favoriteRequests: [String] {
+        requests.compactMap { record in
+            let path = record.path.split(separator: "/").map(String.init)
+            return Self.favoriteItemID(path).map { "\(record.method) \($0)" }
+        }
+    }
+
+    init(preset: DatasetPreset = .compact) throws {
+        let library = preset.library
+        self.library = library
+        state = Mutex(State(favoriteIDs: library.initialFavorites))
+        // 初回だけ掛かる生成を、待ち受けを始める前に済ませる。
+        _ = StubMedia.silentWAV
         let parameters = NWParameters.tcp
         // LAN へ公開しない。ポートは並行する実行とぶつからないよう OS に選ばせる。
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -144,6 +234,9 @@ nonisolated final class StubJellyfinServer: Sendable {
             if let data { buffer.append(data) }
             switch Self.parse(buffer) {
             case .request(let request):
+                let record = RequestRecord(
+                    method: request.method, path: "/" + request.segments.joined(separator: "/"))
+                state.withLock { $0.requests.append(record) }
                 send(respond(to: request), includesBody: request.method != "HEAD", on: connection)
             case .rejected(let status):
                 send(.empty(status), includesBody: false, on: connection)
@@ -190,7 +283,8 @@ nonisolated final class StubJellyfinServer: Sendable {
         let body = data[end.upperBound...]
         guard body.count >= length else { return .incomplete }
 
-        let query = (components.queryItems ?? []).reduce(into: [:]) { $0[$1.name] = $1.value ?? "" }
+        // Jellyfin はクエリ名の大小を区別しないので、揃えてから引く。
+        let query = (components.queryItems ?? []).reduce(into: [:]) { $0[$1.name.lowercased()] = $1.value ?? "" }
         let segments = components.path.split(separator: "/").map(String.init)
         return .request(
             Request(
@@ -212,174 +306,5 @@ nonisolated final class StubJellyfinServer: Sendable {
         connection.send(
             content: data, contentContext: .finalMessage, isComplete: true,
             completion: .contentProcessed { _ in connection.cancel() })
-    }
-
-    // MARK: - ルーティング
-
-    private func respond(to request: Request) -> Response {
-        let path = request.segments
-        let isRead = request.method == "GET" || request.method == "HEAD"
-        let isWrite = request.method == "POST" || request.method == "DELETE"
-
-        if isRead, path == ["System", "Info", "Public"] {
-            return .json([
-                "ServerName": "Stub Jellyfin", "Version": "10.10.0", "Id": "stub-server-1",
-                "StartupWizardCompleted": true,
-            ])
-        }
-        if request.method == "POST", path == ["Users", "AuthenticateByName"] {
-            return authenticate(request.body)
-        }
-        if isRead, path == ["Items"] {
-            return items(request.query)
-        }
-        if isRead, path == ["Artists", "AlbumArtists"] {
-            let artist: [String: Any] = ["Id": "artist-1", "Name": Self.artistName, "Type": "MusicArtist"]
-            return Self.page([artist], startIndex: Int(request.query["startIndex"] ?? "") ?? 0)
-        }
-        if isRead, path.count == 2, path[0] == "Items" {
-            let all = [Self.album] + Self.tracks
-            guard let item = all.first(where: { $0["Id"] as? String == path[1] }) else { return .empty(404) }
-            return .json(item)
-        }
-        if isRead, path.count == 4, path[0] == "Items", path[2] == "Images", path[3] == "Primary" {
-            return Response(headers: ["Content-Type": "image/png"], body: Self.pixel)
-        }
-        if isRead, path.count == 3, path[0] == "Audio", path[2] == "universal" {
-            return audioResponse(range: request.headers["range"])
-        }
-        // 歌詞なしは Jellyfin と同じく 404 で表す。
-        if isRead, path.count == 3, path[0] == "Audio", path[2] == "Lyrics" {
-            return .empty(404)
-        }
-        if isWrite, path.count >= 2, path[0] == "Sessions", path[1] == "Playing" {
-            return .empty(204)
-        }
-        if isWrite, path.count == 2, path[0] == "UserFavoriteItems" {
-            return .empty(204)
-        }
-        return .empty(404)
-    }
-
-    private func authenticate(_ body: Data) -> Response {
-        let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
-        guard object?["Username"] as? String == Self.username, object?["Pw"] as? String == Self.password else {
-            return .empty(401)
-        }
-        return .json([
-            "User": ["Id": "user-1", "Name": Self.username],
-            "AccessToken": Self.accessToken,
-            "ServerId": "stub-server-1",
-        ])
-    }
-
-    private func items(_ query: [String: String]) -> Response {
-        let startIndex = Int(query["startIndex"] ?? "") ?? 0
-        if let term = query["searchTerm"] {
-            if shouldFailSearch { return .empty(500) }
-            let matches = term.localizedCaseInsensitiveContains("stub")
-            return Self.page(matches ? Self.tracks + [Self.album] : [], startIndex: startIndex)
-        }
-        if let parent = query["parentId"] {
-            return Self.page(parent == Self.albumID ? Self.tracks : [], startIndex: startIndex)
-        }
-        // お気に入りと再生履歴は空にして、ホームの内容を最近追加の 1 枚に固定する。
-        if query["filters"] != nil { return Self.page([], startIndex: startIndex) }
-        switch query["includeItemTypes"] {
-        case "MusicAlbum": return Self.page([Self.album], startIndex: startIndex)
-        case "Audio": return Self.page(Self.tracks, startIndex: startIndex)
-        default: return Self.page([], startIndex: startIndex)
-        }
-    }
-
-    private static func page(_ items: [[String: Any]], startIndex: Int) -> Response {
-        .json([
-            "Items": Array(items.dropFirst(startIndex)),
-            "TotalRecordCount": items.count,
-            "StartIndex": startIndex,
-        ])
-    }
-
-    /// AVPlayer は先頭 2 byte を試し読みしてから分割して取りに来るので、範囲指定に応える必要がある。
-    private func audioResponse(range: String?) -> Response {
-        if shouldFailAudio { return .empty(500) }
-        var headers = ["Content-Type": "audio/wav", "Accept-Ranges": "bytes"]
-        guard let range else { return Response(headers: headers, body: audio) }
-        let size = audio.count
-        guard let bytes = Self.byteRange(range, size: size) else {
-            return Response(status: 416, headers: ["Content-Range": "bytes */\(size)"])
-        }
-        headers["Content-Range"] = "bytes \(bytes.lowerBound)-\(bytes.upperBound)/\(size)"
-        return Response(status: 206, headers: headers, body: audio.subdata(in: Range(bytes)))
-    }
-
-    /// 単一の `a-`・`a-b`・`-n` だけを受け付ける。終端の超過は AVPlayer が使うので末尾へ丸める。
-    private static func byteRange(_ header: String, size: Int) -> ClosedRange<Int>? {
-        guard let match = header.wholeMatch(of: /bytes=([0-9]*)-([0-9]*)/) else { return nil }
-        let (first, last) = (match.1, match.2)
-        if first.isEmpty {
-            guard let suffix = Int(last), suffix > 0 else { return nil }
-            return max(size - suffix, 0)...(size - 1)
-        }
-        guard let start = Int(first), start < size else { return nil }
-        if last.isEmpty { return start...(size - 1) }
-        guard let end = Int(last), end >= start else { return nil }
-        return start...min(end, size - 1)
-    }
-
-    // MARK: - 固定データ
-
-    private static var album: [String: Any] {
-        [
-            "Id": albumID, "Name": albumName, "Type": "MusicAlbum", "AlbumArtist": artistName,
-            "ProductionYear": 2024, "Genres": ["Stub Genre"], "ChildCount": 2,
-            "ImageTags": ["Primary": "stub-tag"], "UserData": ["IsFavorite": false],
-        ]
-    }
-
-    private static var tracks: [[String: Any]] {
-        [track(firstTrackID, firstTrackName, number: 1), track("track-2", "Stub Track Two", number: 2)]
-    }
-
-    private static func track(_ id: String, _ name: String, number: Int) -> [String: Any] {
-        [
-            "Id": id, "Name": name, "Type": "Audio", "Album": albumName, "AlbumId": albumID,
-            "AlbumArtist": artistName, "Artists": [artistName], "IndexNumber": number,
-            "ParentIndexNumber": 1, "RunTimeTicks": Int64(trackSeconds) * 10_000_000,
-            "AlbumPrimaryImageTag": "stub-tag", "UserData": ["IsFavorite": false],
-        ]
-    }
-
-    private static let pixel =
-        Data(
-            base64Encoded:
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII="
-        ) ?? Data()
-
-    /// 音声ファイルを同梱せずに済むよう、無音の 16 bit モノラル PCM をメモリ上で組み立てる。
-    private static func makeSilentWAV() -> Data {
-        let sampleRate = 8_000
-        let bytesPerSample = 2
-        let payload = sampleRate * bytesPerSample * trackSeconds
-        var data = Data()
-        func append(_ text: String) { data.append(contentsOf: text.utf8) }
-        func append<Value: FixedWidthInteger>(_ value: Value) {
-            withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
-        }
-        append("RIFF")
-        append(UInt32(36 + payload))
-        append("WAVE")
-        append("fmt ")
-        append(UInt32(16))
-        append(UInt16(1))
-        append(UInt16(1))
-        append(UInt32(sampleRate))
-        append(UInt32(sampleRate * bytesPerSample))
-        append(UInt16(bytesPerSample))
-        append(UInt16(bytesPerSample * 8))
-        append("data")
-        append(UInt32(payload))
-        data.append(Data(count: payload))
-        return data
     }
 }

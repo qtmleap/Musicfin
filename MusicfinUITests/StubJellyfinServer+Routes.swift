@@ -1,0 +1,238 @@
+import Foundation
+import Synchronization
+
+// MARK: - ルーティング
+
+nonisolated extension StubJellyfinServer {
+    func respond(to request: Request) -> Response {
+        let path = request.segments
+        let isRead = request.method == "GET" || request.method == "HEAD"
+        let isWrite = request.method == "POST" || request.method == "DELETE"
+
+        if isRead, path == ["System", "Info", "Public"] {
+            return .json([
+                "ServerName": "Stub Jellyfin", "Version": "10.10.0", "Id": "stub-server-1",
+                "StartupWizardCompleted": true,
+            ])
+        }
+        if path.first == "QuickConnect" || path == ["Users", "AuthenticateWithQuickConnect"] {
+            return quickConnect(request)
+        }
+        if request.method == "POST", path == ["Users", "AuthenticateByName"] {
+            return authenticate(request.body)
+        }
+        if isRead, path == ["Items"] {
+            return items(request.query)
+        }
+        if isRead, path == ["Artists", "AlbumArtists"] {
+            return page(library.artists, query: request.query)
+        }
+        if isRead, path.count == 3, path[0] == "Playlists", path[2] == "Items" {
+            guard library.itemsByID[path[1]]?.kind == .playlist else { return .empty(404) }
+            return page(library.tracksByContainer[path[1]] ?? [], query: request.query)
+        }
+        if isRead, path.count == 2, path[0] == "Items" {
+            guard let item = library.itemsByID[path[1]] else { return .empty(404) }
+            return .json(item.json(isFavorite: favoriteIDs.contains(item.id)))
+        }
+        if isRead, path.count == 4, path[0] == "Items", path[2] == "Images", path[3] == "Primary" {
+            return Response(headers: ["Content-Type": "image/png"], body: artwork(for: path[1]))
+        }
+        if isRead, path.count == 3, path[0] == "Audio", path[2] == "universal" {
+            return audioResponse(range: request.headers["range"])
+        }
+        if isRead, path.count == 3, path[0] == "Audio", path[2] == "Lyrics" {
+            return lyrics()
+        }
+        if isWrite, path.count >= 2, path[0] == "Sessions", path[1] == "Playing" {
+            return .empty(204)
+        }
+        if isWrite, let itemID = Self.favoriteItemID(path) {
+            return setFavorite(request.method == "POST", itemID: itemID)
+        }
+        return .empty(404)
+    }
+
+    // MARK: - 認証
+
+    private func authenticate(_ body: Data) -> Response {
+        let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        guard object?["Username"] as? String == Self.username, object?["Pw"] as? String == Self.password else {
+            return .empty(401)
+        }
+        return Self.authenticated
+    }
+
+    private static var authenticated: Response {
+        .json([
+            "User": ["Id": "user-1", "Name": username],
+            "AccessToken": "stub-token",
+            "ServerId": "stub-server-1",
+        ])
+    }
+
+    /// 承認は最後に発行したコードだけに効かせる。取り消した試行を引き継ぐ不具合を、承認済みとして通さないため。
+    private func quickConnect(_ request: Request) -> Response {
+        switch (request.method, request.segments.last) {
+        case ("POST", "Initiate"):
+            let attempt = state.withLock { state in
+                state.quickConnectAttempts += 1
+                return state.quickConnectAttempts
+            }
+            return .json(Self.quickConnectStatus(attempt: attempt, isApproved: false))
+        case ("GET", "Connect"):
+            let secret = request.query["secret"]
+            return state.withLock { state in
+                let issued = (1...max(1, state.quickConnectAttempts)).first { Self.secret(attempt: $0) == secret }
+                guard state.quickConnectAttempts > 0, let issued else { return .empty(404) }
+                let isApproved = state.isQuickConnectApproved && issued == state.quickConnectAttempts
+                return .json(Self.quickConnectStatus(attempt: issued, isApproved: isApproved))
+            }
+        case ("POST", "AuthenticateWithQuickConnect"):
+            let object = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
+            let secret = object?["Secret"] as? String
+            let isValid = state.withLock { state in
+                state.isQuickConnectApproved && state.quickConnectAttempts > 0
+                    && secret == Self.secret(attempt: state.quickConnectAttempts)
+            }
+            return isValid ? Self.authenticated : .empty(401)
+        default:
+            // 10.9 以降と同じく、GET での開始などは受け付けない。
+            return .empty(405)
+        }
+    }
+
+    private static func secret(attempt: Int) -> String { "stub-secret-\(attempt)" }
+
+    /// 画面で見分けられるよう、試行ごとに違う 6 桁にする。
+    static func quickConnectCode(attempt: Int) -> String { String(100_000 + attempt * 111) }
+
+    private static func quickConnectStatus(attempt: Int, isApproved: Bool) -> [String: Any] {
+        ["Authenticated": isApproved, "Secret": secret(attempt: attempt), "Code": quickConnectCode(attempt: attempt)]
+    }
+
+    // MARK: - 一覧
+
+    private func items(_ query: [String: String]) -> Response {
+        let kinds = Set(
+            (query["includeitemtypes"] ?? "").split(separator: ",").compactMap { StubItem.Kind(rawValue: String($0)) })
+        if let term = query["searchterm"] {
+            if shouldFailSearch { return .empty(500) }
+            let candidates = library.tracksByName + library.albumsByName + library.artists + library.playlists
+            return page(
+                candidates.filter { kinds.contains($0.kind) && $0.name.localizedCaseInsensitiveContains(term) },
+                query: query)
+        }
+        if let parent = query["parentid"] {
+            return page(library.tracksByContainer[parent] ?? [], query: query)
+        }
+        if let artistID = query["albumartistids"] {
+            return page(library.albumsByName.filter { $0.artistID == artistID }, query: query)
+        }
+        if let filters = query["filters"] {
+            // 再生履歴は空にして、ホームの内容を最近追加とお気に入りだけに固定する。
+            guard filters == "IsFavorite" else { return page([], query: query) }
+            if shouldFailHomeFeed { return .empty(500) }
+            let favorites = favoriteIDs
+            let candidates = library.tracksByName + library.albumsByName
+            return page(candidates.filter { kinds.contains($0.kind) && favorites.contains($0.id) }, query: query)
+        }
+        if kinds == [.audio] {
+            return shouldFailSongs ? .empty(500) : page(library.tracksByName, query: query)
+        }
+        if kinds == [.album] {
+            let isNewestFirst = query["sortby"] == "DateCreated" && query["sortorder"] == "Descending"
+            return page(isNewestFirst ? library.albums.reversed() : library.albumsByName, query: query)
+        }
+        return page(kinds == [.playlist] ? library.playlists : [], query: query)
+    }
+
+    /// 総数は切り出す前の件数で返す。アプリは続きの有無をこの値で決める。
+    private func page(_ items: [StubItem], query: [String: String]) -> Response {
+        let start = max(0, Int(query["startindex"] ?? "") ?? 0)
+        let limit = max(0, Int(query["limit"] ?? "") ?? items.count)
+        let favorites = favoriteIDs
+        return .json([
+            "Items": items.dropFirst(start).prefix(limit).map { $0.json(isFavorite: favorites.contains($0.id)) },
+            "TotalRecordCount": items.count,
+            "StartIndex": start,
+        ])
+    }
+
+    /// 曲やアーティストは自分の画像を持たないので、画像のあるアルバムを代わりに見せる。
+    private func artwork(for id: String) -> Data {
+        guard let item = library.itemsByID[id] else { return StubMedia.pixel }
+        let albumID =
+            switch item.kind {
+            case .album: item.id
+            case .audio: item.albumID
+            case .artist: library.albums.first { $0.artistID == item.id }?.id
+            case .playlist: library.tracksByContainer[item.id]?.first?.albumID
+            }
+        return albumID.flatMap { library.artworkByAlbum[$0] } ?? StubMedia.pixel
+    }
+
+    private func lyrics() -> Response {
+        if shouldFailLyrics { return .empty(500) }
+        switch lyricsMode {
+        case .synced: return .json(StubMedia.lyrics(lineCount: library.lyricLineCount, isSynced: true))
+        case .unsynced: return .json(StubMedia.lyrics(lineCount: library.lyricLineCount, isSynced: false))
+        // 歌詞なしは Jellyfin と同じく 404 で表す。
+        case .notFound: return .empty(404)
+        case .serverError: return .empty(500)
+        }
+    }
+
+    // MARK: - お気に入り
+
+    /// アプリが使う 10.9 以降の経路と、旧来の経路の両方を受け付ける。
+    static func favoriteItemID(_ path: [String]) -> String? {
+        if path.count == 2, path[0] == "UserFavoriteItems" { return path[1] }
+        if path.count == 4, path[0] == "Users", path[2] == "FavoriteItems" { return path[3] }
+        return nil
+    }
+
+    private func setFavorite(_ isFavorite: Bool, itemID: String) -> Response {
+        guard library.itemsByID[itemID] != nil else { return .empty(404) }
+        // 失敗の判定と更新を分けると、切り替えと入れ違った要求が失敗しながら状態だけ変えてしまう。
+        return state.withLock { state in
+            guard !state.shouldFailFavorite else { return .empty(500) }
+            if isFavorite {
+                state.favoriteIDs.insert(itemID)
+            } else {
+                state.favoriteIDs.remove(itemID)
+            }
+            return .json(["IsFavorite": isFavorite, "ItemId": itemID])
+        }
+    }
+
+    // MARK: - 音声
+
+    /// AVPlayer は先頭 2 byte を試し読みしてから分割して取りに来るので、範囲指定に応える必要がある。
+    private func audioResponse(range: String?) -> Response {
+        if shouldFailAudio { return .empty(500) }
+        let audio = StubMedia.silentWAV
+        var headers = ["Content-Type": "audio/wav", "Accept-Ranges": "bytes"]
+        guard let range else { return Response(headers: headers, body: audio) }
+        let size = audio.count
+        guard let bytes = Self.byteRange(range, size: size) else {
+            return Response(status: 416, headers: ["Content-Range": "bytes */\(size)"])
+        }
+        headers["Content-Range"] = "bytes \(bytes.lowerBound)-\(bytes.upperBound)/\(size)"
+        return Response(status: 206, headers: headers, body: audio.subdata(in: Range(bytes)))
+    }
+
+    /// 単一の `a-`・`a-b`・`-n` だけを受け付ける。終端の超過は AVPlayer が使うので末尾へ丸める。
+    private static func byteRange(_ header: String, size: Int) -> ClosedRange<Int>? {
+        guard let match = header.wholeMatch(of: /bytes=([0-9]*)-([0-9]*)/) else { return nil }
+        let (first, last) = (match.1, match.2)
+        if first.isEmpty {
+            guard let suffix = Int(last), suffix > 0 else { return nil }
+            return max(size - suffix, 0)...(size - 1)
+        }
+        guard let start = Int(first), start < size else { return nil }
+        if last.isEmpty { return start...(size - 1) }
+        guard let end = Int(last), end >= start else { return nil }
+        return start...min(end, size - 1)
+    }
+}
