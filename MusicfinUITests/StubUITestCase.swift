@@ -222,12 +222,21 @@ class StubUITestCase: XCTestCase {
             require(field, "\(identifier) が無い")
         }
         ensureKeyboardFocus(field)
-        let current = enteredText(of: field)
-        if !current.isEmpty {
-            // カーソル位置に左右されず、残りと重ならないよう全選択してから打ち替える。
-            field.typeKey("a", modifierFlags: .command)
-        }
+        clearField(field)
         field.typeText(text)
+    }
+
+    @MainActor
+    private func clearField(_ field: XCUIElement) {
+        for _ in 0..<2 {
+            let current = enteredText(of: field)
+            guard !current.isEmpty else { return }
+            // 右寄りを触ってカーソルを末尾へ置く。サーバー欄では消去ボタンに当たり、その場合も空になる。
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+            let remaining = enteredText(of: field)
+            guard !remaining.isEmpty else { return }
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: remaining.count))
+        }
     }
 
     @MainActor
