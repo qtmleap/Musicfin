@@ -65,19 +65,6 @@
 "プレイリストの操作" = "Playlist Actions";
 "アーティストの操作" = "Artist Actions";
 "サーバー URL" = "Server URL";
-"接続" = "Connect";
-"接続中…" = "Connecting…";
-"Jellyfin サーバー" = "Jellyfin Server";
-"サーバーを変更" = "Change Server";
-"ログイン" = "Sign In";
-"ユーザー名" = "Username";
-"パスワード" = "Password";
-"ログイン中…" = "Signing In…";
-"Quick Connect コード" = "Quick Connect Code";
-"Jellyfin の Web 画面で Quick Connect を開いてこのコードを入力してください。" = "Open Quick Connect in the Jellyfin web app and enter this code.";
-"コードを取得中…" = "Getting Code…";
-"承認を待っています…" = "Waiting for Approval…";
-"キャンセル" = "Cancel";
 "歌詞を読み込み中…" = "Loading Lyrics…";
 "歌詞がありません" = "Lyrics Not Available";
 "この曲には歌詞が登録されていません。" = "No lyrics are available for this song.";
@@ -142,7 +129,6 @@
 "最近再生した曲がありません" = "No Recently Played Songs";
 
 /* 再生エラーと、実機比較用の切り替え */
-"ログイン情報を保存できませんでした。もう一度お試しください。" = "Couldn’t save your sign-in information. Please try again.";
 "再生できませんでした" = "Couldn’t Play";
 "エラーを閉じる" = "Dismiss Error";
 "プレイヤー" = "Player";
@@ -187,14 +173,7 @@
 "削除" = "Remove";
 "キューから削除" = "Remove from Queue";
 "音楽ライブラリにサインイン" = "Sign in to your music library";
-"入力を消去" = "Clear Text";
-"https:// は省略できます。" = "You can omit https://.";
-"接続先: %@" = "Connects to %@";
-"変更" = "Change";
-"パスワードを表示" = "Show Password";
-"パスワードを隠す" = "Hide Password";
-"Quick Connect でサインイン" = "Sign in with Quick Connect";
-"新しいコードを取得" = "Request New Code";
-"コードの有効期限が切れました" = "This code has expired";
-"タップしてコピー" = "Tap to Copy";
-"コードをコピーしました" = "Code copied";
+"あなたの音楽を、いつでも。" = "Your music, anytime.";
+"音楽ライブラリに接続" = "Connect to Your Music Library";
+"Jellyfin サーバーの URL を入力してください。" = "Enter the URL of your Jellyfin server.";
+"Quick Connect を使う" = "Use Quick Connect";
