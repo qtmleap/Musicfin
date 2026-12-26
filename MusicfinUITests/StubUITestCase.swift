@@ -43,8 +43,9 @@ class StubUITestCase: XCTestCase {
     func connect(to url: String) {
         enter(url, into: "jellyfin.login.server-url")
         // 欄を消した間は接続ボタンが無効になる。打ち終えた直後だと、戻る前のタップが捨てられる。
-        let field = element("jellyfin.login.server-url")
-        let button = element("jellyfin.login.continue")
+        // descendants(.any) はキーボード表示中の iOS 27 Simulator でスナップショット取得がタイムアウトしやすいため型付きで引く。
+        let field = app.textFields["jellyfin.login.server-url"].firstMatch
+        let button = app.buttons["jellyfin.login.continue"].firstMatch
         waitUntil("接続先を入力できなかった") { self.enteredText(of: field) == url && button.isEnabled }
         button.tap()
     }
@@ -201,8 +202,16 @@ class StubUITestCase: XCTestCase {
 
     @MainActor
     func enter(_ text: String, into identifier: String) {
-        let field = element(identifier)
-        require(field, "\(identifier) が無い")
+        // キーボード表示中の全要素走査を避けるため、まず TextField / SecureTextField として直接引く。
+        let textField = app.textFields[identifier].firstMatch
+        let field: XCUIElement
+        if textField.waitForExistence(timeout: 5) {
+            field = textField
+        } else {
+            let secureField = app.secureTextFields[identifier].firstMatch
+            field = secureField.exists ? secureField : element(identifier)
+            require(field, "\(identifier) が無い")
+        }
         // 前の入力が残っていても末尾から消せるよう、右端を触ってカーソルを置く。
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         dismissKeyboardTutorial()
