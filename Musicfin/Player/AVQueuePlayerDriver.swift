@@ -158,11 +158,13 @@ final class AVQueuePlayerDriver: PlaybackQueueDriver {
     // MARK: - 監視
 
     private func observePlayer() {
-        // KVO の配送スレッドは保証されない。届いた時点の値ではなく、処理する時点の値を読み直して伝える。
-        currentItemObservation = player.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
+        // KVO の配送スレッドは保証されない。変化時点の曲の同一性だけを取り出して渡す。
+        // 処理が遅れて次の曲へ進んでいても、通過した曲の通知を落とさないため。
+        currentItemObservation = player.observe(\.currentItem, options: [.new]) { [weak self] _, change in
+            let identifier = change.newValue.flatMap { $0 }.map(ObjectIdentifier.init)
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                onCurrentItemChange?(currentItemHandle)
+                onCurrentItemChange?(identifier.flatMap { handleByItemID[$0] })
             }
         }
         timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
