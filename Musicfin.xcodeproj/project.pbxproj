@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		BF3B152A04E0FF9C7C3556DA /* QuantumLeapUpdates in Frameworks */ = {isa = PBXBuildFile; productRef = FC253AB22113327258E247C0 /* QuantumLeapUpdates */; };
+		7A1F0C3E5B9D4E2A8C6F1B01 /* JellyfinSDK in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1F0C3E5B9D4E2A8C6F1B02 /* JellyfinSDK */; };
+		7A1F0C3E5B9D4E2A8C6F1B03 /* JellyfinSDKUI in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1F0C3E5B9D4E2A8C6F1B04 /* JellyfinSDKUI */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -27,6 +29,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				BF3B152A04E0FF9C7C3556DA /* QuantumLeapUpdates in Frameworks */,
+				7A1F0C3E5B9D4E2A8C6F1B01 /* JellyfinSDK in Frameworks */,
+				7A1F0C3E5B9D4E2A8C6F1B03 /* JellyfinSDKUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -88,6 +92,8 @@
 			name = Musicfin;
 			packageProductDependencies = (
 				FC253AB22113327258E247C0 /* QuantumLeapUpdates */,
+				7A1F0C3E5B9D4E2A8C6F1B02 /* JellyfinSDK */,
+				7A1F0C3E5B9D4E2A8C6F1B04 /* JellyfinSDKUI */,
 			);
 			productName = Musicfin;
 			productReference = 1A00000000000000000000A3 /* Musicfin.app */;
@@ -163,6 +169,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				1DCC22D3EDB93FBD467EEFAC /* XCRemoteSwiftPackageReference "QuantumLeap" */,
+				7A1F0C3E5B9D4E2A8C6F1B05 /* XCRemoteSwiftPackageReference "JellyfinSDK" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 1A00000000000000000000A5 /* Products */;
@@ -412,6 +419,14 @@
 				minimumVersion = 1.0.0;
 			};
 		};
+		7A1F0C3E5B9D4E2A8C6F1B05 /* XCRemoteSwiftPackageReference "JellyfinSDK" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/qtmleap/JellyfinSDK.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.2.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -419,6 +434,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 1DCC22D3EDB93FBD467EEFAC /* XCRemoteSwiftPackageReference "QuantumLeap" */;
 			productName = QuantumLeapUpdates;
+		};
+		7A1F0C3E5B9D4E2A8C6F1B02 /* JellyfinSDK */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 7A1F0C3E5B9D4E2A8C6F1B05 /* XCRemoteSwiftPackageReference "JellyfinSDK" */;
+			productName = JellyfinSDK;
+		};
+		7A1F0C3E5B9D4E2A8C6F1B04 /* JellyfinSDKUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 7A1F0C3E5B9D4E2A8C6F1B05 /* XCRemoteSwiftPackageReference "JellyfinSDK" */;
+			productName = JellyfinSDKUI;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

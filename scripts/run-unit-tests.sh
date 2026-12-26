@@ -86,7 +86,10 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Tests/JellyfinStreamURLTests.swift -o "$test_dir/jellyfin-stream-url-tests"
 "$test_dir/jellyfin-stream-url-tests"
 
+# AuthStore は JellyfinSDK を読み込むので、それを使うテストには依存を先に組み立てて渡す。
+deps=$(./scripts/build-unit-test-deps.sh "$test_dir/deps-macos")
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  -I "$deps" -L "$deps" -lUnitTestDeps -Xlinker -rpath -Xlinker "$deps" \
   Musicfin/Core/Jellyfin/JellyfinCoding.swift \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/Core/Settings/StreamQuality.swift \
@@ -132,11 +135,6 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Tests/SearchModelTests.swift \
   Tests/SearchPagingTests.swift -o "$test_dir/search-model-tests"
 "$test_dir/search-model-tests"
-
-xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
-  Musicfin/Core/Auth/Keychain.swift \
-  Tests/KeychainTests.swift -o "$test_dir/keychain-tests"
-"$test_dir/keychain-tests"
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinCoding.swift \
@@ -271,9 +269,12 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation 
   Tests/ArtworkLoaderTests.swift -o "$test_dir/artwork-loader-tests"
 "$test_dir/artwork-loader-tests"
 
+catalyst_deps=$(./scripts/build-unit-test-deps.sh "$test_dir/deps-catalyst" \
+  --triple "$(uname -m)-apple-ios18.0-macabi" --sdk "$sdk")
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   -target "$(uname -m)-apple-ios18.0-macabi" \
   -F "$sdk/System/iOSSupport/System/Library/Frameworks" \
+  -I "$catalyst_deps" -L "$catalyst_deps" -lUnitTestDeps -Xlinker -rpath -Xlinker "$catalyst_deps" \
   -Xlinker -rpath -Xlinker /System/iOSSupport/System/Library/Frameworks \
   Musicfin/Core/ObserverBox.swift \
   Musicfin/Core/Jellyfin/JellyfinCoding.swift \
@@ -317,6 +318,7 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   -target "$(uname -m)-apple-ios18.0-macabi" \
   -F "$sdk/System/iOSSupport/System/Library/Frameworks" \
+  -I "$catalyst_deps" -L "$catalyst_deps" -lUnitTestDeps -Xlinker -rpath -Xlinker "$catalyst_deps" \
   -Xlinker -rpath -Xlinker /System/iOSSupport/System/Library/Frameworks \
   Musicfin/Core/ObserverBox.swift \
   Musicfin/Core/Jellyfin/JellyfinCoding.swift \

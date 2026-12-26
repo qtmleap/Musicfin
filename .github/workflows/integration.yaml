@@ -355,12 +355,17 @@ jobs:
 
   unit-tests:
     name: Unit Tests
-    runs-on: [self-hosted, macos-26]
+    # 単体テストも QuantumLeap に依存する JellyfinSDK を組み立てるので、Build と同じ runner と認証が要る。
+    runs-on: [self-hosted, macos, arm64, xcode-27]
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: QuantumLeap package access
+        uses: ./.github/actions/quantumleap-auth
+        with:
+          token: ${{ secrets.QUANTUMLEAP_READ_TOKEN }}
       - name: Run unit tests
         run: ./scripts/run-unit-tests.sh
       - name: Run Python IPA verifier tests

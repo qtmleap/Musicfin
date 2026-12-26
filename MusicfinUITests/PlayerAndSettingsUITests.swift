@@ -63,7 +63,7 @@ final class PlayerAndSettingsUITests: StubUITestCase {
         defer { large.stop() }
         try launchApp()
         connect(to: url)
-        require(element("login.username"), "代役サーバーに接続できなかった")
+        require(element("jellyfin.login.username"), "代役サーバーに接続できなかった")
         signIn(password: StubJellyfinServer.password)
         requireHome()
 
@@ -182,29 +182,29 @@ final class PlayerAndSettingsUITests: StubUITestCase {
     func testQuickConnectCancelRestartAndApprove() throws {
         try launchApp()
         connect(to: serverURL)
-        let username = element("login.username")
+        let username = element("jellyfin.login.username")
         require(username, "代役サーバーに接続できなかった")
         // 接続直後はキーボードが入口を覆うので、空のまま送って下げる。
         username.tap()
         dismissKeyboardTutorial()
         username.typeText("\n")
-        element("login.password").typeText("\n")
+        element("jellyfin.login.password").typeText("\n")
         // 残った場合も下の送りで入口を出せるので、下がり切るのを待つだけにする。
         _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 5)
 
-        let start = app.buttons["Use Quick Connect"]
-        let code = element("login.quick-connect.code")
+        let start = element("jellyfin.login.quick-connect")
+        let code = element("jellyfin.quickconnect.code")
         scrollUntilHittable(start)
         start.tap()
         requireCode(StubJellyfinServer.quickConnectCode(attempt: 1), shownBy: code)
 
-        let cancel = app.buttons["Cancel"]
-        scrollUntilHittable(cancel)
-        cancel.tap()
+        let close = element("jellyfin.quickconnect.close")
+        require(close, "Quick Connect を閉じるボタンが無い")
+        close.tap()
         XCTAssertTrue(code.waitForNonExistence(timeout: Self.timeout), "取り消してもコードが残った")
         require(start, "取り消し後にログイン画面の入口へ戻らなかった")
         waitUntil("取り消し後もユーザー名の欄が使えない") { username.isEnabled }
-        XCTAssertFalse(element("login.error").exists, "取り消しがエラーとして表示された")
+        XCTAssertFalse(element("jellyfin.login.error").exists, "取り消しがエラーとして表示された")
 
         scrollUntilHittable(start)
         start.tap()

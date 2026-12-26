@@ -99,7 +99,7 @@ struct SessionCoordinatorTests {
         check(
             rig.library.tracksByContainer.mapValues { $0.map(\.name) } == [Rig.playlist.id: ["Bob の曲"]],
             "B の収録曲だけを持つ")
-        check(rig.auth.state == .signedIn(user: "bob") && rig.auth.lastError == nil, "A の 401 で B を締め出さない")
+        check(rig.auth.state == .signedIn(user: "bob"), "A の 401 で B を締め出さない")
         check(rig.auth.sessionExpiredMessage == nil, "A の 401 を B に案内しない")
         check(rig.player.queue.map(\.name) == ["Bob の曲"] && rig.player.isPlaying, "B の再生を続ける")
         check(MPNowPlayingInfoCenter.title == "Bob の曲", "B の再生情報を出す")
@@ -167,7 +167,7 @@ struct SessionCoordinatorTests {
         await wait("失効を検出する") { !rig.auth.isSignedIn }
         rig.deliverClientChange()
         rig.expectEmpty("失効")
-        check(rig.auth.sessionExpiredMessage != nil && rig.auth.lastError == nil, "失効として案内する")
+        check(rig.auth.sessionExpiredMessage != nil, "失効として案内する")
         check(rig.auth.client?.serverURL.absoluteString == "https://example.com", "接続先は保つ")
         check(fixture.tokens.token == nil && rig.server.count("/Sessions/Logout") == 0, "トークンは端末から消すだけ")
         await wait("失効でも画像を消す") { clears.withLock { $0 } > 0 }
@@ -290,8 +290,7 @@ private final class Rig {
         server.reply(
             Fixture.password, .init(body: #"{"User":\#(user),"AccessToken":"\#(token ?? "token-\(name)")"}"#))
         reply(as: account)
-        if auth.client == nil { check(await auth.connect(to: "example.com"), "準備の接続に失敗", line: line) }
-        await auth.signIn(username: name, password: "pw")
+        try? await auth.logIn(username: name, password: "pw")
         check(auth.state == .signedIn(user: name), "準備のログインに失敗", line: line)
         deliverClientChange()
     }

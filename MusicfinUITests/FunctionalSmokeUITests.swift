@@ -8,13 +8,14 @@ final class FunctionalSmokeUITests: StubUITestCase {
     @MainActor
     func testLoginFailureAndSuccess() throws {
         try launchApp()
-        let error = element("login.error")
+        let error = element("jellyfin.login.error")
 
-        connect(to: "ftp://invalid.example")
-        require(error, "http 以外の URL を受け付けた")
+        enter("ftp://invalid.example", into: "jellyfin.login.server-url")
+        require(element("jellyfin.login.invalid-url"), "http 以外の URL の案内が出なかった")
+        XCTAssertFalse(element("jellyfin.login.continue").isEnabled, "http 以外の URL を受け付けた")
 
         connect(to: serverURL)
-        require(element("login.username"), "代役サーバーに接続できなかった")
+        require(element("jellyfin.login.username"), "代役サーバーに接続できなかった")
 
         signIn(password: "wrong-password")
         require(error, "誤ったパスワードのエラーが出なかった")
@@ -108,6 +109,6 @@ final class FunctionalSmokeUITests: StubUITestCase {
         require(confirm, "確認ダイアログが出なかった")
         confirm.tap()
 
-        require(element("login.connect"), "ログイン画面へ戻らなかった")
+        require(element("jellyfin.login.continue"), "ログイン画面へ戻らなかった")
     }
 }

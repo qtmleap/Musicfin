@@ -41,10 +41,10 @@ class StubUITestCase: XCTestCase {
 
     @MainActor
     func connect(to url: String) {
-        enter(url, into: "login.server-url")
+        enter(url, into: "jellyfin.login.server-url")
         // 欄を消した間は接続ボタンが無効になる。打ち終えた直後だと、戻る前のタップが捨てられる。
-        let field = element("login.server-url")
-        let button = element("login.connect")
+        let field = element("jellyfin.login.server-url")
+        let button = element("jellyfin.login.continue")
         waitUntil("接続先を入力できなかった") { self.enteredText(of: field) == url && button.isEnabled }
         button.tap()
     }
@@ -52,15 +52,17 @@ class StubUITestCase: XCTestCase {
     @MainActor
     func signIn(password: String) {
         // パスワード欄とログインボタンはキーボードに隠れるので、タップせず return で欄の移動と送信を行う。
-        // パスワードは試行のたびにアプリが消すので、打つ前に消す操作は要らない。
-        enter(StubJellyfinServer.username + "\n", into: "login.username")
-        element("login.password").typeText(password + "\n")
+        enter(StubJellyfinServer.username + "\n", into: "jellyfin.login.username")
+        // 失敗してもパスワードは欄に残るので、打つ前に消す。
+        let field = element("jellyfin.login.password")
+        let stale = String(repeating: XCUIKeyboardKey.delete.rawValue, count: enteredText(of: field).count)
+        field.typeText(stale + password + "\n")
     }
 
     @MainActor
     func signInToStub() {
         connect(to: serverURL)
-        require(element("login.username"), "代役サーバーに接続できなかった")
+        require(element("jellyfin.login.username"), "代役サーバーに接続できなかった")
         signIn(password: StubJellyfinServer.password)
         requireHome()
     }
@@ -252,7 +254,7 @@ class StubUITestCase: XCTestCase {
     /// 初回の Simulator に出るキーボードの説明は、閉じないと入力が届かない。
     @MainActor
     func dismissKeyboardTutorial() {
-        let button = app.buttons["Continue"]
+        let button = app.keyboardTutorialButton
         if button.exists { button.tap() }
     }
 
@@ -281,5 +283,20 @@ class StubUITestCase: XCTestCase {
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
         XCTAssertEqual(
             XCTWaiter.wait(for: [expectation], timeout: Self.timeout), .completed, message, file: file, line: line)
+    }
+}
+
+extension XCUIApplication {
+    /// キーボードの説明を閉じるボタン。ログイン画面の接続ボタンと入力欄の return も同じ文言になり得るので、
+    /// 説明の画面の中を先に探し、見つからなければ文言で引いて識別子で両者を除く。
+    @MainActor var keyboardTutorialButton: XCUIElement {
+        let introduction = descendants(matching: .any).matching(identifier: "UIContinuousPathIntroductionView")
+            .firstMatch.buttons.firstMatch
+        if introduction.exists { return introduction }
+        return buttons.matching(
+            NSPredicate(
+                format: "label IN %@ AND NOT (identifier IN %@)",
+                ["Continue", "続ける"], ["jellyfin.login.continue", "Continue"])
+        ).firstMatch
     }
 }

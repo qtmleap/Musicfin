@@ -193,10 +193,10 @@ extension CaptureScreensUITests {
         element.tap()
     }
 
-    /// シミュレータ初回のキーボード説明（Continue）が出ていれば閉じる。出たままだと入力が届かない。
+    /// シミュレータ初回のキーボード説明が出ていれば閉じる。出たままだと入力が届かない。
     @MainActor
     func dismissKeyboardTutorial() {
-        let tutorialContinue = element(.button, "Continue")
+        let tutorialContinue = app.keyboardTutorialButton
         if tutorialContinue.waitForExistence(timeout: 1) { tutorialContinue.tap() }
     }
 

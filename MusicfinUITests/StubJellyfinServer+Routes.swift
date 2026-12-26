@@ -80,6 +80,9 @@ nonisolated extension StubJellyfinServer {
     /// 承認は最後に発行したコードだけに効かせる。取り消した試行を引き継ぐ不具合を、承認済みとして通さないため。
     private func quickConnect(_ request: Request) -> Response {
         switch (request.method, request.segments.last) {
+        case ("GET", "Enabled"):
+            // 有効と答えないと Quick Connect の入口が出ない。断片の `true` は `JSONSerialization` では書き出せない。
+            return Response(headers: ["Content-Type": "application/json"], body: Data("true".utf8))
         case ("POST", "Initiate"):
             let attempt = state.withLock { state in
                 state.quickConnectAttempts += 1
