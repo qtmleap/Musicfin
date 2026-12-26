@@ -63,6 +63,8 @@ class StubUITestCase: XCTestCase {
             ensureKeyboardFocus(field)
         }
         let stale = String(repeating: XCUIKeyboardKey.delete.rawValue, count: enteredText(of: field).count)
+        // 欄の読み取り中にキーボードの接続が切れて焦点が外れることがあるので、打つ直前に確かめ直す。
+        ensureKeyboardFocus(field)
         field.typeText(stale + password + "\n")
     }
 
@@ -224,8 +226,9 @@ class StubUITestCase: XCTestCase {
         ensureKeyboardFocus(field)
         if !enteredText(of: field).isEmpty {
             clearField(field)
-            ensureKeyboardFocus(field)
         }
+        // 欄の読み取りや消去の間に焦点が外れることがあるので、打つ直前に確かめ直す。
+        ensureKeyboardFocus(field)
         field.typeText(text)
     }
 
@@ -288,7 +291,9 @@ class StubUITestCase: XCTestCase {
     /// 検索を確定してキーボードを下げる。出たままだとミニプレイヤーとタブバーが隠れる。
     @MainActor
     func submitSearch() {
-        app.searchFields.firstMatch.typeText("\n")
+        let field = app.searchFields.firstMatch
+        ensureKeyboardFocus(field)
+        field.typeText("\n")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: Self.timeout), "キーボードが残った")
     }
 
