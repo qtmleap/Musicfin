@@ -9,10 +9,7 @@ struct ArtworkView: View {
     var requestSize: CGFloat?
 
     @Environment(AuthStore.self) private var auth
-    @State private var image: UIImage?
-    @State private var imageSource: String?
-    @State private var didFail = false
-    @State private var retryGeneration = 0
+    @State private var state = ArtworkViewState<UIImage>()
     @Environment(\.scenePhase) private var scenePhase
 
     private var request: ArtworkRequest? {
@@ -26,7 +23,7 @@ struct ArtworkView: View {
 
     var body: some View {
         Group {
-            if let image {
+            if let image = state.image {
                 Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
@@ -42,10 +39,10 @@ struct ArtworkView: View {
             RoundedRectangle(cornerRadius: cornerRadius)
                 .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
         }
-        .task(id: LoadKey(request: request, retry: retryGeneration)) { await load() }
+        .task(id: LoadKey(request: request, retry: state.retryGeneration)) { await load() }
         .onChange(of: scenePhase) { _, phase in
             // 通信失敗後にアプリへ戻ったときは、同じ曲のままでも取得をやり直せる。
-            if phase == .active, didFail { retryGeneration += 1 }
+            if phase == .active { state.retryIfNeeded() }
         }
     }
 
@@ -68,19 +65,19 @@ struct ArtworkView: View {
 
     private func load() async {
         let request = request
-        if imageSource != request?.sourceKey {
-            image = nil
-            imageSource = request?.sourceKey
-        }
-        didFail = false
+        state.begin(request)
         guard let request else { return }
         let result = await ArtworkLoader.shared.image(for: request)
-        guard !Task.isCancelled, self.request == request else { return }
+        let current = self.request
+        let isCancelled = Task.isCancelled
+        // 画像の差し替えだけをクロスフェードし、失敗の記録は動かさない。
         switch result {
-        case .success(let loaded):
-            withAnimation(.easeOut(duration: 0.2)) { image = loaded }
-        case .failure(let failure):
-            didFail = failure.isRetryable
+        case .success:
+            withAnimation(.easeOut(duration: 0.2)) {
+                state.receive(result, for: request, current: current, isCancelled: isCancelled)
+            }
+        case .failure:
+            state.receive(result, for: request, current: current, isCancelled: isCancelled)
         }
     }
 }

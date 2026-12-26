@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// ホーム。最近追加・よく聴く・お気に入り・アルバム一覧を縦に並べる（`docs/ui-spec.md` 2 章）。
+/// ホーム。Top Picks・最近再生したアルバムと曲・お気に入りの曲・アルバム探索を縦に並べる（`docs/ui-spec.md` 2 章）。
 struct HomeView: View {
     let showAlbums: () -> Void
     @Environment(AuthStore.self) private var auth
     @Environment(LibraryStore.self) private var library
     @Environment(PlaybackEngine.self) private var player
     @Environment(AlbumCatalog.self) private var catalog
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showsAccount = false
 
     private var favorites: [MediaItem] { library.favoriteTracks.filter(\.isFavorite) }
@@ -15,8 +16,18 @@ struct HomeView: View {
         return nil
     }
     private var isEmpty: Bool {
-        library.recentlyAdded.isEmpty && library.recentlyPlayedAlbums.isEmpty
+        library.recentlyAdded.isEmpty && library.recentlyPlayedAlbums.isEmpty && library.frequentlyPlayed.isEmpty
             && library.recentlyPlayedTracks.isEmpty && favorites.isEmpty && catalog.items.isEmpty
+    }
+    private var topPicks: [HomeTopPick] {
+        HomeTopPicksBuilder.picks(
+            recentlyPlayed: library.recentlyPlayedAlbums, frequentlyPlayed: library.frequentlyPlayed,
+            recentlyAdded: library.recentlyAdded)
+    }
+    /// iPad の広い窓は sidebar の下端にアカウントがあり、右上にも置くと入口が 2 つ並ぶ。
+    /// iPhone の横向きも広い幅になるがタブの shell のままなので、端末の種類も併せて見る。
+    private var hasSidebarAccount: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
     }
     /// iPad は detail の本文左端を sidebar の板から 34.5 pt 離す（仕様 6 章）。
     /// ここを 20 pt のままにすると、同じ detail の一覧画面より本文だけ左に出てしまう。
@@ -24,22 +35,14 @@ struct HomeView: View {
         UIDevice.current.userInterfaceIdiom == .pad ? 34.5 : 20
     }
 
-    /// Top Picks の 1 枚は裸のアートワークではなく、内余白 16 pt の板にアートワークと
-    /// 3 行を収めたカード（Apple 実機の実測、仕様 2 章）。板の上下端がそのまま段の境界
-    /// として見えるので、アートワークだけを並べると外枠の横線が 1 本足りなくなる。
-    private static let topPickInset: CGFloat = 16
-    private var topPickMetrics: (width: CGFloat, height: CGFloat, spacing: CGFloat, artwork: CGFloat) {
-        let pad = UIDevice.current.userInterfaceIdiom == .pad
-        let width: CGFloat = pad ? 234 : 240.5
-        return (width, pad ? 311.5 : 320.7, pad ? 20 : 12, width - Self.topPickInset * 2)
-    }
-
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 32) {
-                    if !library.recentlyAdded.isEmpty || !favorites.isEmpty {
-                        topPicks
+                    let picks = topPicks
+                    if !picks.isEmpty || !favorites.isEmpty {
+                        HomeTopPicksSection(
+                            picks: picks, hasFavorites: !favorites.isEmpty, horizontalMargin: horizontalMargin)
                     }
                     if !library.recentlyPlayedAlbums.isEmpty {
                         albumCarousel(
@@ -51,6 +54,8 @@ struct HomeView: View {
                     if !catalog.items.isEmpty { exploreAlbums(width: geometry.size.width) }
                     if case .failed(let message) = library.homeState {
                         LoadErrorView(message: message) { await library.loadHome(force: true) }
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("home.error")
                     }
                     if let message = catalog.errorMessage {
                         LoadErrorView(message: message) { await loadAlbums(force: true) }
@@ -66,16 +71,18 @@ struct HomeView: View {
         .tint(.pink)
         .tabNavigationTitle(Text("ホーム"))
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showsAccount = true
-                } label: {
-                    AccountAvatar(name: accountName, size: 44)
+            if !hasSidebarAccount {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showsAccount = true
+                    } label: {
+                        AccountAvatar(name: accountName, size: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("アカウント")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("アカウント")
+                .compatibleSharedBackgroundHidden()
             }
-            .sharedBackgroundVisibility(.hidden)
         }
         .sheet(isPresented: $showsAccount) { AccountView() }
         .task { await load() }
@@ -85,121 +92,19 @@ struct HomeView: View {
         .prefetchArtwork(favorites, size: 48)
     }
 
-    private var topPicks: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Top Picks for You")
-                .font(.title2.weight(.semibold))
-                .padding(.horizontal, horizontalMargin)
-                .accessibilityAddTraits(.isHeader)
-
-            ScrollView(.horizontal) {
-                // iPad は 1 枚だと段が画面幅の 4 割しか埋まらず、板の上下端が横線として
-                // 立たない。実機と同じく複数枚を並べて画面の幅を越えさせる。
-                LazyHStack(alignment: .top, spacing: topPickMetrics.spacing) {
-                    ForEach(library.recentlyAdded) { recommendation in
-                        NavigationLink {
-                            AlbumDetailView(album: recommendation)
-                        } label: {
-                            editorialAlbumCard(recommendation)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("home.top-pick.\(recommendation.id)")
-                    }
-
-                    NavigationLink {
-                        FavoriteTracksView()
-                    } label: {
-                        favoritesCollectionCard
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("home.top-pick.favorites")
-                    LibraryFeedLoader(feed: .recentlyAdded).frame(width: topPickMetrics.width)
-                }
-                .padding(.horizontal, horizontalMargin)
-            }
-            .scrollIndicators(.hidden)
-        }
-    }
-
-    private func editorialAlbumCard(_ album: MediaItem) -> some View {
-        topPickCard {
-            ArtworkView(item: album, size: topPickMetrics.artwork, cornerRadius: 12)
-            Text("Trending with \(album.displayArtist ?? album.albumArtist ?? album.displayName)")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .padding(.top, 8)
-            Text(album.displayName)
-                .font(.headline)
-                .lineLimit(1)
-                .padding(.top, 2)
-            if let artist = album.displayArtist ?? album.albumArtist {
-                Text(artist)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .padding(.top, 1)
-            }
-        }
-    }
-
-    private var favoritesCollectionCard: some View {
-        topPickCard {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(.secondarySystemFill))
-                Image(systemName: "star.fill")
-                    .font(.system(size: 88, weight: .medium))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: topPickMetrics.artwork, height: topPickMetrics.artwork)
-            Text("Made By You")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.top, 8)
-            Text("Favorite Songs")
-                .font(.headline)
-                .padding(.top, 2)
-            Text(
-                favorites.isEmpty
-                    ? String(localized: "Songs you favorite will appear here.")
-                    : String(localized: "Your favorite songs in one collection.")
-            )
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .padding(.top, 1)
-        }
-    }
-
-    /// Home の地を灰色の板で分断せず、参照の角丸の輪郭だけを残してカードのまとまりを保つ。
-    private func topPickCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            content()
-        }
-        .padding(Self.topPickInset)
-        .frame(width: topPickMetrics.width, height: topPickMetrics.height, alignment: .topLeading)
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color(.separator), lineWidth: 0.5)
-        )
-        // 透明な余白からも詳細へ進めるよう、タップ範囲をカードの外形まで広げる。
-        .contentShape(.rect)
-    }
-
     private func albumCarousel(_ title: LocalizedStringResource, items: [MediaItem], size: CGFloat)
         -> some View
     {
-        CarouselSection(
-            title: title, destination: { AlbumGridView(title: String(localized: title), feed: .recentlyPlayedAlbums) },
+        HomeCarouselSection(
+            title: title, route: .albumFeed(.recentlyPlayedAlbums, title: String(localized: title)),
+            horizontalMargin: horizontalMargin,
             content: {
                 ForEach(items) { album in
-                    NavigationLink {
-                        AlbumDetailView(album: album)
-                    } label: {
+                    NavigationLink(value: album.albumTarget) {
                         AlbumCard(item: album, size: size)
                     }
                     .buttonStyle(.plain)
+                    .contextMenu { AlbumContextMenuItems(album: album) }
                 }
                 LibraryFeedLoader(feed: .recentlyPlayedAlbums).frame(width: size)
             })
@@ -209,8 +114,8 @@ struct HomeView: View {
         let favorites = feed == .favoriteTracks ? favorites : library.recentlyPlayedTracks
         let title: LocalizedStringResource = feed == .favoriteTracks ? "お気に入りの曲" : "最近再生した曲"
         return
-            CarouselSection(
-                title: title, destination: { FavoriteTracksView(feed: feed) },
+            HomeCarouselSection(
+                title: title, route: .trackFeed(feed), horizontalMargin: horizontalMargin,
                 content: {
                     ForEach(Array(stride(from: 0, to: favorites.count, by: 3)), id: \.self) { start in
                         VStack(spacing: 0) {
@@ -224,31 +129,21 @@ struct HomeView: View {
                                         // 3 段組の行は仕様 2 章どおり画像 44 pt のまま（一覧の 48 pt とは別）。
                                         TrackRow(
                                             track: track, showsArtwork: true,
-                                            isCurrent: player.currentItem?.id == track.id
+                                            isCurrent: player.currentItem?.id == track.id,
+                                            isPlaying: player.isPlaying
                                         )
                                         // 文字拡大時は行を伸ばし、3 段の固定高で文字を押し潰さない。
                                         .frame(minHeight: 64)
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityIdentifier("home.track.\(track.id)")
 
-                                    RowMenu {
-                                        Button {
-                                            player.playNext([track])
-                                        } label: {
-                                            Label(
-                                                "次に再生",
-                                                systemImage: "text.line.first.and.arrowtriangle.forward"
-                                            )
-                                        }
-                                        Button {
-                                            Task { await library.toggleFavorite(track) }
-                                        } label: {
-                                            Label(
-                                                track.isFavorite ? "お気に入りから削除" : "お気に入りに追加",
-                                                systemImage: track.isFavorite ? "heart.slash" : "heart"
-                                            )
-                                        }
-                                    }
+                                    RowMenu { TrackMenuItems(track: track) }
+                                }
+                                .contentShape(.contextMenuPreview, .rect(cornerRadius: 8))
+                                .contextMenu {
+                                    TrackMenuItems(
+                                        track: track, onPlay: { player.play(items: favorites, startingAt: index) })
                                 }
                             }
                             Spacer(minLength: 0)
@@ -262,28 +157,17 @@ struct HomeView: View {
     private func exploreAlbums(width: CGFloat) -> some View {
         let metrics = AlbumGridMetrics(width: width, horizontalMargin: horizontalMargin)
         return VStack(alignment: .leading, spacing: 12) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline) {
-                    exploreTitle
-                    Spacer(minLength: 16)
-                    exploreLink
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    exploreTitle
-                    exploreLink
-                }
-            }
+            exploreHeader
             LazyVGrid(
                 columns: metrics.gridItems, alignment: .leading, spacing: AlbumGridMetrics.rowSpacing
             ) {
                 ForEach(catalog.items) { album in
-                    NavigationLink {
-                        AlbumDetailView(album: album)
-                    } label: {
+                    NavigationLink(value: album.albumTarget) {
                         AlbumCard(item: album, size: metrics.size)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("home.album.\(album.id)")
+                    .contextMenu { AlbumContextMenuItems(album: album) }
                 }
             }
             if !catalog.isComplete, catalog.errorMessage == nil, catalog.needsManualContinuation {
@@ -294,6 +178,20 @@ struct HomeView: View {
             }
         }
         .padding(.horizontal, horizontalMargin)
+    }
+
+    private var exploreHeader: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline) {
+                exploreTitle
+                Spacer(minLength: 16)
+                exploreLink
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                exploreTitle
+                exploreLink
+            }
+        }
     }
 
     private var exploreTitle: some View {
@@ -343,6 +241,45 @@ struct HomeView: View {
             await catalog.refresh { try await client.fetchAlbums(startIndex: $0) }
         } else if catalog.items.isEmpty || catalog.errorMessage != nil {
             await catalog.loadNext { try await client.fetchAlbums(startIndex: $0) }
+        }
+    }
+}
+
+/// 見出しから全件へ進める横スクロールの区分。見出しの行き先も値で積み、
+/// 全件の一覧からアルバムへ進んだ後も一覧へ戻れるようにする。
+private struct HomeCarouselSection<Content: View>: View {
+    let title: LocalizedStringResource
+    let route: LibraryRoute
+    let horizontalMargin: CGFloat
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            NavigationLink(value: route) {
+                HStack(spacing: 8) {
+                    Text(title)
+                        .font(.title2.bold())
+                        .foregroundStyle(Color.primary)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("\(title)をすべて表示"))
+            .padding(.horizontal, horizontalMargin)
+
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    content
+                }
+                // 同じ画面のグリッドと同じ余白にして、見出しとカードの左端も揃える。
+                .padding(.horizontal, horizontalMargin)
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.viewAligned)
+            .scrollIndicators(.hidden)
         }
     }
 }

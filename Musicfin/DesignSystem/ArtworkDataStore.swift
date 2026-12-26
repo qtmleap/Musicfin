@@ -12,12 +12,20 @@ actor ArtworkDataStore {
     private let directory: URL
     private let byteLimit: Int
     private let transport: Transport
+    /// 枠が空かず待ち行列に残った要求ごとに呼ばれる。待ちに入った後の取り消しを、時間待ちなしで検証するために使う。
+    private let onWaiting: (@Sendable () -> Void)?
     private var inFlight: [String: Flight] = [:]
     private var activeFlights: Set<UUID> = []
     private var active = 0
     private var activePrefetch = 0
     private var waiting: [Waiter] = []
     private var entries: [String: Entry]?
+    /// 保存のたびに全件を足し直さないよう、`entries` と一緒に増減させる。
+    private(set) var trackedBytes = 0
+    /// 追い出しのために全件を整列した回数。上限内の保存で走らないことを検証するために公開する。
+    private(set) var evictionSorts = 0
+    /// 全消去した回数。消す前に始まった取得が、後から前の利用者の画像を書き戻すのを防ぐ。
+    private var clearGeneration = 0
 
     private nonisolated struct Entry {
         let bytes: Int
@@ -50,11 +58,13 @@ actor ArtworkDataStore {
     init(
         directory: URL,
         byteLimit: Int = 512 * 1024 * 1024,
-        transport: @escaping Transport = ArtworkDataStore.fetch
+        transport: @escaping Transport = ArtworkDataStore.fetch,
+        onWaiting: (@Sendable () -> Void)? = nil
     ) {
         self.directory = directory
         self.byteLimit = max(0, byteLimit)
         self.transport = transport
+        self.onWaiting = onWaiting
     }
 
     func data(for request: ArtworkRequest, priority: Priority = .visible) async -> Result<Data, ArtworkFailure> {
@@ -75,9 +85,10 @@ actor ArtworkDataStore {
             }
         } else {
             let id = UUID()
+            let generation = clearGeneration
             // 開始済みの共有通信は、セルの消失で別の表示まで失敗させないよう独立させる。
             let task = Task(priority: priority == .visible ? .userInitiated : .utility) {
-                await download(request, key: key, flightID: id, priority: priority)
+                await download(request, key: key, flightID: id, priority: priority, generation: generation)
             }
             flight = Flight(id: id, task: task, priority: priority, consumers: [consumer.id: consumer])
             inFlight[key] = flight
@@ -128,9 +139,22 @@ actor ArtworkDataStore {
         }
     }
 
-    private func download(_ request: ArtworkRequest, key: String, flightID: UUID, priority: Priority) async -> Result<
-        Data, ArtworkFailure
-    > {
+    /// 保存済みの画像をすべて消す。ログアウトした利用者のライブラリを端末に残さないために使う。
+    ///
+    /// ファイル名は認証と URL のハッシュで、どの利用者のものかは後から見分けられない。同時に使うアカウントは
+    /// 1 つだけで、過去のトークンで保存した画像も二度と読まれないため、範囲を絞らずに消す。
+    func clearAll() {
+        clearGeneration += 1
+        loadIndex()
+        for key in Array((entries ?? [:]).keys) {
+            try? FileManager.default.removeItem(at: file(for: key))
+            setEntry(nil, for: key)
+        }
+    }
+
+    private func download(
+        _ request: ArtworkRequest, key: String, flightID: UUID, priority: Priority, generation: Int
+    ) async -> Result<Data, ArtworkFailure> {
         guard let acquired = await acquire(key: key, flightID: flightID, priority: priority) else {
             return .failure(.transport(URLError.cancelled.rawValue))
         }
@@ -144,7 +168,7 @@ actor ArtworkDataStore {
             let result = await fetchOnce(request)
             switch result {
             case .success(let data):
-                write(data, key: key)
+                if generation == clearGeneration { write(data, key: key) }
                 return result
             case .failure(let failure):
                 // 画像と背景の待ち手へ同じ回復結果を返す。恒久エラーは繰り返さない。
@@ -182,6 +206,7 @@ actor ArtworkDataStore {
                     key: key, flightID: flightID, priority: inFlight[key]?.priority ?? priority,
                     continuation: continuation))
             drain()
+            if waiting.contains(where: { $0.flightID == flightID }) { onWaiting?() }
         }
     }
 
@@ -233,7 +258,15 @@ actor ArtworkDataStore {
                 bytes: values.fileSize ?? 0, touched: values.contentModificationDate ?? .distantPast)
         }
         entries = found
+        // 前回の起動や外部の変更とのずれは、読み直したこの時点で解消する。
+        trackedBytes = found.values.reduce(0) { $0 + $1.bytes }
         trim()
+    }
+
+    /// 合計がずれないよう、項目の追加・置換・削除はここを通す。
+    private func setEntry(_ entry: Entry?, for key: String) {
+        trackedBytes += (entry?.bytes ?? 0) - (entries?[key]?.bytes ?? 0)
+        entries?[key] = entry
     }
 
     private func file(for key: String) -> URL { directory.appendingPathComponent(key + ".artwork") }
@@ -243,7 +276,7 @@ actor ArtworkDataStore {
         guard entries?[key] != nil else { return nil }
         let path = file(for: key)
         guard let bytes = try? Data(contentsOf: path, options: .mappedIfSafe), Self.isImage(bytes) else {
-            entries?[key] = nil
+            setEntry(nil, for: key)
             try? FileManager.default.removeItem(at: path)
             return nil
         }
@@ -258,7 +291,7 @@ actor ArtworkDataStore {
         guard data.count <= byteLimit else { return }
         do {
             try data.write(to: file(for: key), options: .atomic)
-            entries?[key] = Entry(bytes: data.count, touched: Date())
+            setEntry(Entry(bytes: data.count, touched: Date()), for: key)
             trim()
         } catch {
             // 保存できなくても今回の表示は成功させ、次の要求で取得し直せるようにする。
@@ -266,13 +299,12 @@ actor ArtworkDataStore {
     }
 
     private func trim() {
-        guard let entries else { return }
-        var total = entries.values.reduce(0) { $0 + $1.bytes }
-        for (key, entry) in entries.sorted(by: { $0.value.touched < $1.value.touched }) {
-            guard total > byteLimit else { break }
+        guard trackedBytes > byteLimit, let entries else { return }
+        evictionSorts += 1
+        for (key, _) in entries.sorted(by: { $0.value.touched < $1.value.touched }) {
+            guard trackedBytes > byteLimit else { break }
             try? FileManager.default.removeItem(at: file(for: key))
-            self.entries?[key] = nil
-            total -= entry.bytes
+            setEntry(nil, for: key)
         }
     }
 

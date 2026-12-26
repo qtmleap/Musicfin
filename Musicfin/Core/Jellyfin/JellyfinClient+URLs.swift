@@ -5,6 +5,8 @@ nonisolated extension JellyfinClient {
 
     /// アイテムの Primary 画像 URL。tag を付けると内容が変わったときだけキャッシュが失効する。
     func artworkURL(itemID: String, tag: String?, maxSize: Int) -> URL? {
+        // 組み立てた後では ID に紛れた `/` を本来の区切りと見分けられないので、埋め込む前に確かめる。
+        guard let itemID = try? Self.pathSegment(itemID) else { return nil }
         let pixels = Int(Double(maxSize) * screenScale)
         return url(
             "/Items/\(itemID)/Images/Primary",
@@ -23,7 +25,8 @@ nonisolated extension JellyfinClient {
 
     /// アーティスト詳細などで使う背景画像。
     func backdropURL(itemID: String, tag: String?, maxWidth: Int = 1600) -> URL? {
-        url(
+        guard let itemID = try? Self.pathSegment(itemID) else { return nil }
+        return url(
             "/Items/\(itemID)/Images/Backdrop",
             query: [
                 "tag": tag,
@@ -45,7 +48,7 @@ nonisolated extension JellyfinClient {
     /// - Note: AVPlayer は Authorization ヘッダーを付けにくいため、クエリパラメータで認証する。
     ///         Jellyfin 12 は旧来の `api_key` を受け付けず 401 を返すので `ApiKey` を使う（10.10 は両方通る）。
     func audioStreamURL(itemID: String, quality: StreamQuality) -> URL? {
-        guard let accessToken, let userID else { return nil }
+        guard let accessToken, let userID, let itemID = try? Self.pathSegment(itemID) else { return nil }
         let container: String
         let maxBitrate: Int
         switch quality {

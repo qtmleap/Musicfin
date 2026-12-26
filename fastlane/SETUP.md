@@ -250,8 +250,8 @@ ruby fastlane/test/testflight_notes_test.rb
 ## CI（GitHub Actions）
 
 配信・検証はすべて self-hosted runner を使う。
-macOS ジョブは `[self-hosted, macOS, ARM64, macos-26]` で Mac Studio のオンデマンド VM
-（macOS 26 / Xcode 26.5）へ、Linux ジョブは `[self-hosted, Linux, X64, ubuntu-latest, docker]`
+Build と Deploy は `[self-hosted, macos, arm64, xcode-27]`（macOS 27 / Xcode 27 / Ruby 3.4.10）、
+その他の macOS ジョブは `[self-hosted, macos-26]`、Linux ジョブは `[self-hosted, Linux, X64, ubuntu-latest, docker]`
 で既存の RTX runner へ送る。配信 lane も `RUNNER_ENVIRONMENT=self-hosted` を検証する。
 VM の Ruby 3.4.10 と Bundler 4.0.16 を使い、Gem はジョブの一時ディレクトリへ置く。
 Linux の Fastlane helper テストは `ruby:3.3-bookworm` コンテナで実行する。`verify` ジョブは固定した Ruby 3.4.10 イメージを使う。

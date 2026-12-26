@@ -22,7 +22,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (github.event.action != 'closed' || github.event.pull_request.merged != true)
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           # PR のコミット範囲を確認できるよう、親コミットまで取得する。
@@ -33,34 +33,71 @@ jobs:
       - name: Cache Bun install
         # act のホスト実行で、他の作業を含む共有キャッシュを圧縮しない。
         if: env.ACT != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('**/bun.lock', '**/package.json') }}
           restore-keys: |
             bun-${{ runner.os }}-
-      - name: Install commitlint
+      # リポジトリの package.json や lockfile に触れず、非公開 `@qtmleap/*` の認証（401）も要らないよう、
+      # 外の一時ディレクトリへ入れる。設定もそこへ写すと `extends` が隔離先から解決される。
+      - name: Install commitlint (isolated)
         run: |
-          bun install conventional-changelog-conventionalcommits
-          bun install @commitlint/config-conventional@latest
-          bun install commitlint@latest
+          CL_DIR="$RUNNER_TEMP/commitlint"
+          mkdir -p "$CL_DIR"
+          bun add --cwd "$CL_DIR" @commitlint/cli @commitlint/config-conventional conventional-changelog-conventionalcommits
+          echo "NODE_PATH=$CL_DIR/node_modules" >> "$GITHUB_ENV"
+          CONFIG=""
+          for f in .commitlintrc.yaml .commitlintrc.yml .commitlintrc.json .commitlintrc commitlint.config.mjs commitlint.config.cjs commitlint.config.js commitlint.config.mts commitlint.config.ts; do
+            if [ -f "$f" ]; then CONFIG="$f"; break; fi
+          done
+          if [ -n "$CONFIG" ]; then
+            echo "Using repository commitlint config: $CONFIG"
+            cp "$CONFIG" "$CL_DIR/$CONFIG"
+            echo "COMMITLINT_CONFIG=$CL_DIR/$CONFIG" >> "$GITHUB_ENV"
+          else
+            echo "No repository commitlint config; using qtmleap canonical rules."
+            cat > "$CL_DIR/commitlint.config.mjs" <<'EOF'
+          export default {
+            extends: ['@commitlint/config-conventional'],
+            rules: {
+              'header-max-length': [2, 'always', 128],
+              'type-enum': [
+                2,
+                'always',
+                ['build', 'ui', 'ci', 'docs', 'feat', 'fix', 'perf', 'refactor', 'revert', 'format', 'test', 'chore'],
+              ],
+            },
+          };
+          EOF
+            echo "COMMITLINT_CONFIG=$CL_DIR/commitlint.config.mjs" >> "$GITHUB_ENV"
+          fi
+
       - name: Validate PR commits
         if: github.event_name == 'pull_request'
         run: |
-          bunx commitlint \
-            --from ${{ github.event.pull_request.head.sha }}~${{ github.event.pull_request.commits }} \
-            --to ${{ github.event.pull_request.head.sha }} \
+          bun "$RUNNER_TEMP/commitlint/node_modules/.bin/commitlint" \
+            --config "$COMMITLINT_CONFIG" \
+            --cwd "$GITHUB_WORKSPACE" \
+            --from "${{ github.event.pull_request.base.sha }}" \
+            --to "${{ github.event.pull_request.head.sha }}" \
             --verbose
+
       - name: Validate last commit
         if: github.event_name == 'workflow_dispatch'
-        run: bunx commitlint --last --verbose
+        run: |
+          bun "$RUNNER_TEMP/commitlint/node_modules/.bin/commitlint" \
+            --config "$COMMITLINT_CONFIG" \
+            --cwd "$GITHUB_WORKSPACE" \
+            --last \
+            --verbose
 
   shellcheck:
     name: ShellCheck
     runs-on: [self-hosted, Linux, X64, ubuntu-latest, docker]
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Ensure ShellCheck
@@ -86,12 +123,14 @@ jobs:
     runs-on: [self-hosted, macos-26]
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Show toolchain
         run: |
           xcodebuild -version
+          "$HOME/.rbenv/versions/3.4.10/bin/ruby" -v
+          test -d /Applications/Xcode_27.app/Contents/Developer
           xcrun swift-format --version
       - name: swift-format lint
         run: |
@@ -99,24 +138,58 @@ jobs:
             --recursive --strict \
             --configuration .swift-format \
             Musicfin MusicfinUITests Tests
+      # ジョブ名は配信時の必須チェックとして固定されているので、新しいジョブにせずここへ加える。
+      - name: Check Swift file length
+        run: |
+          set -euo pipefail
+          max=400
+          checked=0
+          failed=0
+          while IFS= read -r -d '' file; do
+            checked=$((checked + 1))
+            # 末尾に改行がない最終行も数える。
+            lines=$(awk 'END { print NR }' "$file")
+            if [ "$lines" -gt "$max" ]; then
+              echo "::error file=${file}::${lines} lines exceeds the ${max}-line limit"
+              failed=1
+            fi
+          done < <(find Musicfin Tests MusicfinUITests -type f -name '*.swift' -print0)
+          # 対象の指定ミスで 0 件のまま成功しないようにする。
+          if [ "$checked" -eq 0 ]; then
+            echo "::error::No Swift files were checked"
+            exit 1
+          fi
+          echo "Checked ${checked} Swift files"
+          exit "$failed"
 
   build:
     name: Build
-    runs-on: [self-hosted, macos-26]
+    # QuantumLeap は swift-tools-version 6.4 なので、Xcode 27 の runner でないと依存を解決できない。
+    runs-on: [self-hosted, macos, arm64, xcode-27]
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: QuantumLeap package access
+        uses: ./.github/actions/quantumleap-auth
+        with:
+          token: ${{ secrets.QUANTUMLEAP_READ_TOKEN }}
 
       - name: Show toolchain
         run: |
           xcodebuild -version
+          "$HOME/.rbenv/versions/3.4.10/bin/ruby" -v
+          test -d /Applications/Xcode_27.app/Contents/Developer
+          # ランナーのラベルと実際の Xcode がずれていたら、ビルドせずに止める。
+          xcodebuild -version | grep '^Xcode 27\.' || { echo "::error::Xcode 27 is required"; exit 1; }
           xcodebuild -showsdks | grep -i "iOS"
 
       - name: Build for iOS Simulator
         # 具体的な端末名ではなく generic 宛にビルドする。実機やシミュレータのランタイム構成に
         # 依存しないため、ランナーイメージが更新されても壊れない。
+        # 非公開パッケージの認証は GIT_CONFIG_* で渡すので、それを読むシステムの git で解決させる。
         run: |
           set -o pipefail
           xcodebuild build-for-testing \
@@ -125,6 +198,7 @@ jobs:
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath .build \
+            -scmProvider system \
             CODE_SIGNING_ALLOWED=NO \
             | tee build.log
 
@@ -153,30 +227,165 @@ jobs:
 
       - name: Upload build log
         if: failure() && env.ACT != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-log-${{ github.sha }}
           path: build.log
           if-no-files-found: warn
           retention-days: 14
 
+      # ビルドし直さずに済むよう、同じ job の成果物で代役サーバー相手の UI テストを回す。
+      - name: Run UI smoke tests
+        # iOS 27 シミュレータは 1 操作あたりの待ちが長く、全件で 30 分を超えることがある。
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          # ランナーの端末名は固定できないので、折りたたみ端末を除いた iOS 26 の iPhone を優先し、無ければ最新の標準 iPhone を使う。
+          # 標準 iPhone が 1 台も無いランナーでは、折りたたみ端末しか無くても起動できるように最後の手段として使う。
+          udid=$(xcrun simctl list devices available -j | jq -r '
+            def iphone: [.devices | to_entries[]
+              | (.key | capture("SimRuntime\\.iOS-(?<major>[0-9]+)-(?<minor>[0-9]+)")) as $os
+              | .value[]
+              | select(.deviceTypeIdentifier | contains("SimDeviceType.iPhone"))
+              | {udid, name, major: ($os.major | tonumber), minor: ($os.minor | tonumber)}];
+            def pick: sort_by([
+                (if .major == 26 then 1 else 0 end), .major, .minor,
+                (if (.name | test("Pro$")) then 1 else 0 end)])
+              | last | .udid // empty;
+            iphone as $all
+            | (($all | map(select(.name | test("Duo|Fold"; "i") | not)) | pick) // "") as $standard
+            | if $standard != "" then $standard else ($all | pick) end')
+          if [ -z "$udid" ]; then
+            echo "::error::No available iPhone Simulator"
+            exit 1
+          fi
+          # 失敗しても起動したままの端末を残さず、次の実行や後続ジョブのメモリを空ける。
+          trap 'xcrun simctl shutdown "$udid" || true' EXIT
+          xcrun simctl bootstatus "$udid" -b
+          rm -rf smoke-ui-tests.xcresult
+          xcodebuild test-without-building \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$udid" \
+            -derivedDataPath .build \
+            -scmProvider system \
+            -only-testing:MusicfinUITests/FunctionalSmokeUITests \
+            -only-testing:MusicfinUITests/FunctionalJourneyUITests \
+            -only-testing:MusicfinUITests/PlayerAndSettingsUITests \
+            -parallel-testing-enabled NO \
+            -resultBundlePath smoke-ui-tests.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+          # 対象の指定ミスやスキップでも xcodebuild は成功するので、実行件数を結果から確かめる。
+          summary=$(xcrun xcresulttool get test-results summary --path smoke-ui-tests.xcresult)
+          printf '%s\n' "$summary"
+          if ! printf '%s' "$summary" | jq -e '.passedTests >= 13 and .failedTests == 0 and .skippedTests == 0'; then
+            echo "::error::Expected at least 13 passed UI smoke tests with no skips"
+            exit 1
+          fi
+
+      # iPad は sidebar を持つ別の画面構成なので、iPhone の結果では壊れたことに気付けない。
+      - name: Run iPad UI smoke tests
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j | jq -r '
+            [.devices | to_entries[]
+              | (.key | capture("SimRuntime\\.iOS-(?<major>[0-9]+)-(?<minor>[0-9]+)")) as $os
+              | .value[]
+              | select(.deviceTypeIdentifier | contains("SimDeviceType.iPad"))
+              | {udid, major: ($os.major | tonumber), minor: ($os.minor | tonumber)}]
+            | sort_by([(if .major == 26 then 1 else 0 end), .major, .minor])
+            | last | .udid // empty')
+          if [ -z "$udid" ]; then
+            echo "::error::No available iPad Simulator"
+            exit 1
+          fi
+          # 失敗しても起動したままの端末を残さず、後の Release ビルドにメモリを空ける。
+          trap 'xcrun simctl shutdown "$udid" || true' EXIT
+          xcrun simctl bootstatus "$udid" -b
+          rm -rf smoke-ipad-ui-tests.xcresult
+          xcodebuild test-without-building \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$udid" \
+            -derivedDataPath .build \
+            -scmProvider system \
+            -only-testing:MusicfinUITests/IPadSmokeUITests \
+            -parallel-testing-enabled NO \
+            -resultBundlePath smoke-ipad-ui-tests.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+          # iPhone で動くと全件スキップのまま成功するので、実行件数を結果から確かめる。
+          summary=$(xcrun xcresulttool get test-results summary --path smoke-ipad-ui-tests.xcresult)
+          printf '%s\n' "$summary"
+          if ! printf '%s' "$summary" | jq -e '.passedTests >= 3 and .failedTests == 0 and .skippedTests == 0'; then
+            echo "::error::Expected at least 3 passed iPad UI smoke tests with no skips"
+            exit 1
+          fi
+
+      - name: Upload UI smoke test results
+        if: failure() && env.ACT != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-ui-tests-${{ github.sha }}
+          path: |
+            smoke-ui-tests.xcresult
+            smoke-ipad-ui-tests.xcresult
+          if-no-files-found: warn
+          retention-days: 14
+
+      # `#if DEBUG` の外し忘れや最適化時だけの失敗は Debug では見つからず、マージ後の配信で初めて止まる。
+      - name: Verify Release build
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath .build \
+            -scmProvider system \
+            CODE_SIGNING_ALLOWED=NO \
+            build \
+            | tee build-release.log
+
+      - name: Verify bundled privacy manifest
+        run: plutil -lint .build/Build/Products/Release-iphoneos/Musicfin.app/PrivacyInfo.xcprivacy
+
+      - name: Upload Release build log
+        if: failure() && env.ACT != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-release-log-${{ github.sha }}
+          path: build-release.log
+          if-no-files-found: ignore
+          retention-days: 14
+
   unit-tests:
     name: Unit Tests
-    runs-on: [self-hosted, macos-26]
+    # 単体テストも QuantumLeap に依存する JellyfinSDK を組み立てるので、Build と同じ runner と認証が要る。
+    runs-on: [self-hosted, macos, arm64, xcode-27]
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: QuantumLeap package access
+        uses: ./.github/actions/quantumleap-auth
+        with:
+          token: ${{ secrets.QUANTUMLEAP_READ_TOKEN }}
       - name: Run unit tests
         run: ./scripts/run-unit-tests.sh
+      - name: Run Python IPA verifier tests
+        run: python3 -B -m unittest scripts/test_verify_ipa.py
 
   actionlint:
     name: actionlint
     runs-on: [self-hosted, Linux, X64, ubuntu-latest, docker]
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Lint workflows
@@ -193,7 +402,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64, ubuntu-latest, docker]
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Test deployment policy and TestFlight helpers

@@ -1,7 +1,7 @@
 The first release of Musicfin.
 
 - Stream the music on your Jellyfin server
-- Home, Library and Search tabs
-- Lyrics and an editable Up Next queue
+- Home, New, Radio, Library and Search tabs
+- Lyrics, Play Next and Add to Queue
 - Background playback with Lock Screen controls
 - Sign in with Quick Connect

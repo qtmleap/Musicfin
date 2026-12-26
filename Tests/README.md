@@ -1,6 +1,6 @@
 # アプリの単体回帰テスト
 
-macOS の Swift コンパイラで実行する。ローカルと CI は同じスクリプトを使う。
+macOS の Swift コンパイラで実行する。ローカルと CI は同じスクリプトを使う。認証を含むテストは `scripts/build-unit-test-deps.sh` で JellyfinSDK を SwiftPM から取得して組み立てる（Xcode 27 が必要）。
 
 ```sh
 ./scripts/run-unit-tests.sh
@@ -22,3 +22,10 @@ Simulator では自然な行送り・手動の読み戻し・現在行が見え�
 追従は現在行が画面外にある間の読み位置の維持、指と慣性が止まってからの再取得、前奏と過去・未来行のぼかしを検証する。
 
 曲と Home の一覧は、100 件を越える継続取得・重複を含む応答の取得位置・取消・アカウント変更時の応答破棄を検証する。Radio は種の切り替え・重複除去・失敗した種の再試行・終端を検証する。
+
+`JellyfinCoding` は ISO8601 日付（小数秒 7/3/1 桁・オフセット付き・小数秒なし）のパースと高並行デコードを検証する。`PlaybackReporter` は FIFO 直列送信・一時停止再開での `progress(isPaused: false)` 送信・定期進捗の集約・`flush` / `close` を検証する。`PlaybackEngine` と `AVQueuePlayerDriver` は、1 曲リピート・自動曲送り・先読み遅延/失敗・URL 解決中の一時停止・割り込み復帰・シャッフル中の直後挿入・中断されたシークの有限回のやり直し・次の曲へ進んだ後に届く失敗・アカウント変更時の停止・実 `AVQueuePlayer` の監視解放を検証する。
+`AudioSessionManager` と `NowPlayingCenter` は Mac Catalyst 向けに組み立て、有効化前の通知受信・セッション設定順・監視解放・Now Playing メタデータ/アートワーク競合・リモートコマンド重複防止を検証する。
+
+`JellyfinClient`・`JellyfinStreamURL`・`AuthStore`・`PlaybackSettings` は、HTTP 契約（エラー分類・キャンセル伝播・クエリ符号化・`ApiKey`・HLS 空白補正）、トークンの保存失敗・セッション復元・旧版の保存内容の引き継ぎ、音質設定の永続化を検証する。`LibraryStore`・`DesignSystemAndModel`・`LyricsBoundary` は、アカウント切替時の遅延応答破棄・収録曲の整列・お気に入りロールバック・配色/WCAG 輝度上限・レイアウト配分・歌詞の現在行/末尾境界判定を検証する。
+
+外部サーバー非依存の UI スモークテストは `MusicfinUITests/FunctionalSmokeUITests.swift`（`StubJellyfinServer.swift` 使用）に配置している。

@@ -22,10 +22,17 @@ struct LyricsFollowPolicyTests {
         expect(!canResume(active: nil, visible: [-1, 0, 1], synced: false), "untimed lyrics never follow playback")
 
         expect(blur(index: 0, active: nil) > 0, "initial prelude lyrics must be blurred")
+        expect(blur(index: 0, active: nil) < blur(index: 1, active: nil), "the first lyric must lead the prelude")
         expect(blur(index: 4, active: 4) == 0, "the followed current lyric must stay crisp")
         expect(
             blur(index: 3, active: 4) > blur(index: 5, active: 4), "past lyrics must be more blurred than future lyrics"
         )
+        expect(blur(index: 5, active: 4) > 0, "the next lyric must still step back from the current one")
+        expect(blur(index: 5, active: 4) < blur(index: 6, active: 4), "the next lyric must be the easiest to read")
+        expect(blur(index: 6, active: 4) < blur(index: 7, active: 4), "blur must grow with the distance ahead")
+        expect(blur(index: 7, active: 4) == blur(index: 8, active: 4), "distant lyrics must share the same blur")
+        expect(blur(index: 2, active: 4) > blur(index: 3, active: 4), "blur must grow with the distance behind")
+        expect(blur(index: 0, active: 4) == blur(index: 2, active: 4), "older lyrics must share the same blur")
         for index in 0...8 {
             expect(blur(index: index, active: 4, following: false) == 0, "manual reading must clear every lyric's blur")
             expect(blur(index: index, active: nil, synced: false) == 0, "untimed lyrics must remain crisp")
@@ -34,7 +41,7 @@ struct LyricsFollowPolicyTests {
                 "Reduce Transparency must clear decorative blur")
         }
         print(
-            "LyricsFollowPolicy: offscreen reading, visible reacquisition, touch/inertia, prelude and asymmetric blur passed"
+            "LyricsFollowPolicy: offscreen reading, visible reacquisition, touch/inertia, prelude and distance blur passed"
         )
     }
 

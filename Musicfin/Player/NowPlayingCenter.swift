@@ -1,6 +1,25 @@
 import MediaPlayer
 import UIKit
 
+/// 再生情報の書き込み先。端末全体で共有される実物に触れずに、書き込む内容を検証できるようにする。
+@MainActor
+protocol NowPlayingInfoStoring: AnyObject {
+    var nowPlayingInfo: [String: Any]? { get set }
+    var playbackState: MPNowPlayingPlaybackState { get set }
+}
+
+/// リモートコマンドの登録先。登録は、この型の実体が生きている間だけ有効とする。
+@MainActor
+protocol RemoteCommandRegistering: AnyObject {
+    func register(_ commands: NowPlayingCenter.Commands)
+}
+
+/// アートワークの取得先。URL が同じでも認証が違えば別の画像とみなすため、両方で同一性を決める。
+nonisolated struct ArtworkReference: Hashable, Sendable {
+    let url: URL
+    var authorization: String?
+}
+
 /// ロック画面・コントロールセンター・AirPods のリモコン操作との橋渡し。
 @MainActor
 final class NowPlayingCenter {
@@ -13,62 +32,42 @@ final class NowPlayingCenter {
         var seek: (TimeInterval) -> Void
     }
 
-    private let commands: Commands
-    private var client: JellyfinClient?
+    /// 曲の ID だけでは、アカウントや画像のタグが変わっても古い絵を使い続けてしまう。
+    private struct ArtworkKey: Equatable {
+        let itemID: String
+        let reference: ArtworkReference?
+    }
+
+    private let infoStore: any NowPlayingInfoStoring
+    /// 手放すとリモートコマンドの登録も外れるため、この型と同じ寿命で持ち続ける。
+    private let commandRegistrar: any RemoteCommandRegistering
+    private let artworkLoader: @Sendable (ArtworkReference) async -> UIImage?
+    private var artworkProvider: (@Sendable (MediaItem) -> ArtworkReference?)?
     private var artworkTask: Task<Void, Never>?
-    /// 同じ曲でアートワークを取り直さないための目印。
-    private var artworkItemID: String?
+    /// 同じアートワークを取り直さないための目印。
+    private var artworkKey: ArtworkKey?
 
-    init(commands: Commands) {
-        self.commands = commands
-        registerCommands()
+    /// 通信と画像の読み込みは外から受け取り、Jellyfin への依存なしに単体テストで組み立てられるようにする。
+    init(
+        commands: Commands,
+        infoStore: any NowPlayingInfoStoring = SystemNowPlayingInfoStore(),
+        commandRegistrar: any RemoteCommandRegistering = SystemRemoteCommandRegistrar(),
+        artworkLoader: @escaping @Sendable (ArtworkReference) async -> UIImage? = { _ in nil }
+    ) {
+        self.infoStore = infoStore
+        self.commandRegistrar = commandRegistrar
+        self.artworkLoader = artworkLoader
+        commandRegistrar.register(commands)
     }
 
-    func updateClient(_ client: JellyfinClient) {
-        self.client = client
+    /// 差し替えた結果は次の `update` から反映される。
+    func updateArtworkProvider(_ provider: (@Sendable (MediaItem) -> ArtworkReference?)?) {
+        artworkProvider = provider
     }
 
-    // MARK: - リモートコマンド
-
-    private func registerCommands() {
-        let center = MPRemoteCommandCenter.shared()
-
-        center.playCommand.addTarget { [weak self] _ in
-            MainActor.assumeIsolated { self?.commands.play() }
-            return .success
-        }
-        center.pauseCommand.addTarget { [weak self] _ in
-            MainActor.assumeIsolated { self?.commands.pause() }
-            return .success
-        }
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            MainActor.assumeIsolated { self?.commands.toggle() }
-            return .success
-        }
-        center.nextTrackCommand.addTarget { [weak self] _ in
-            MainActor.assumeIsolated { self?.commands.next() }
-            return .success
-        }
-        center.previousTrackCommand.addTarget { [weak self] _ in
-            MainActor.assumeIsolated { self?.commands.previous() }
-            return .success
-        }
-        center.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            MainActor.assumeIsolated { self?.commands.seek(event.positionTime) }
-            return .success
-        }
-
-        // 音楽アプリではスキップ（早送り）よりトラック送りを優先する。
-        center.skipForwardCommand.isEnabled = false
-        center.skipBackwardCommand.isEnabled = false
-        for command in [
-            center.playCommand, center.pauseCommand, center.togglePlayPauseCommand,
-            center.nextTrackCommand, center.previousTrackCommand,
-            center.changePlaybackPositionCommand,
-        ] {
-            command.isEnabled = true
-        }
+    /// 進行中のアートワーク取得が終わるまで待つ。書き戻しの有無をテストから確かめるために使う。
+    func waitForArtworkTask() async {
+        await artworkTask?.value
     }
 
     // MARK: - Now Playing 情報
@@ -92,49 +91,160 @@ final class NowPlayingCenter {
         if let track = item.indexNumber { info[MPMediaItemPropertyAlbumTrackNumber] = track }
         if let disc = item.parentIndexNumber { info[MPMediaItemPropertyDiscNumber] = disc }
 
-        // 既存のアートワークは引き継ぎ、曲が変わったときだけ取り直す。
-        if artworkItemID == item.id,
-            let existing = MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyArtwork]
-        {
+        // 既存のアートワークは引き継ぎ、曲か取得先が変わったときだけ取り直す。
+        let key = ArtworkKey(itemID: item.id, reference: artworkProvider?(item))
+        if artworkKey == key, let existing = infoStore.nowPlayingInfo?[MPMediaItemPropertyArtwork] {
             info[MPMediaItemPropertyArtwork] = existing
         }
 
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
+        infoStore.nowPlayingInfo = info
+        infoStore.playbackState = isPlaying ? .playing : .paused
 
-        if artworkItemID != item.id {
-            artworkItemID = item.id
-            loadArtwork(for: item)
+        if artworkKey != key {
+            artworkKey = key
+            loadArtwork(for: key)
         }
     }
 
-    /// 経過時間だけを差し替える軽量な更新。0.2 秒ごとに呼ばれるため辞書を作り直さない。
+    /// 経過時間だけを合わせ直す軽量な更新。再生中の進みは OS が補間するので、状態の変化やずれのときだけ呼ばれる。
     func updateElapsed(_ position: TimeInterval, isPlaying: Bool) {
-        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        guard var info = infoStore.nowPlayingInfo else { return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        infoStore.nowPlayingInfo = info
+        // 待ちからの復帰はこの更新だけで伝わるため、揃えないと一時停止の表示が残る。
+        infoStore.playbackState = isPlaying ? .playing : .paused
     }
 
     func clear() {
         artworkTask?.cancel()
-        artworkItemID = nil
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        MPNowPlayingInfoCenter.default().playbackState = .stopped
+        artworkKey = nil
+        infoStore.nowPlayingInfo = nil
+        infoStore.playbackState = .stopped
     }
 
-    private func loadArtwork(for item: MediaItem) {
+    private func loadArtwork(for key: ArtworkKey) {
         artworkTask?.cancel()
-        guard let client, let url = client.artworkURL(for: item, maxSize: 600) else { return }
+        guard let reference = key.reference else { return }
 
-        artworkTask = Task { [weak self] in
-            guard let image = await ArtworkLoader.shared.image(for: url) else { return }
-            guard !Task.isCancelled, self?.artworkItemID == item.id else { return }
+        artworkTask = Task { [weak self, artworkLoader] in
+            guard let image = await artworkLoader(reference) else { return }
+            guard let self, !Task.isCancelled, artworkKey == key else { return }
             // MediaPlayer はこのクロージャをバックグラウンドキューから呼ぶため、MainActor 隔離にしない。
             let artwork = MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
-            var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+            var info = infoStore.nowPlayingInfo ?? [:]
             info[MPMediaItemPropertyArtwork] = artwork
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            infoStore.nowPlayingInfo = info
         }
+    }
+}
+
+@MainActor
+final class SystemNowPlayingInfoStore: NowPlayingInfoStoring {
+    var nowPlayingInfo: [String: Any]? {
+        get { MPNowPlayingInfoCenter.default().nowPlayingInfo }
+        set { MPNowPlayingInfoCenter.default().nowPlayingInfo = newValue }
+    }
+
+    var playbackState: MPNowPlayingPlaybackState {
+        get { MPNowPlayingInfoCenter.default().playbackState }
+        set { MPNowPlayingInfoCenter.default().playbackState = newValue }
+    }
+}
+
+/// リモコン操作 1 種類分の受け口。
+///
+/// `MPRemoteCommandEvent` は外から作れず、実物の受け口へ操作を届ける手段もない。登録の中身を
+/// 検証できるよう、必要な値だけを受け取る形にして差し替えられるようにする。
+nonisolated protocol RemoteCommandSlot: AnyObject {
+    var isEnabled: Bool { get set }
+    /// 再生位置を持たない操作では `positionTime` が nil になる。戻り値は解除に使う。
+    func addHandler(_ handler: @escaping (_ positionTime: TimeInterval?) -> MPRemoteCommandHandlerStatus) -> Any
+    func removeTarget(_ target: Any?)
+}
+
+/// 受け口の一覧。
+///
+/// 名前を `MPRemoteCommandCenter` と揃えて実物をそのまま準拠させる。間に対応表を挟むと、
+/// その表の取り違えだけが検証から漏れてしまう。
+nonisolated protocol RemoteCommandSlots: AnyObject {
+    associatedtype Command: RemoteCommandSlot
+    associatedtype PositionCommand: RemoteCommandSlot
+    associatedtype SkipCommand: RemoteCommandSlot
+
+    var playCommand: Command { get }
+    var pauseCommand: Command { get }
+    var togglePlayPauseCommand: Command { get }
+    var nextTrackCommand: Command { get }
+    var previousTrackCommand: Command { get }
+    var changePlaybackPositionCommand: PositionCommand { get }
+    var skipForwardCommand: SkipCommand { get }
+    var skipBackwardCommand: SkipCommand { get }
+}
+
+nonisolated extension MPRemoteCommand: RemoteCommandSlot {
+    func addHandler(_ handler: @escaping (_ positionTime: TimeInterval?) -> MPRemoteCommandHandlerStatus) -> Any {
+        addTarget { event in handler((event as? MPChangePlaybackPositionCommandEvent)?.positionTime) }
+    }
+}
+
+nonisolated extension MPRemoteCommandCenter: RemoteCommandSlots {}
+
+/// `MPRemoteCommandCenter` への登録と解除を受け持つ。
+///
+/// 登録先はアプリ全体で 1 つしかなく、外さない限り積み重なる。再ログインで作り直されたときに
+/// 1 回の操作が二重に届かないよう、自分の寿命とともに解除する。
+@MainActor
+final class SystemRemoteCommandRegistrar: RemoteCommandRegistering {
+    private let center: any RemoteCommandSlots
+    private var cleanup = CleanupBox()
+
+    init(center: any RemoteCommandSlots = MPRemoteCommandCenter.shared()) {
+        self.center = center
+    }
+
+    func register(_ commands: NowPlayingCenter.Commands) {
+        // 同じ実体へ登録し直したときも重ならないよう、箱ごと替えて前の登録を外す。
+        cleanup = CleanupBox()
+
+        // 登録先が処理を持ち続けるため、`self` は捕捉しない。捕捉すると解除の機会が来なくなる。
+        add(to: center.playCommand) { _ in
+            MainActor.assumeIsolated { commands.play() }
+            return .success
+        }
+        add(to: center.pauseCommand) { _ in
+            MainActor.assumeIsolated { commands.pause() }
+            return .success
+        }
+        add(to: center.togglePlayPauseCommand) { _ in
+            MainActor.assumeIsolated { commands.toggle() }
+            return .success
+        }
+        add(to: center.nextTrackCommand) { _ in
+            MainActor.assumeIsolated { commands.next() }
+            return .success
+        }
+        add(to: center.previousTrackCommand) { _ in
+            MainActor.assumeIsolated { commands.previous() }
+            return .success
+        }
+        add(to: center.changePlaybackPositionCommand) { positionTime in
+            guard let positionTime else { return .commandFailed }
+            MainActor.assumeIsolated { commands.seek(positionTime) }
+            return .success
+        }
+
+        // 音楽アプリではスキップ（早送り）よりトラック送りを優先する。
+        center.skipForwardCommand.isEnabled = false
+        center.skipBackwardCommand.isEnabled = false
+    }
+
+    private func add(
+        to command: any RemoteCommandSlot,
+        handler: @escaping (_ positionTime: TimeInterval?) -> MPRemoteCommandHandlerStatus
+    ) {
+        let token = command.addHandler(handler)
+        cleanup.add { command.removeTarget(token) }
+        command.isEnabled = true
     }
 }

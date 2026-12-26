@@ -12,13 +12,12 @@ struct SearchView: View {
     @Environment(AlbumCatalog.self) private var catalog
     /// 上端の罫線を 1 物理画素で描くため（仕様 9 章）。
     @Environment(\.displayScale) private var displayScale
-    @State private var results: [MediaItem] = []
-    @State private var isSearching = false
-    @State private var errorMessage: String?
-    @State private var retryGeneration = 0
+    @State private var model = SearchModel()
+    @State private var genres: [GenreEntry]?
+    @State private var genreError: String?
 
-    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var tracks: [MediaItem] { results.filter { $0.type == .audio } }
+    private var term: String { SearchModel.term(for: query) }
+    private var tracks: [MediaItem] { model.results.filter { $0.type == .audio } }
     private var horizontalMargin: CGFloat {
         UIDevice.current.userInterfaceIdiom == .pad ? 34.5 : 20
     }
@@ -37,15 +36,12 @@ struct SearchView: View {
         .tabNavigationTitle(Text("検索"))
         .accessibilityIdentifier("search.root")
         .overlay { searchStatus }
-        .onChange(of: query) { _, _ in
-            // 古い語句の結果を新しい検索結果と誤認させないため、入力変更時に消す。
-            results = []
-            errorMessage = nil
-            isSearching = !term.isEmpty
+        .onChange(of: query) { _, value in model.queryChanged(value) }
+        // 画面を離れた検索は task のキャンセルで破棄する。
+        .task(id: [query, String(model.retryGeneration)]) {
+            await model.run(query: query) { auth.client }
         }
-        .task(id: [query, String(retryGeneration)]) { await search() }
-        .prefetchArtwork(results, size: SearchResultRow.artworkSize)
-        .prefetchArtwork(term.isEmpty ? catalog.items : [], size: 200)
+        .prefetchArtwork(model.results, size: SearchResultRow.artworkSize)
     }
 
     private var resultList: some View {
@@ -66,7 +62,7 @@ struct SearchView: View {
                 .listRowSeparator(.hidden)
 
             // 種別で分けず、サーバーが返した順のまま 1 つの一覧に混ぜる（仕様 9 章）。
-            ForEach(results) { item in
+            ForEach(model.results) { item in
                 resultRow(item)
                     // 画像 56 pt に上下 10 pt で行ピッチ 76 pt。
                     .listRowInsets(
@@ -86,8 +82,23 @@ struct SearchView: View {
                         $0[.trailing] + separatorTrailingInset
                     }
             }
+
+            if model.hasMore {
+                SearchPageFooter(
+                    failed: model.loadMoreError != nil, revision: model.cursor?.receivedCount ?? 0,
+                    isLoading: { model.isLoadingMore }, load: loadMore
+                )
+                .listRowSeparator(.hidden)
+            }
         }
         .listStyle(.plain)
+    }
+
+    private func loadMore() async {
+        await model.loadMore { term, cursor in
+            try await SearchModel.searchServer(term: term, cursor: cursor, client: auth.client)
+        }
+        if let message = model.loadMoreError { library.favoriteErrorMessage = message }
     }
 
     /// 入力前の画面。Apple Music の分類タイルに倣い、ジャンルを大きなタイルで並べる。
@@ -96,11 +107,11 @@ struct SearchView: View {
             let metrics = BrowseTileMetrics(width: geometry.size.width)
             ScrollView {
                 LazyVGrid(columns: metrics.gridItems, spacing: 12) {
-                    ForEach(Array(catalog.genres.enumerated()), id: \.element) { index, genre in
-                        NavigationLink {
-                            AlbumGridView(title: genre, albums: catalog.albums(in: genre))
-                        } label: {
-                            BrowseTile(title: genre, index: index, height: metrics.height)
+                    ForEach(Array((genres ?? []).enumerated()), id: \.element.id) { index, genre in
+                        NavigationLink(value: LibraryRoute.genre(name: genre.name, id: genre.genreID)) {
+                            BrowseTile(
+                                title: genre.name, index: index, height: metrics.height,
+                                artworkItem: catalog.albums(in: genre.name).first)
                         }
                         .buttonStyle(.plain)
                     }
@@ -111,14 +122,14 @@ struct SearchView: View {
                 .padding(.bottom, 16)
             }
             .overlay {
-                if catalog.genres.isEmpty {
-                    if catalog.isComplete {
+                if let genres {
+                    if genres.isEmpty {
                         ContentUnavailableView("ジャンルがありません", systemImage: "guitars")
-                    } else if let message = catalog.errorMessage {
-                        LoadErrorView(message: message) { await loadGenres() }
-                    } else {
-                        ProgressView()
                     }
+                } else if let genreError {
+                    LoadErrorView(message: genreError) { await loadGenres() }
+                } else {
+                    ProgressView()
                 }
             }
         }
@@ -126,8 +137,13 @@ struct SearchView: View {
     }
 
     private func loadGenres() async {
-        guard let client = auth.client else { return }
-        await catalog.loadAll { try await client.fetchAlbums(startIndex: $0) }
+        genreError = nil
+        do {
+            genres = try await GenreEntry.load(from: library, fallback: catalog)
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            genreError = error.localizedDescription
+        }
     }
 
     @ViewBuilder
@@ -137,47 +153,42 @@ struct SearchView: View {
             // 曲の行だけ行末に「…」を置く。遷移する行は「›」が付く（仕様 9 章）。
             HStack(spacing: 0) {
                 Button {
-                    if let index = tracks.firstIndex(where: { $0.id == item.id }) {
-                        player.play(items: tracks, startingAt: index)
-                    }
+                    play(item)
                 } label: {
-                    SearchResultRow(item: item, subtitle: subtitle(for: item))
+                    SearchResultRow(
+                        item: item, subtitle: subtitle(for: item),
+                        isCurrent: player.currentItem?.id == item.id, isPlaying: player.isPlaying)
                 }
                 .buttonStyle(.plain)
                 // 同名の曲が並ぶので、撮影テストは表示名ではなく item ID でこの行を選ぶ。
                 .accessibilityIdentifier(searchResultIdentifier(for: item))
 
-                RowMenu {
-                    Button {
-                        player.playNext([item])
-                    } label: {
-                        Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
-                    }
-                    Button {
-                        Task { await library.toggleFavorite(item) }
-                    } label: {
-                        Label(
-                            item.isFavorite ? "お気に入りから削除" : "お気に入りに追加",
-                            systemImage: item.isFavorite ? "heart.slash" : "heart"
-                        )
-                    }
-                }
+                RowMenu { TrackMenuItems(track: item) }
+                    .accessibilityIdentifier("search.menu.\(item.id)")
             }
+            .contextMenu { TrackMenuItems(track: item, onPlay: { play(item) }) }
         case .musicArtist:
-            NavigationLink {
-                ArtistDetailView(artist: item)
-            } label: {
+            MediaItemLink(item: item) {
                 SearchResultRow(item: item, subtitle: subtitle(for: item), isCircular: true)
             }
             .accessibilityIdentifier(searchResultIdentifier(for: item))
         default:
-            NavigationLink {
-                AlbumDetailView(album: item)
-            } label: {
+            MediaItemLink(item: item) {
                 SearchResultRow(item: item, subtitle: subtitle(for: item))
+            }
+            .contextMenu {
+                if item.type == .musicAlbum || item.type == .playlist {
+                    AlbumContextMenuItems(album: item)
+                }
             }
             .accessibilityIdentifier(searchResultIdentifier(for: item))
         }
+    }
+
+    /// 曲を選ぶと、結果に並ぶ曲だけを順番どおりに待ち行列へ積む。
+    private func play(_ item: MediaItem) {
+        guard let index = tracks.firstIndex(where: { $0.id == item.id }) else { return }
+        player.play(items: tracks, startingAt: index)
     }
 
     /// 表示名が同じ結果でも Jellyfin の実体を取り違えないよう、種別と item ID を識別子へ含める。
@@ -214,36 +225,18 @@ struct SearchView: View {
     @ViewBuilder
     private var searchStatus: some View {
         if !term.isEmpty {
-            if isSearching {
+            if model.isSearching {
                 ProgressView("検索中…")
-            } else if let errorMessage {
-                LoadErrorView(message: errorMessage) { retryGeneration += 1 }
-            } else if results.isEmpty {
+            } else if let errorMessage = model.errorMessage {
+                LoadErrorView(message: errorMessage) { model.retry() }
+                    // 再試行ボタンを個別の要素に残したまま、状態の帯を識別できるようにする。
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("search.error")
+            } else if model.results.isEmpty {
                 ContentUnavailableView.search(text: term)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("search.empty")
             }
-        }
-    }
-
-    private func search() async {
-        let requestedTerm = term
-        guard !requestedTerm.isEmpty else {
-            results = []
-            isSearching = false
-            return
-        }
-        isSearching = true
-        errorMessage = nil
-        defer { if !Task.isCancelled { isSearching = false } }
-        do {
-            // 入力のたびに通信せず、画面を離れた検索は task のキャンセルで破棄する。
-            try await Task.sleep(for: .milliseconds(300))
-            guard let client = auth.client else { throw JellyfinError.missingCredentials }
-            let found = try await client.search(term: requestedTerm).items
-            try Task.checkCancellation()
-            guard term == requestedTerm else { return }
-            results = found
-        } catch {
-            if !Task.isCancelled, term == requestedTerm { errorMessage = error.localizedDescription }
         }
     }
 }
@@ -259,6 +252,11 @@ private struct SearchResultRow: View {
     let subtitle: String
     /// アーティストだけは Apple 実機と同じく円で見せる（仕様 9 章）。
     var isCircular = false
+    /// この行が今の曲か。曲の行だけが渡す。
+    var isCurrent = false
+    var isPlaying = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: Self.titleSpacing) {
@@ -268,9 +266,22 @@ private struct SearchResultRow: View {
                 item: item, size: Self.artworkSize,
                 cornerRadius: isCircular ? Self.artworkSize / 2 : 4
             )
+            .overlay {
+                // 画像の明暗は曲ごとに違うので、黒い幕の上に白い棒を載せる。
+                if isCurrent {
+                    ZStack {
+                        Color.black.opacity(0.5)
+                        PlayingEqualizer(
+                            width: Self.artworkSize, isAnimating: isPlaying && !reduceMotion,
+                            style: AnyShapeStyle(.white))
+                    }
+                    .clipShape(.rect(cornerRadius: 4))
+                }
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.displayName)
                     .font(.subheadline)
+                    .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                     .lineLimit(1)
                 // 種別も補足も無いときは行を作らない。空の 2 行目は題名を上へずらすだけで何も伝えない。
                 if !subtitle.isEmpty {

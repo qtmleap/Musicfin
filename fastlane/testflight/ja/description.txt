@@ -7,4 +7,4 @@ Musicfin は Jellyfin サーバー上の音楽を iPhone / iPad で聴くため�
 - バックグラウンド再生、ロック画面・コントロールセンターからの操作
 - Quick Connect でのサインイン、ストリーミング品質の切り替え
 
-ご利用には Jellyfin Server 10.9 以上とそのアカウントが必要です。動作要件は iOS 26.0 以上です。
+ご利用には Jellyfin Server 10.9 以上とそのアカウントが必要です。動作要件は iOS 18.0 以上です。

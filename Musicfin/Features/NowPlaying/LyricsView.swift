@@ -1,82 +1,5 @@
 import SwiftUI
 
-// MARK: - 行送りの動き方
-
-/// 歌詞が次の行へ送られるときの動き方。**実機で見比べるための一時的な切り替え**で、
-/// どれが Apple Music に近いか決まったら 1 つだけ残して畳む（仕様 5.2 章）。
-/// 保存先を `Core/Settings/` に足さず `@AppStorage` にしているのは、
-/// 比較が済んだら消す設定を再生の設定と同じ器に混ぜないため。
-nonisolated enum LyricsScrollAnimation: String, CaseIterable, Identifiable {
-    /// 弾まない加減速。現行の挙動で、これを既定にする。
-    case easeInOut
-    /// ばねだが行き過ぎない。加減速との差は終わり際の詰まり方だけになる。
-    case smooth
-    /// preset が持つ 0.15 の弾みで、行き過ぎてから戻る。
-    case snappy
-    /// preset が持つ 0.3 の弾みで、はっきり行き過ぎる。
-    case bouncy
-
-    /// `@AppStorage` のキー。設定画面と歌詞本文の 2 か所から同じ値を読むので一つ置く。
-    static let storageKey = "lyrics.scroll.animation"
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .easeInOut: String(localized: "加減速")
-        case .smooth: String(localized: "弾まないばね")
-        case .snappy: String(localized: "小さく弾むばね")
-        case .bouncy: String(localized: "大きく弾むばね")
-        }
-    }
-
-    /// `extraBounce: 0` は「弾まない」ではなく「**preset 自身の弾みに上乗せしない**」の意味で、
-    /// `.snappy` は 0.15、`.bouncy` は 0.3 の弾みが残る。3 つのばねはそこだけが違う。
-    var animation: Animation {
-        switch self {
-        case .easeInOut: .easeInOut(duration: 0.3)
-        case .smooth: .smooth(duration: 0.3, extraBounce: 0)
-        case .snappy: .snappy(duration: 0.3, extraBounce: 0)
-        case .bouncy: .bouncy(duration: 0.3, extraBounce: 0)
-        }
-    }
-}
-
-/// 操作帯の判定に使う `ScrollView` の幾何（仕様 5.1 章 第 4 版）。
-/// 縦位置と器の大きさを**同じ観測で一緒に受け取る**ためだけの型で、両者の届く順序に
-/// 判定が左右されないようにする。**末尾の境界もここで出す**ので、内容の高さと差し込みも同じ観測に含める。
-private nonisolated struct LyricsScrollProbe: Equatable {
-    /// `contentInsets.top` を足して内容の先頭を 0 に揃えた縦位置。
-    var offset: CGFloat
-    var containerSize: CGSize
-    var contentHeight: CGFloat
-    /// 上下の差し込みの合計。器の高さから引くと、内容が実際に動ける幅が出る。
-    var verticalInsets: CGFloat
-
-    /// 末尾まで送り切った位置。`offset` がこれを超えている間は、ゴムで引き伸ばされているだけで
-    /// 内容の続きを見ている訳ではない。
-    var maximumOffset: CGFloat { max(0, contentHeight + verticalInsets - containerSize.height) }
-
-    /// 末尾の境界に張り付いているか。ここに居る間だけ、境界が動くと指を止めていても `judgedOffset` が動く。
-    var isAtBottomBoundary: Bool { offset >= maximumOffset }
-
-    /// 境界が動いたせいで判定に使う位置が動く回かどうか（仕様 5.1 章 第 5 版）。
-    /// **境界の内側を普通に読んでいる間は数え続ける。**そこでは `judgedOffset` が `offset` そのもので、
-    /// 文字サイズなどの更新で内容の高さが変わっても、実際の送りを途中で捨てずに済む。
-    static func boundaryMoved(from old: Self, to new: Self) -> Bool {
-        // 末尾で挟まれている回だけが危ない。入る直前と出た直後のどちらも拾えるよう両方を見る。
-        // 境界の比較には許容を入れない。小さな単調変化でも積もれば帯を出す量になるため、
-        // `CGFloat` が別の値になった回をその都度捨てて累積への入口を塞ぐ。
-        return old.maximumOffset != new.maximumOffset
-            && (old.isAtBottomBoundary || new.isAtBottomBoundary)
-    }
-
-    /// 判定に使う位置。**器の外へ出たぶんは境界へ張り付かせる**（仕様 5.1 章 第 5 版）。
-    /// 末尾で弾んで戻ってくる間はこの値が動かないので、戻りを「上へ送った」と読むことがなくなる。
-    /// 末尾から本当に指で戻せば境界の内側へ入るため、利用者の意思はそのまま残る。
-    var judgedOffset: CGFloat { min(max(offset, 0), maximumOffset) }
-}
-
 /// 読む位置を安定させるため、強調は文字の濃淡に留め、行の大きさを変えない。
 struct LyricsView: View {
     let track: MediaItem
@@ -92,39 +15,39 @@ struct LyricsView: View {
     var onControlsVisibilityChange: (Bool) -> Void = { _ in }
 
     @Environment(AuthStore.self) private var auth
-    @Environment(PlaybackEngine.self) private var player
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(PlaybackEngine.self) var player
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     /// ぼかしは読みやすさを落とす飾りなので、「透明度を下げる」設定では外す（仕様 5.2 章）。
     /// この設定を見るのはアプリ内でここだけだが、ぼかしを入れたのもここだけなので方針は揃っている。
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceTransparency) var reduceTransparency
     /// 行送りの動き方の比較設定（仕様 5.2 章）。決まったら 1 つだけ残して畳む。
-    @AppStorage(LyricsScrollAnimation.storageKey) private var scrollAnimation = LyricsScrollAnimation.easeInOut
+    @AppStorage(LyricsScrollAnimation.storageKey) var scrollAnimation = LyricsScrollAnimation.easeInOut
     /// 比較用の暫定値（仕様 5.2 章）。**Apple 実機の実測値ではない。**
     /// 固定値や `.custom` にせず `@ScaledMetric` に持たせるのは、Dynamic Type へ追従させるため。
-    @ScaledMetric(relativeTo: .title) private var lyricSize = 32.0
-    @ScaledMetric(relativeTo: .title) private var lyricSpacing = 12.0
+    @ScaledMetric(relativeTo: .title) var lyricSize = 32.0
+    @ScaledMetric(relativeTo: .title) var lyricSpacing = 12.0
     /// 現在行以外に掛けるぼかし（仕様 5.2 章）。**`docs/org/movie.mov` から測った値**で、
     /// 文字と一緒に伸びるよう `lyricSize` と同じ尺に載せる。測り方は仕様 5.2 章に書いた。
-    @ScaledMetric(relativeTo: .title) private var lyricBlur = 1.7
-    @State private var lines: [LyricLine] = []
+    @ScaledMetric(relativeTo: .title) var lyricBlur = 1.7
+    @State var lines: [LyricLine] = []
     @State private var isLoading = true
-    @State private var isFollowing = true
+    @State var isFollowing = true
     /// 初回の位置合わせを済ませたか。曲を読み直すまで一度だけ行う。
-    @State private var hasAligned = false
+    @State var hasAligned = false
     @State private var errorMessage: String?
     /// プログラムが動かしているスクロールの猶予。走っている間は操作帯の判定を丸ごと止める。
-    @State private var programmaticScroll: Task<Void, Never>?
-    @State private var scrollLag: LyricsRollMotion?
-    @State private var rollCompletion: Task<Void, Never>?
-    @State private var currentScrollOffset: CGFloat = 0
-    @State private var directAlignmentUntil: TimeInterval = 0
-    @State private var introPosition = ScrollPosition()
-    @State private var controlsScroll = LyricsControlsScroll()
+    @State var programmaticScroll: Task<Void, Never>?
+    @State var scrollLag: LyricsRollMotion?
+    @State var rollCompletion: Task<Void, Never>?
+    @State var currentScrollOffset: CGFloat = 0
+    @State var directAlignmentUntil: TimeInterval = 0
+    @State var introPosition = ScrollPosition()
+    @State var controlsScroll = LyricsControlsScroll()
     @GestureState private var isDraggingGesture = false
-    @State private var scrollPhase = ScrollPhase.idle
-    @State private var visibleLineIndices: Set<Int> = []
+    @State var scrollPhase = ScrollPhase.idle
+    @State var visibleLineIndices: Set<Int> = []
     /// いま操作帯を隠しているか。外へ渡すのはこの値が変わったときだけにする。
-    @State private var controlsHidden = false
+    @State var controlsHidden = false
     /// 指の送りと、それに続く惰性を判定しているか。通常の長い歌詞では惰性も送りとして数える。
     @State private var isJudgingScroll = false
     /// 指が画面上で実際に送っている間だけの印。通常の geometry は惰性も届くため分けて持つ。
@@ -135,39 +58,25 @@ struct LyricsView: View {
     /// 位置合わせのアニメーション 0.3 秒に余裕を足しただけの値で、**Apple 実機の実測値ではない**。
     /// `.animating` が `.idle` へ落ちた時点で解く手もあるが、「視差効果を減らす」設定では
     /// `withAnimation(nil)` になって `.animating` を経由しないので、段階ではなく時間で区切る。
-    private static let programmaticScrollGrace = Duration.milliseconds(450)
+    static let programmaticScrollGrace = Duration.milliseconds(450)
 
     /// 先頭と見なす幅。ぴったり 0 を要求すると、弾みで 1 pt 残っただけで戻らなくなる。
     private static let topSlack: CGFloat = 1
 
     /// 現在行を本文の上端寄りに置く（仕様 5.2 章）。`.top` ちょうどだと現在行が縁に貼り付いて窮屈で、
     /// 直前に歌った行も見えなくなる。1 行ぶんだけ上を覗かせる位置として 0.15 を採る。
-    private static let activeLineTopRatio: CGFloat = 0.15
-    private static let activeLineAnchor = UnitPoint(x: 0, y: activeLineTopRatio)
-    private static let introID = -1
+    static let activeLineTopRatio: CGFloat = 0.15
+    static let activeLineAnchor = UnitPoint(x: 0, y: activeLineTopRatio)
+    static let introID = -1
 
-    private var isSynced: Bool { lines.contains { $0.startSeconds != nil } }
-
-    /// 現在行は「再生位置以下で開始時刻が最大の行」（仕様 5.2 章）。
-    /// 以前の `lastIndex` は「配列の後ろほど新しい時刻」を前提にしていたが、
-    /// 並びは取得元の都合で、時刻順である保証がない。順序に寄りかからず最大値で選ぶ。
-    private func activeIndex(at time: TimeInterval) -> Int? {
-        var best: Int?
-        var bestStart = -TimeInterval.infinity
-        for (index, line) in lines.enumerated() {
-            guard let start = line.startSeconds, start <= time, start >= bestStart else { continue }
-            best = index
-            bestStart = start
-        }
-        return best
-    }
+    var isSynced: Bool { lines.contains { $0.startSeconds != nil } }
 
     /// 再生位置と現在行は **`body` の評価時にここで一度だけ読む**（仕様 5.2 章）。
     /// 各行のクロージャの中で `player.currentTime` を読むと、行の再評価が `body` の観測から外れて
     /// 更新の届き方が構成に左右される。強調・選択状態・追従へは、必ずこの同じ値を配る。
     var body: some View {
         let position = player.currentTime
-        let active = activeIndex(at: position)
+        let active = LyricsActiveLine.index(in: lines, at: position)
         return Group {
             // 初回の全行配置を上部の縮小と重ねず、配置済みの本文は操作中もそのまま保つ。
             if isLoading || (!isSettled && !hasAligned && !lines.isEmpty) {
@@ -317,7 +226,7 @@ struct LyricsView: View {
                 // **`isFollowing` が止めるのはスクロールだけ**（仕様 5.2 章）。過去の歌詞を手で読んでいる間も
                 // 現在行の算出と強調は続くので、ここの `guard` は `scroll` の手前にしか置かない。
                 .onChange(of: position) { previous, current in
-                    let previousIndex = activeIndex(at: previous)
+                    let previousIndex = LyricsActiveLine.index(in: lines, at: previous)
                     guard hasAligned, isSynced else { return }
                     guard isFollowing else {
                         reacquireFollowIfVisible(proxy: proxy)
@@ -358,173 +267,11 @@ struct LyricsView: View {
                     programmaticScroll?.cancel()
                     programmaticScroll = nil
                 }
+                .mask { edgeFade(viewportHeight: viewport.size.height) }
+                // 歌詞の外側へ重ね、押した指を本文の送りとして数えさせない。
+                .overlay(alignment: .bottomTrailing) { returnToCurrentButton(active: active, proxy: proxy) }
             }
         }
-    }
-
-    private func lyricsContent(active: Int?, viewportHeight: CGFloat, at time: TimeInterval) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // 操作帯の伸縮中に遅延配置の見積もりが変わると、位置補正が指の送りを押し戻す。
-            // 全行の高さを先に確定し、同じ接触のまま本文を送れるようにする。
-            VStack(alignment: .leading, spacing: lyricSpacing) {
-                // 時刻の無い歌詞では現在行が決まらない。全行を強調して「どれも現在行」に見せるより、
-                // 追従できない歌詞だと先に断る（仕様 5.2 章）。時刻は作らない。
-                if !isSynced {
-                    Text("この歌詞には時間情報がありません。再生に合わせた自動追従は行いません。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.bottom, 8)
-                }
-                if isSynced, active == nil {
-                    introIndicator.id(Self.introID)
-                }
-                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                    Group {
-                        if let start = line.startSeconds {
-                            Button {
-                                // 行タップは「ここへ飛ぶ」意思表示なので、追従を切ったままにしない。
-                                // タップでも指は触れるので `.tracking` で `isFollowing` が落ちており、
-                                // ここで戻さないと、画面外の飛び先は手動閲覧の保護に阻まれて位置が合わなくなる。
-                                cancelRoll()
-                                directAlignmentUntil = Date.now.timeIntervalSinceReferenceDate + 0.5
-                                isFollowing = true
-                                player.seek(to: start)
-                            } label: {
-                                lineText(line, index: index, activeIndex: active)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityHint("この行の再生位置へ移動")
-                            .accessibilityAddTraits(index == active ? .isSelected : [])
-                        } else {
-                            // 時刻が無ければ飛び先も無いので、押せる行にしない（仕様 5.2 章）。
-                            lineText(line, index: index, activeIndex: active)
-                        }
-                    }
-                    .offset(y: CGFloat(scrollLag?.compensation(for: index, at: time, reduceMotion: reduceMotion) ?? 0))
-                    .id(index)
-                    .accessibilityIdentifier("lyrics.line.\(index)")
-                }
-            }
-            .scrollTargetLayout()
-            // 先頭行にも同じ 0.15 の位置を渡せるだけのスクロール可能な余白を作る。
-            // 外側へ padding すると本文の見える上端まで下がるので、内容側だけを延ばす。
-            .padding(.top, max(0, viewportHeight - bottomExtension) * Self.activeLineTopRatio)
-            // 下の 24 pt は最終行が操作帯へ貼り付かないための余白なので残す。
-            .padding(.bottom, 24)
-            // 同じ画面の小アートワークや曲名と同じ左右 32 pt に載せる（仕様 5 章）。外側の 24 pt との差。
-            .padding(.horizontal, 8)
-        }
-    }
-
-    /// 壁時計だけの繰り返しでは停止やシークとずれるため、前奏は曲の時計に同期させる。
-    private var introIndicator: some View {
-        LyricsPreludeIndicator(
-            position: player.currentTime,
-            lyricStart: lines.compactMap(\.startSeconds).min() ?? 0,
-            isAdvancing: player.isPlaying && !player.isBuffering,
-            lyricSize: lyricSize)
-    }
-
-    private func setControlsHidden(_ hidden: Bool) {
-        guard controlsHidden != hidden else { return }
-        controlsHidden = hidden
-        onControlsVisibilityChange(hidden)
-    }
-
-    /// 時間だけで画面外の現在行へ戻さず、読む場所に現在行が入った事実から追従を取り直す。
-    private func reacquireFollowIfVisible(proxy: ScrollViewProxy) {
-        let active = activeIndex(at: player.currentTime)
-        guard hasAligned, !isFollowing,
-            LyricsFollowPolicy.canReacquire(
-                activeIndex: active, visibleIndices: visibleLineIndices, introID: Self.introID, isSynced: isSynced,
-                isUserScrolling: scrollPhase != .idle || controlsScroll.isDragging)
-        else { return }
-        isFollowing = true
-        scroll(to: active ?? Self.introID, proxy: proxy)
-    }
-
-    /// 全行で同じ大きさ・同じウェイトにする。現在行だけ大きくすると行高が変わり、
-    /// 追従のたびに前後の行が動いて読む位置を見失う（ファイル冒頭の方針・仕様 5.2 章）。
-    /// 濃淡は `.primary` / `.secondary` のまま。**濃さの係数は測れていないので足さない**が、
-    /// ぼかしだけは参照録画から逆算できたので入れてある（仕様 5.2 章）。
-    /// 段内に `lineSpacing` を足さないのも同じ理由で、項目間隔だけで間を作る。
-    private func lineText(_ line: LyricLine, index: Int, activeIndex: Int?) -> some View {
-        let active = index == activeIndex
-        return Text(line.text.isEmpty ? " " : line.text)
-            .font(.system(size: lyricSize, weight: .bold))
-            .foregroundStyle(active ? .primary : .secondary)
-            // ぼかすのは**文字だけ**。`.frame` と `.contentShape` より前に掛けることで、
-            // 押せる範囲と読み上げの範囲はぼかしても動かない。
-            .blur(radius: blurRadius(index: index, activeIndex: activeIndex))
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-            // 44 pt はタップ領域の下限。文字が大きくなれば行の高さはそちらに従って伸びる。
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(.rect)
-    }
-
-    /// ぼかすのは**自動で追い掛けている間の、現在行以外だけ**（仕様 5.2 章）。
-    /// 手で送っている間に外すのは、そのとき読みたいのは現在行ではなく指が止めた場所だから。
-    /// 前奏中は丸を現在の位置として示し、これから歌う行を同じぼかしで後ろへ退かせる。
-    private func blurRadius(index: Int, activeIndex: Int?) -> CGFloat {
-        lyricBlur
-            * LyricsFollowPolicy.blurMultiplier(
-                index: index, activeIndex: activeIndex, isSynced: isSynced, isFollowing: isFollowing,
-                reduceTransparency: reduceTransparency)
-    }
-
-    /// 位置合わせは**すべてここを通す**（仕様 5.1 章 第 4 版）。初回の位置合わせ・現在行の追従・
-    /// 可視行での追従復帰・行タップ後の合わせは、どれも利用者が送ったのではない移動なので、
-    /// 「プログラムが動かしている間は判定しない」を各呼び出し元ではなくこの 1 か所で立てる。
-    private func scroll(to index: Int, proxy: ScrollViewProxy, roll: Bool = false) {
-        if roll {
-            let now = Date.now.timeIntervalSinceReferenceDate
-            if scrollLag != nil {
-                scrollLag?.advance(to: index, at: now)
-            } else {
-                scrollLag = LyricsRollMotion(anchorIndex: index, offset: Double(currentScrollOffset), time: now)
-            }
-            // phase が変わらない短い送りでも待ちを残さない。通常は idle の後、最後の行が追いついたら解く。
-            finishRoll(after: .seconds(1))
-        } else {
-            cancelRoll()
-        }
-        programmaticScroll?.cancel()
-        programmaticScroll = Task {
-            try? await Task.sleep(for: Self.programmaticScrollGrace)
-            guard !Task.isCancelled else { return }
-            programmaticScroll = nil
-        }
-        // 動き方は比較設定から採る（仕様 5.2 章）。**「視差効果を減らす」設定が優先**で、
-        // そのときは設定の値にかかわらず補間しない。操作帯の出し入れと本文の伸縮は
-        // 状態切り替えと揃える別の動きなので、この設定の対象にしない。
-        withAnimation(reduceMotion ? nil : scrollAnimation.animation) {
-            if index == Self.introID {
-                // 前奏行の手前にある上余白も含めて元の位置へ戻すため、行IDではなく端へ合わせる。
-                introPosition.scrollTo(edge: .top)
-            } else {
-                introPosition.isPositionedByUser = true
-                proxy.scrollTo(index, anchor: Self.activeLineAnchor)
-            }
-        }
-    }
-
-    private func finishRoll(after delay: Duration) {
-        guard scrollLag != nil else { return }
-        rollCompletion?.cancel()
-        rollCompletion = Task {
-            try? await Task.sleep(for: delay)
-            guard !Task.isCancelled else { return }
-            scrollLag = nil
-            rollCompletion = nil
-        }
-    }
-
-    private func cancelRoll() {
-        rollCompletion?.cancel()
-        rollCompletion = nil
-        scrollLag = nil
     }
 
     private func load() async {
@@ -560,57 +307,6 @@ struct LyricsView: View {
         } catch {
             if !Task.isCancelled { errorMessage = error.localizedDescription }
         }
-    }
-}
-
-private struct LyricsPreludeIndicator: View {
-    let position: TimeInterval
-    let lyricStart: TimeInterval
-    let isAdvancing: Bool
-    let lyricSize: Double
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var sample: LyricsPreludeClock
-
-    init(position: TimeInterval, lyricStart: TimeInterval, isAdvancing: Bool, lyricSize: Double) {
-        self.position = position
-        self.lyricStart = lyricStart
-        self.isAdvancing = isAdvancing
-        self.lyricSize = lyricSize
-        _sample = State(initialValue: LyricsPreludeClock(position: position, sampledAt: .now))
-    }
-
-    var body: some View {
-        let scale = lyricSize / 32
-        let advancing = isAdvancing && scenePhase == .active
-        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !advancing || reduceMotion)) { context in
-            let time = advancing ? sample.presentationPosition(at: context.date, advancing: true) : position
-            let motion = LyricsPreludeMotion.at(position: time, lyricStart: lyricStart, reduceMotion: reduceMotion)
-            HStack(spacing: 8.3 * scale) {
-                ForEach(0..<3) { index in
-                    Circle().frame(width: 15 * scale, height: 15 * scale)
-                        .opacity(motion.dotOpacities[index])
-                }
-            }
-            .foregroundStyle(.primary)
-            .scaleEffect(CGFloat(motion.scale), anchor: .leading)
-            .opacity(motion.opacity)
-            // 拡縮が行高や後続の歌詞を動かさないよう、前奏の器は参照と同じ高さに保つ。
-            .frame(height: 70 * scale)
-            .offset(x: -4 * scale)
-        }
-        .onChange(of: position, initial: true) { _, value in
-            sample = LyricsPreludeClock(position: value, sampledAt: .now)
-        }
-        .onChange(of: isAdvancing) { _, _ in
-            sample = LyricsPreludeClock(position: position, sampledAt: .now)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("前奏")
-        .accessibilityIdentifier("lyrics.intro-placeholder")
-        .accessibilityAddTraits(.isSelected)
-        .allowsHitTesting(false)
     }
 }
 
