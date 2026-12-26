@@ -240,15 +240,20 @@ jobs:
         run: |
           set -euo pipefail
           # ランナーの端末名は固定できないので、折りたたみ端末を除いた iOS 26 の iPhone を優先し、無ければ最新の標準 iPhone を使う。
+          # 標準 iPhone が 1 台も無いランナーでは、折りたたみ端末しか無くても起動できるように最後の手段として使う。
           udid=$(xcrun simctl list devices available -j | jq -r '
-            [.devices | to_entries[]
+            def iphone: [.devices | to_entries[]
               | (.key | capture("SimRuntime\\.iOS-(?<major>[0-9]+)-(?<minor>[0-9]+)")) as $os
               | .value[]
               | select(.deviceTypeIdentifier | contains("SimDeviceType.iPhone"))
-              | select(.name | test("Duo|Fold"; "i") | not)
-              | {udid, name, major: ($os.major | tonumber), minor: ($os.minor | tonumber)}]
-            | sort_by([(if .major == 26 then 1 else 0 end), .major, .minor, (if (.name | test("Pro$")) then 1 else 0 end)])
-            | last | .udid // empty')
+              | {udid, name, major: ($os.major | tonumber), minor: ($os.minor | tonumber)}];
+            def pick: sort_by([
+                (if .major == 26 then 1 else 0 end), .major, .minor,
+                (if (.name | test("Pro$")) then 1 else 0 end)])
+              | last | .udid // empty;
+            iphone as $all
+            | (($all | map(select(.name | test("Duo|Fold"; "i") | not)) | pick) // "") as $standard
+            | if $standard != "" then $standard else ($all | pick) end')
           if [ -z "$udid" ]; then
             echo "::error::No available iPhone Simulator"
             exit 1

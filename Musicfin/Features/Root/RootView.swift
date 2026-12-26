@@ -234,10 +234,21 @@ struct RootView: View {
     var searchNavigation: some View {
         if usesTabShell {
             NavigationStack(path: $searchPath) {
-                SearchView(query: $searchQuery)
+                if #available(iOS 27, *) {
+                    // iOS 27 の検索タブは automatic 配置だと検索欄が NavigationBar に出ない。
+                    SearchView(query: $searchQuery)
+                        .searchable(
+                            text: $searchQuery,
+                            placement: .navigationBarDrawer(displayMode: .always),
+                            prompt: "曲、アルバム、アーティスト"
+                        )
+                        .appNavigationDestinations()
+                } else {
                     // 検索を TabView 全体に付けると、他のタブにも drawer とその空間が残る。
-                    .searchable(text: $searchQuery, prompt: "曲、アルバム、アーティスト")
-                    .appNavigationDestinations()
+                    SearchView(query: $searchQuery)
+                        .searchable(text: $searchQuery, prompt: "曲、アルバム、アーティスト")
+                        .appNavigationDestinations()
+                }
             }
         } else {
             // iPad の automatic placement は split detail で検索欄を toolbar から完全に隠すため、

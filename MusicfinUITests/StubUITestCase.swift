@@ -224,6 +224,8 @@ class StubUITestCase: XCTestCase {
             field.tap()
             dismissKeyboardTutorial()
             field.typeText(String(term.dropFirst(current.count)))
+            // 入力の反映が遅い環境では、打ち足す前に読んだ古い値のまま同じ語を重ねてしまう。
+            waitUntil("検索語が入力欄へ反映されなかった") { self.enteredText(of: field) != current }
         }
         XCTAssertEqual(enteredText(of: field), term, "検索語を入力できなかった")
     }
