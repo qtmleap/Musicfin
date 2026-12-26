@@ -34,8 +34,10 @@ struct PlaybackEngineTests {
         await leavesSteadyProgressToTheSystem()
         await correctsElapsedAfterDiscontinuities()
         await wrapsPreviousTrackWhenRepeatAll()
+        await editsQueue()
         print("PlaybackEngine: transitions, failures, loading, seeking, queue edits, interruptions and reports passed")
         print("PlaybackEngine: stream quality, remote commands and now playing updates passed")
+        print("PlaybackEngine: queue removal, reordering, shuffled order and duplicated entries passed")
     }
 
     static func tracks(_ ids: [String]) -> [MediaItem] {

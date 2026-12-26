@@ -6,6 +6,11 @@ import UIKit
 
 nonisolated extension ArtworkPalette.Components {
     var uiColor: UIColor { UIColor(red: red, green: green, blue: blue, alpha: 1) }
+
+    /// 2 色の中間。相対輝度は暗くした 2 色の明るいほうを超えないので、上限は混ぜても守られる。
+    func mixed(with other: Self) -> Self {
+        (self + other).scaled(by: 0.5)
+    }
 }
 
 // 配色の計算は UIKit 無しで検証できるよう `ArtworkPalette.swift` に置き、色への変換だけをここに残す。
@@ -81,7 +86,7 @@ struct ArtworkBackdrop<Content: View>: View {
 
     var body: some View {
         content(palette)
-            .modifier(ArtworkBackgroundModifier(stops: palette.stops, band: band))
+            .modifier(ArtworkBackgroundModifier(stops: palette.stops, anchors: palette.meshAnchors, band: band))
             // 同じ作品のまま画面の状態だけが変わったときは取り出し直さない（仕様 1.2 章）。
             .task(id: LoadKey(request: request, retry: retryGeneration)) { await load() }
             .onChange(of: scenePhase) { _, phase in
@@ -114,30 +119,75 @@ struct ArtworkBackdrop<Content: View>: View {
         if reduceMotion || inverts {
             palette = extracted
         } else {
-            withAnimation(.easeInOut(duration: 0.35)) { palette.stops = extracted.stops }
+            withAnimation(.easeInOut(duration: 0.35)) {
+                palette.stops = extracted.stops
+                palette.meshAnchors = extracted.meshAnchors
+            }
         }
     }
 }
 
-/// 背景の 3 点を `animatableData` に載せる。`LinearGradient` は値を差し替えても補間されないので、
+/// 背景の色を `animatableData` に載せる。グラデーションは値を差し替えても補間されないので、
 /// 補間を modifier 側に持たせて毎フレーム作り直す（仕様 1.2 章）。
 /// safe area を無視するのは背景だけで、本文には及ぼさない。タブバーは塗らず、下の色を Liquid Glass に拾わせる。
 private struct ArtworkBackgroundModifier: ViewModifier, Animatable {
     var stops: ArtworkPalette.Stops
+    var anchors: ArtworkPalette.MeshAnchors
     /// 停止点の数と位置は帯で違うので、形そのものを帯から引く（仕様 1.2 章）。
-    /// 補間に載るのは `stops` の 3 点だけなので、`animatableData` には入れない。
+    /// 曲送りで変わるのは色だけなので、`animatableData` には入れない。
     let band: ArtworkPalette.Band
 
-    var animatableData: ArtworkPalette.Stops {
-        get { stops }
-        set { stops = newValue }
+    /// 色のむらは飾りなので、「透明度を下げる」設定では単純な縦グラデーションへ戻す。
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    // 2 つを別々に補間すると、曲送りの途中で新旧の色が混ざった背景になる。
+    var animatableData: AnimatablePair<ArtworkPalette.Stops, ArtworkPalette.MeshAnchors> {
+        get { AnimatablePair(stops, anchors) }
+        set {
+            stops = newValue.first
+            anchors = newValue.second
+        }
     }
 
     func body(content: Content) -> some View {
-        content.background(
-            LinearGradient(stops: gradientStops, startPoint: .top, endPoint: .bottom),
-            ignoresSafeAreaEdges: .all
-        )
+        content.background { backdrop.ignoresSafeArea() }
+    }
+
+    @ViewBuilder
+    private var backdrop: some View {
+        if band == .player, !reduceTransparency {
+            MeshGradient(
+                width: 3, height: 3, points: Self.meshPoints, colors: meshColors, smoothsColors: true
+            )
+            // 色の滑らかな補間は両端の値を少し越えることがあるので、文字と操作が載る上下を幕で抑える。
+            .overlay(Self.contrastScrim)
+        } else {
+            LinearGradient(stops: gradientStops, startPoint: .top, endPoint: .bottom)
+        }
+    }
+
+    /// 中の点を格子からずらし、色の境目が縦横の帯に見えないようにする。
+    private static let meshPoints: [SIMD2<Float>] = [
+        [0, 0], [0.55, 0], [1, 0],
+        [0, 0.45], [0.42, 0.4], [1, 0.52],
+        [0, 1], [0.48, 1], [1, 1],
+    ]
+
+    private static let contrastScrim = LinearGradient(
+        stops: [
+            Gradient.Stop(color: .black.opacity(0.14), location: 0),
+            Gradient.Stop(color: .black.opacity(0.08), location: 0.5),
+            Gradient.Stop(color: .black.opacity(0.28), location: 1),
+        ],
+        startPoint: .top, endPoint: .bottom)
+
+    /// 代表色を左上に、残りの色を右側へ置き、操作が並ぶ下端へ向けて沈める。
+    private var meshColors: [Color] {
+        [
+            anchors.primary, anchors.primary.mixed(with: anchors.secondary), anchors.secondary,
+            anchors.primary.mixed(with: anchors.tertiary), anchors.primary, anchors.tertiary,
+            anchors.deep, anchors.deep.mixed(with: anchors.tertiary), anchors.deep,
+        ].map { Color($0.uiColor) }
     }
 
     /// 両端は補間済みの `top` / `bottom` をそのまま使い、途中の点だけ基準色から作る。

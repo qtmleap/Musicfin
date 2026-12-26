@@ -20,11 +20,20 @@ private nonisolated func isClose(_ color: ArtworkPalette.Components, _ red: Doub
 
 /// 単色の画像。取り出し結果が画素の混ざり方に左右されないようにする。
 private nonisolated func solid(_ red: Double, _ green: Double, _ blue: Double, alpha: Double = 1) -> CGImage {
+    stripes([(8, CGColor(srgbRed: red, green: green, blue: blue, alpha: alpha))])
+}
+
+/// 指定した幅の色を左から並べた画像。幅の合計は 8 にする。
+private nonisolated func stripes(_ colors: [(width: Int, color: CGColor)]) -> CGImage {
     let context = CGContext(
         data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
         space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-    context.setFillColor(CGColor(srgbRed: red, green: green, blue: blue, alpha: alpha))
-    context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+    var x = 0
+    for (width, color) in colors {
+        context.setFillColor(color)
+        context.fill(CGRect(x: x, y: 0, width: width, height: 8))
+        x += width
+    }
     return context.makeImage()!
 }
 
@@ -43,6 +52,7 @@ private nonisolated func item(
 struct DesignSystemAndModelTests {
     static func main() async throws {
         await extractsPalette()
+        await extractsMeshAnchors()
         composesColors()
         sortsAndFiltersLibrary()
         classifiesReleases()
@@ -86,6 +96,52 @@ struct DesignSystemAndModelTests {
         let player = await ArtworkPalette.extract(from: solid(0.8, 0.8, 0.1), band: .player)
         expect(!player.prefersDarkForeground && isClose(player.stops.middle, 0.36, 0.36, 0.281))
         expect(player.stops.bottom == player.stops.middle.scaled(by: 0.475))
+    }
+
+    private static func extractsMeshAnchors() async {
+        func anchors(_ image: CGImage) async -> ArtworkPalette.MeshAnchors {
+            await ArtworkPalette.extract(from: image, band: .player).meshAnchors
+        }
+        func color(_ red: Double, _ green: Double, _ blue: Double) -> CGColor {
+            CGColor(srgbRed: red, green: green, blue: blue, alpha: 1)
+        }
+
+        // 面積の広い順に、赤・青・緑がそのまま 3 色へ割り当たる。
+        let mixed = await anchors(
+            stripes([(4, color(0.8, 0.1, 0.1)), (3, color(0.1, 0.1, 0.8)), (1, color(0.1, 0.8, 0.1))]))
+        expect(mixed.primary.red > mixed.primary.blue && isClose(mixed.primary.green, mixed.primary.blue))
+        expect(mixed.secondary.blue > mixed.secondary.red && mixed.secondary.blue > mixed.secondary.green)
+        expect(mixed.tertiary.green > mixed.tertiary.red && mixed.tertiary.green > mixed.tertiary.blue)
+        expect(mixed.deep.relativeLuminance < mixed.primary.relativeLuminance)
+
+        // 1 色だけなら両隣の色相（橙と赤紫）で補い、灰色なら色を作らない。
+        let red = await anchors(solid(0.8, 0.1, 0.1))
+        expect(red.secondary.green > red.secondary.blue && red.tertiary.blue > red.tertiary.green, "\(red)")
+        let gray = await anchors(solid(0.5, 0.5, 0.5))
+        for anchor in [gray.primary, gray.secondary, gray.tertiary, gray.deep] {
+            expect(anchor.red == anchor.green && anchor.green == anchor.blue, "\(anchor)")
+        }
+
+        // どのジャケットでも、白い文字との比が 7.2 対 1 を割らない。
+        let levels = [0.0, 0.25, 0.5, 0.75, 1.0]
+        for red in levels {
+            for green in levels {
+                for blue in levels {
+                    let mesh = await anchors(solid(red, green, blue))
+                    for anchor in [mesh.primary, mesh.secondary, mesh.tertiary, mesh.deep] {
+                        expect(anchor.relativeLuminance <= 0.096, "\(red) \(green) \(blue): \(anchor)")
+                        expect(1.05 / (anchor.relativeLuminance + 0.05) >= 7.2)
+                        expect(max(anchor.red, anchor.green, anchor.blue) >= 0.2, "the mesh must not go black")
+                    }
+                }
+            }
+        }
+
+        expect(mixed + .zero == mixed && mixed - mixed == .zero)
+        var doubled = mixed
+        doubled.scale(by: 2)
+        expect(doubled == mixed + mixed)
+        expect(isClose(doubled.magnitudeSquared, mixed.magnitudeSquared * 4))
     }
 
     private static func composesColors() {
@@ -223,6 +279,8 @@ struct DesignSystemAndModelTests {
         expect(both.count == 2 && both[0].hasSuffix("年") && both[1].contains("12"), "\(both)")
         expect(!item("x", year: 2023).albumSubtitle.contains("·"))
         expect(item("x").albumSubtitle.isEmpty)
+        let oldRelease = item("x", year: 1975).albumSubtitle
+        expect(oldRelease.hasPrefix("1975"), "year must not be grouped: \(oldRelease)")
     }
 
     private static func decodesModels() throws {

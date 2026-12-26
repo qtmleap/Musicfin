@@ -9,8 +9,9 @@ struct NowPlayingView: View {
     typealias ContentMode = DisplayMode
 
     @Environment(AuthStore.self) private var auth
-    @Environment(LibraryStore.self) private var library
+    @Environment(LibraryStore.self) var library
     @Environment(PlaybackEngine.self) var player
+    @Environment(\.appNavigate) var appNavigate
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @ScaledMetric(relativeTo: .title2) var minimumTitleHeight = 76.0
     @ScaledMetric(relativeTo: .caption) var minimumSeekHeight = 64.0
@@ -41,6 +42,14 @@ struct NowPlayingView: View {
     /// キュー内の `MediaItem` はお気に入りの変更を追わないので、サーバーの確定値をここに持つ。
     @State var favoriteTrack: MediaItem?
     @State var isUpdatingFavorite = false
+    @State var showsTrackInfo = false
+    /// 曲の情報から選んだ行き先。シートが閉じ切る前にプレイヤーも閉じると、UIKit の提示ではシートだけが
+    /// 閉じてプレイヤーが残るので、閉じ終わるまで預かる。
+    @State private var pendingNavigation: AppNavigationTarget?
+    /// 再生状態やお気に入りの値そのものを触覚の合図にすると、曲送りや中断でも震え、下に残る
+    /// ミニプレイヤーとも二重になる。押した回数だけを数える。
+    @State var playPauseFeedback = 0
+    @State var favoriteFeedback = 0
 
     /// 提示領域の上端からアートワークまで 35 pt（仕様 4 章）。
     /// もとは自前のグラバー（上余白 10 ＋ 高さ 5）の下端から 20 という組み立てだったが、
@@ -95,8 +104,10 @@ struct NowPlayingView: View {
     var body: some View {
         GeometryReader { geometry in
             ArtworkBackdrop(item: player.currentItem, band: .player, artworkSize: Self.paletteArtworkSize) { palette in
-                if geometry.size.width >= 900 {
+                if geometry.size.width >= 900, geometry.size.width > geometry.size.height {
                     wideContent(palette: palette, size: geometry.size)
+                } else if geometry.size.width >= 600, geometry.size.height >= geometry.size.width {
+                    padPortraitContent(palette: palette, size: geometry.size)
                 } else {
                     let artworkSide = geometry.size.width - 48
                     let layout = PlayerLayout(
@@ -130,7 +141,7 @@ struct NowPlayingView: View {
         }
         // 再生とお気に入りの失敗は開いている画面で伝える。iPad は上端の閉じる帯を塞がないように下げる。
         .modifier(
-            FavoriteErrorToast(topPadding: UIDevice.current.userInterfaceIdiom == .pad ? 48 : 8) {
+            AppToastModifier(topPadding: UIDevice.current.userInterfaceIdiom == .pad ? 48 : 8) {
                 if let error = player.playbackError {
                     PlaybackErrorBanner(
                         message: error.message,
@@ -148,6 +159,15 @@ struct NowPlayingView: View {
         .environment(\.colorScheme, .dark)
         // sheet はタブの tint を引き継がないので、ここで改めてピンクに揃える。
         .tint(.pink)
+        // 上の暗い環境の外で出し、シートの地と文字の明暗はシート自身に決めさせる。
+        .sheet(isPresented: $showsTrackInfo, onDismiss: openPendingNavigation) {
+            if let track = player.currentItem {
+                NowPlayingTrackInfoSheet(track: track) { target in
+                    pendingNavigation = target
+                    showsTrackInfo = false
+                }
+            }
+        }
         // 閉じるボタンは置かない方針（仕様 4 章）なので、下スワイプの届かない VoiceOver へ
         // エスケープ操作だけは自前で用意する（仕様 4.1 章）。
         .accessibilityAction(.escape) { close() }
@@ -214,6 +234,12 @@ struct NowPlayingView: View {
             guard transitionGeneration == generation, mode == next else { return }
             isTopTransitioning = false
         }
+    }
+
+    private func openPendingNavigation() {
+        guard let target = pendingNavigation else { return }
+        pendingNavigation = nil
+        appNavigate(target)
     }
 
     func toggleFavorite() async {

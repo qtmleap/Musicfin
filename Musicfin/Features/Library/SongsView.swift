@@ -10,7 +10,7 @@ struct SongsView: View {
     @State private var search = ServerTrackSearch()
     @State private var searchError: String?
     @State private var searchAttempt = 0
-    @State private var isPreparing = false
+    @State private var preparingAction: TrackListActions.Action?
     /// 行から始めた再生の続きの取得。
     @State private var continuation: Task<Void, Never>?
 
@@ -33,11 +33,9 @@ struct SongsView: View {
         }
         .background(AppBackdrop())
         .prefetchArtwork(library.tracks, size: 48)
-        .navigationTitle("曲")
-        // 一覧の画面名は左寄せの largeTitle（仕様 1.1 章）。中央インラインにはしない。
-        .navigationBarTitleDisplayMode(.large)
+        // 一覧の画面名は左寄せの大見出し（仕様 1.1 章）。中央インラインにはしない。
+        .libraryChildNavigationTitle(Text("曲"))
         .librarySearchable(text: $query, prompt: "検索", horizontalMargin: horizontalMargin)
-        .libraryNavigationMargins(horizontalMargin)
         .overlay { status(hasMatches: !tracks.isEmpty) }
         .task { await library.loadTracks() }
         .serverSearch(
@@ -56,9 +54,10 @@ struct SongsView: View {
                 TrackListActions(
                     play: { playAll(tracks, shuffled: false) },
                     shuffle: { playAll(tracks, shuffled: true) },
-                    listInsets: horizontalMargin
+                    listInsets: horizontalMargin,
+                    preparing: preparingAction
                 )
-                .disabled(tracks.isEmpty || isPreparing)
+                .disabled(tracks.isEmpty)
             }
 
             ForEach(sections, id: \.key) { section in
@@ -158,9 +157,9 @@ struct SongsView: View {
             return
         }
         let token = player.beginAsyncPlaybackRequest()
-        isPreparing = true
+        preparingAction = shuffled ? .shuffle : .play
         Task {
-            defer { isPreparing = false }
+            defer { preparingAction = nil }
             // 読み込み済みの分は先頭のページでしかないので、サーバーの全曲を対象にする。
             var fetched: [MediaItem] = []
             var failure: String?
@@ -214,7 +213,6 @@ private struct SongListRow: View {
     let horizontalMargin: CGFloat
     let play: () -> Void
 
-    @Environment(LibraryStore.self) private var library
     @Environment(PlaybackEngine.self) private var player
 
     var body: some View {
@@ -224,28 +222,14 @@ private struct SongListRow: View {
             } label: {
                 TrackRow(
                     track: track, showsArtwork: true, artworkSize: 48,
-                    isCurrent: player.currentItem?.id == track.id
+                    isCurrent: player.currentItem?.id == track.id, isPlaying: player.isPlaying
                 )
             }
             .buttonStyle(.plain)
 
-            RowMenu {
-                Button {
-                    player.playNext([track])
-                } label: {
-                    Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
-                }
-                Button {
-                    Task { await library.toggleFavorite(track) }
-                } label: {
-                    // 検索結果の写しは切り替えで書き換わらないので、ストアに今の値を聞く。
-                    Label(
-                        library.isFavorite(for: track) ? "お気に入りから削除" : "お気に入りに追加",
-                        systemImage: library.isFavorite(for: track) ? "heart.slash" : "heart"
-                    )
-                }
-            }
+            RowMenu { TrackMenuItems(track: track) }
         }
+        .contextMenu { TrackMenuItems(track: track, onPlay: play) }
         // 画像 48 pt に上下 4 pt で行送り 56 pt。画像どうしの間隔が Apple 実機の 8 pt になる。
         .listRowInsets(
             EdgeInsets(

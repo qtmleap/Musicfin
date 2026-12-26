@@ -16,6 +16,8 @@ struct MiniPlayerView: View {
     let onOpenPlayer: (NowPlayingView.DisplayMode) -> Void
 
     @Environment(PlaybackEngine.self) private var player
+    /// 再生状態を合図にすると、上に重なったフルプレイヤーの操作でもここが震えるので、押した回数を数える。
+    @State private var playPauseFeedback = 0
 
     var body: some View {
         if let track = player.currentItem {
@@ -72,6 +74,8 @@ struct MiniPlayerView: View {
                 .accessibilityIdentifier("miniplayer.queue")
         }
         .foregroundStyle(Color.primary)
+        .sensoryFeedback(.selection, trigger: player.isShuffled)
+        .sensoryFeedback(.selection, trigger: player.repeatMode)
         .padding(.horizontal, 12)
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .global)
@@ -185,6 +189,7 @@ struct MiniPlayerView: View {
 
     private var playPauseButton: some View {
         Button {
+            playPauseFeedback += 1
             player.toggle()
         } label: {
             // 塗り円は付けない（仕様 3 章）。記号の高さが約 18 pt になる字送りを選ぶ。
@@ -196,39 +201,19 @@ struct MiniPlayerView: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .sensoryFeedback(.impact(flexibility: .soft), trigger: playPauseFeedback)
         .accessibilityIdentifier("miniplayer.play-pause")
         .accessibilityLabel(player.isPlaying ? String(localized: "一時停止") : String(localized: "再生"))
     }
 }
 
-/// 今の曲への操作。お気に入りの状態を読むのは iPad の帯だけなので、環境の依存ごとここへ分ける。
+/// 今の曲への操作。iPad の帯だけが使うので、環境の依存ごとここへ分ける。
 private struct MiniPlayerTrackMenu: View {
     let track: MediaItem
 
-    @Environment(PlaybackEngine.self) private var player
-    @Environment(LibraryStore.self) private var library
-
     var body: some View {
-        let isFavorite = library.isFavorite(for: track)
         Menu {
-            Button {
-                player.playNext([track])
-            } label: {
-                Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
-            }
-            Button {
-                player.appendToQueue([track])
-            } label: {
-                Label("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward")
-            }
-            Button {
-                Task { await library.toggleFavorite(track) }
-            } label: {
-                Label(
-                    isFavorite ? "お気に入りから削除" : "お気に入りに追加",
-                    systemImage: isFavorite ? "heart.slash" : "heart"
-                )
-            }
+            TrackMenuItems(track: track)
         } label: {
             Image(systemName: "ellipsis")
                 .foregroundStyle(Color.primary)

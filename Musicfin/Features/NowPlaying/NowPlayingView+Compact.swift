@@ -122,13 +122,16 @@ extension NowPlayingView {
             artworkSlot(bigSide: bigSide)
             songTitle(compact: mode != .artwork)
             songArtist(compact: mode != .artwork)
-            favoriteButton
+            titleActionButtons
         }
         .frame(height: layout.media + layout.title)
+        // 大画像はこの枠の幅いっぱいなので、影が左右で切り落とされないよう外側の余白まで切り抜きを広げる。
+        .padding(.horizontal, Self.shadowClipMargin)
         // 切り抜きは**下だけ `detailExtra` ぶん広げる**（仕様 5.1 章 第 4 版）。`.clipped()` のままだと
         // 伸ばした本文がこの枠の下端で切り落とされ、帯を隠しても読める行が増えない。
-        // 上と左右を広げないのは、縮んでいく画像がこの境界の外へ出ないようにするため。
+        // 上を広げないのは、縮んでいく画像がこの境界の外へ出ないようにするため。
         .clipShape(BottomExtendedRect(extra: detailExtra))
+        .padding(.horizontal, -Self.shadowClipMargin)
         // **切り抜きは当たり判定を決めない。**`.clipped()` も `.clipShape` も形を描くだけなので、
         // これを付けないと伸ばした領域でスクロールも行タップも効かない。切り抜きと同じ形にする。
         .contentShape(.interaction, BottomExtendedRect(extra: detailExtra))
@@ -138,6 +141,9 @@ extension NowPlayingView {
         // 本文の高さ・切り抜き・当たり判定は**即時に**変える。補間するのは帯だけにする。
     }
 
+    /// 外側の左右余白と同じ値。これより広げても画面の外になる。
+    private static let shadowClipMargin: CGFloat = 24
+
     /// アートワーク。**大きさも角丸も同じ View の上で変える**ので、状態を切り替えても
     /// 画像の読み込みやプレースホルダーからのフェードは起き直らない（仕様 5.1 章）。
     /// 一辺はレイアウトが提示した枠から読む。ここで状態を見て決めると、補間の途中の値を取れない。
@@ -146,7 +152,8 @@ extension NowPlayingView {
         // 下部の 3 ボタンが画面外にあるので、この見出しの画像だけがアートワーク状態へ戻る道になる。
         // 状態によって `Button` を付け外しすると identity が変わり、補間の途中で画像が作り直される。
         // アートワーク状態では同じ状態への切り替えになり、`switchMode(to:)` が何もしない。
-        Button {
+        let shadow = artworkShadow
+        return Button {
             switchMode(to: .artwork)
         } label: {
             GeometryReader { proxy in
@@ -157,6 +164,10 @@ extension NowPlayingView {
                     cornerRadius: Self.artworkCornerRadius(forSide: side, bigSide: bigSide),
                     // 縮小中の解像度切り替えと画像差し替えを避け、同じ画像の配置だけを補間する。
                     requestSize: bigSide
+                )
+                // 影は大画像だけに付け、見出しの小画像と未再生の枠は平らなままにする。
+                .shadow(
+                    color: .black.opacity(shadow.opacity), radius: shadow.radius, y: shadow.y
                 )
             }
         }
@@ -170,7 +181,12 @@ extension NowPlayingView {
         // 曲名との縦位置だけがずれる。
         .scaleEffect(reduceMotion || player.isPlaying || mode != .artwork ? 1 : pausedScale)
         .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.2), value: player.isPlaying)
-        // 影は無彩色に替えるのではなく付けない。画像そのものを見せる（仕様 1.1 章）。
+    }
+
+    /// 再生中は浮かせ、止まると地へ近づける。拡大縮小と同じ合図を影でも揃える。
+    private var artworkShadow: (opacity: Double, radius: CGFloat, y: CGFloat) {
+        guard mode == .artwork, player.currentItem != nil else { return (0, 0, 0) }
+        return player.isPlaying ? (0.42, 28, 16) : (0.22, 12, 6)
     }
 
     /// 小画像は既存の 8 pt、大画像は参照の輪郭を測った 10 pt とし、遷移の途中だけ両端を補間する。

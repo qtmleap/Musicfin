@@ -3,23 +3,46 @@ import SwiftUI
 extension RootView {
     @ViewBuilder
     var phoneTabs: some View {
-        if #available(iOS 26, *) {
+        // OS の版だけで分け、再生の有無では分けない。`TabView` の外で分けると作り直しになり、
+        // 再生を始めた瞬間に各タブの経路とスクロール位置が消える。
+        if #available(iOS 26.1, *) {
+            phoneTabView
+                .tabBarMinimizeBehavior(.onScrollDown)
+                // 中身を空にするだけではガラスの帯が残るので、帯そのものを出さない。
+                .tabViewBottomAccessory(isEnabled: showsMiniPlayer) { accessoryMiniPlayer }
+        } else if #available(iOS 26, *) {
             phoneTabView
                 .tabBarMinimizeBehavior(.onScrollDown)
                 .tabViewBottomAccessory {
-                    if showsMiniPlayer {
-                        TabAccessoryMiniPlayerView(
-                            onFrameChange: { miniPlayerSource.rect = $0 },
-                            // accessory の中はガラスが明暗を切り替えることがあるので、外の値を渡す。
-                            appColorScheme: colorScheme,
-                            onOpenPlayer: openPlayer
-                        )
-                        .background { PlayerZoomSource(source: miniPlayerSource) }
-                    }
+                    // 26.0 には帯を消す手段が無い。空のガラスは壊れて見えるので、停止中と分かる中身を置く。
+                    if showsMiniPlayer { accessoryMiniPlayer } else { idleAccessory }
                 }
         } else {
             phoneTabView
         }
+    }
+
+    @available(iOS 26, *)
+    private var accessoryMiniPlayer: some View {
+        TabAccessoryMiniPlayerView(
+            onFrameChange: { miniPlayerSource.rect = $0 },
+            // accessory の中はガラスが明暗を切り替えることがあるので、外の値を渡す。
+            appColorScheme: colorScheme,
+            onOpenPlayer: openPlayer
+        )
+        .background { PlayerZoomSource(source: miniPlayerSource) }
+    }
+
+    /// 開く先の曲が無いので、押せる見た目にしない。
+    private var idleAccessory: some View {
+        Label("再生していません", systemImage: "music.note")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("miniplayer.idle")
     }
 
     private var phoneTabView: some View {
@@ -29,15 +52,12 @@ extension RootView {
             }
             Tab("新着", systemImage: "square.grid.2x2", value: .new) {
                 legacyMiniPlayerInset(for: .new) {
-                    NavigationStack {
-                        AlbumGridView(
-                            title: String(localized: "新着"), albums: library.recentlyAdded, isTabRoot: true)
-                    }
+                    NavigationStack(path: $newPath) { NewView().appNavigationDestinations() }
                 }
             }
             Tab("ラジオ", systemImage: "dot.radiowaves.left.and.right", value: .radio) {
                 legacyMiniPlayerInset(for: .radio) {
-                    NavigationStack { RadioView() }
+                    NavigationStack(path: $radioPath) { RadioView().appNavigationDestinations() }
                 }
             }
             Tab("ライブラリ", systemImage: "square.stack", value: .library) {

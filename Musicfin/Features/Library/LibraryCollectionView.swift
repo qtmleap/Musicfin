@@ -32,13 +32,7 @@ struct LibraryCollectionView: View {
         let firstID = visibleItems.first?.id
 
         List(visibleItems) { item in
-            NavigationLink {
-                if kind == .artists {
-                    ArtistDetailView(artist: item)
-                } else {
-                    AlbumDetailView(album: item)
-                }
-            } label: {
+            MediaItemLink(item: item) {
                 if kind == .artists {
                     ArtistRow(artist: item)
                 } else {
@@ -71,11 +65,9 @@ struct LibraryCollectionView: View {
         .scrollContentBackground(.hidden)
         .background(AppBackdrop())
         .prefetchArtwork(source, size: 64)
-        .navigationTitle(title)
-        // 一覧の画面名は左寄せの largeTitle（仕様 1.1 章）。中央インラインにはしない。
-        .navigationBarTitleDisplayMode(.large)
+        // 一覧の画面名は左寄せの大見出し（仕様 1.1 章）。中央インラインにはしない。
+        .libraryChildNavigationTitle(Text(title))
         .librarySearchable(text: $query, prompt: "検索", horizontalMargin: horizontalMargin)
-        .libraryNavigationMargins(horizontalMargin)
         .overlay {
             if isLoading, source.isEmpty {
                 ProgressView()

@@ -18,30 +18,14 @@ extension NowPlayingView {
         let bigSide = min(columnWidth - 16, max(180, controlsTop - minimumTitleHeight - 80))
         let artworkSide = mode == .artwork && player.currentItem != nil ? bigSide : min(380, bigSide)
         let titleTop = controlsTop - minimumTitleHeight + 16
-        // 文字拡大や低い窓では曲情報が上へ広がるため、画像の下端との間に必ず 16 pt を残す。
-        // 画像の一辺はその上の空きから決めてあるので、中心を上げても画像上端は表示領域内に収まる。
-        let artworkCenterY = min(height * 0.357, titleTop - 16 - artworkSide / 2)
+        // 画像は曲情報のすぐ上へ寄せる。窓の高さの比で置くと、縦に余った分が画像と曲名の間に空く。
+        // 上端の閉じる帯（44 pt）には重ねない。
+        let artworkCenterY = max(44 + artworkSide / 2, titleTop - 24 - artworkSide / 2)
 
         return ScrollView {
             ZStack(alignment: .topLeading) {
                 Color.clear
-                    .overlay {
-                        switch mode {
-                        case .artwork:
-                            EmptyView()
-                        case .lyrics:
-                            if let track = player.currentItem {
-                                // 右列は最初から全高を使えるため、歌詞を送っても左列の操作を隠さない。
-                                LyricsView(
-                                    track: track, isSettled: !isTopTransitioning,
-                                    isSeeking: isScrubbing || pendingSeekTime != nil
-                                )
-                                .id(track.id)
-                            }
-                        case .queue:
-                            QueueView(showsPlaybackModes: false)
-                        }
-                    }
+                    .overlay { padDetail }
                     .frame(width: size.width - detailLeading - margin + 8, height: height - 116)
                     .position(x: (detailLeading + size.width - margin + 8) / 2, y: (height - 116) / 2 + 40)
                     .allowsHitTesting(mode != .artwork)
@@ -56,7 +40,7 @@ extension NowPlayingView {
                             songArtist(compact: false)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        favoriteButton
+                        titleActionButtons
                     }
                     .padding(.horizontal, 8)
                     .frame(width: columnWidth, height: minimumTitleHeight)
@@ -77,6 +61,91 @@ extension NowPlayingView {
         .scrollBounceBehavior(.basedOnSize)
         .scrollIndicators(.hidden)
         .overlay(alignment: .bottom) { wideBottomControls(palette: palette) }
+    }
+
+    /// 縦長の iPad。横長の 2 列は入らず、iPhone の縦積みでは画像と操作の間が大きく空くので、
+    /// 通常時は塊のまま中央へ、歌詞・キューでは見出しを上、操作を下へ寄せて本文に場所を譲る。
+    /// `wideContent` と同じく子は差し替えず、位置と寸法だけを変えて画像と操作の identity を保つ。
+    func padPortraitContent(palette: ArtworkPalette, size: CGSize) -> some View {
+        let isArtwork = mode == .artwork
+        let contentWidth = min(isArtwork ? 520 : 640, size.width - 96)
+        let contentLeading = (size.width - contentWidth) / 2
+        let seekHeight = max(minimumSeekHeight, 64.4)
+        let volumeHeight: CGFloat = 54.6
+        let controlsHeight = seekHeight + 80 + volumeHeight
+        // 上は閉じる帯、下は出力先と歌詞・キューの行のぶん。
+        let top: CGFloat = 44
+        let bottom: CGFloat = 81
+        let bigSide = min(520, size.width - 96, max(240, size.height - 460))
+        let headerHeight = max(PlayerTopLayout.compactArtworkSide, minimumTitleHeight)
+        let stackHeight = bigSide + 28 + minimumTitleHeight + 16 + controlsHeight
+        // 文字拡大や低い窓では縮めて重ねず、外側を送って全操作へ届かせる。
+        let height = max(
+            size.height, top + stackHeight + bottom, top + headerHeight + 16 + 240 + 16 + controlsHeight + bottom)
+
+        let stackTop = top + (height - top - bottom - stackHeight) / 2
+        let artworkSide = isArtwork ? bigSide : PlayerTopLayout.compactArtworkSide
+        let artworkX = isArtwork ? size.width / 2 : contentLeading + 8 + artworkSide / 2
+        let artworkY = isArtwork ? stackTop + bigSide / 2 : top + headerHeight / 2
+        let titleLeading = isArtwork ? contentLeading + 8 : contentLeading + 8 + artworkSide + 12
+        let titleTrailing = contentLeading + contentWidth - (isArtwork ? 8 : 0)
+        let titleY = isArtwork ? stackTop + bigSide + 28 + minimumTitleHeight / 2 : artworkY
+        let controlsTop = isArtwork ? stackTop + stackHeight - controlsHeight : height - bottom - controlsHeight
+        let detailTop = top + headerHeight + 16
+        let detailHeight = height - bottom - controlsHeight - 16 - detailTop
+
+        return ScrollView {
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                    .overlay { padDetail.transition(.opacity) }
+                    .frame(width: min(640, size.width - 96), height: detailHeight)
+                    .position(x: size.width / 2, y: detailTop + detailHeight / 2)
+                    .allowsHitTesting(!isArtwork)
+                artworkSlot(bigSide: bigSide)
+                    .frame(width: artworkSide, height: artworkSide)
+                    .position(x: artworkX, y: artworkY)
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: isArtwork ? 4 : 2) {
+                        songTitle(compact: !isArtwork)
+                        songArtist(compact: !isArtwork)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    titleActionButtons
+                }
+                .frame(width: titleTrailing - titleLeading, height: isArtwork ? minimumTitleHeight : headerHeight)
+                .position(x: (titleLeading + titleTrailing) / 2, y: titleY)
+                VStack(spacing: 0) {
+                    seekControls.frame(height: seekHeight)
+                    wideTransport.frame(height: 80)
+                    volumeRow.frame(height: volumeHeight, alignment: .bottom)
+                }
+                .frame(width: contentWidth, height: controlsHeight)
+                .position(x: size.width / 2, y: controlsTop + controlsHeight / 2)
+            }
+            .frame(width: size.width, height: height)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.hidden)
+        .overlay(alignment: .bottom) { wideBottomControls(palette: palette) }
+    }
+
+    /// 操作列が常に見えている iPad の本文。歌詞を送っても隠す帯が無いので、その通知は受け取らない。
+    @ViewBuilder
+    private var padDetail: some View {
+        switch mode {
+        case .artwork:
+            EmptyView()
+        case .lyrics:
+            if let track = player.currentItem {
+                LyricsView(
+                    track: track, isSettled: !isTopTransitioning,
+                    isSeeking: isScrubbing || pendingSeekTime != nil
+                )
+                .id(track.id)
+            }
+        case .queue:
+            QueueView(showsPlaybackModes: false)
+        }
     }
 
     var dismissalHeader: some View {
@@ -120,6 +189,8 @@ extension NowPlayingView {
         }
         .buttonStyle(.plain)
         .disabled(player.currentItem == nil)
+        .sensoryFeedback(.selection, trigger: player.isShuffled)
+        .sensoryFeedback(.selection, trigger: player.repeatMode)
     }
 
     private func wideBottomControls(palette: ArtworkPalette) -> some View {

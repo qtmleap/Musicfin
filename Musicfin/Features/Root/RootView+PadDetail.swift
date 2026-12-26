@@ -36,6 +36,8 @@ extension RootView {
             homePath = NavigationPath()
             libraryPath = NavigationPath()
             searchPath = NavigationPath()
+            newPath = NavigationPath()
+            radioPath = NavigationPath()
             if destination == .search { searchQuery = "" }
         }
         .sheet(isPresented: $showsAccount) { AccountView() }
@@ -92,32 +94,34 @@ extension RootView {
         case .search:
             searchNavigation
         case .new:
-            NavigationStack(path: $libraryPath) {
-                AlbumGridView(title: String(localized: "新着"), albums: library.recentlyAdded, isTabRoot: true)
-            }
+            NavigationStack(path: $libraryPath) { NewView().appNavigationDestinations() }
         case .radio:
-            NavigationStack(path: $libraryPath) { RadioView() }
+            NavigationStack(path: $libraryPath) { RadioView().appNavigationDestinations() }
         case .favorites:
-            NavigationStack(path: $libraryPath) { FavoriteTracksView() }
+            NavigationStack(path: $libraryPath) { FavoriteTracksView().appNavigationDestinations() }
         case .recentlyAdded:
             NavigationStack(path: $libraryPath) {
                 AlbumGridView(title: String(localized: "最近追加した項目"), feed: .recentlyAdded)
+                    .appNavigationDestinations()
             }
         case .albums:
             NavigationStack(path: $libraryPath) {
                 AlbumGridView(title: String(localized: "アルバム"))
+                    .appNavigationDestinations()
             }
         case .artists:
-            NavigationStack(path: $libraryPath) { LibraryCollectionView(kind: .artists) }
+            NavigationStack(path: $libraryPath) { LibraryCollectionView(kind: .artists).appNavigationDestinations() }
         case .songs:
-            NavigationStack(path: $libraryPath) { SongsView() }
+            NavigationStack(path: $libraryPath) { SongsView().appNavigationDestinations() }
         case .genres:
-            NavigationStack(path: $libraryPath) { GenreListView() }
+            NavigationStack(path: $libraryPath) { GenreListView().appNavigationDestinations() }
         case .playlists:
-            NavigationStack(path: $libraryPath) { LibraryCollectionView(kind: .playlists) }
+            NavigationStack(path: $libraryPath) { LibraryCollectionView(kind: .playlists).appNavigationDestinations() }
         case .playlist(let playlist):
             // 別のプレイリストを選んだときに前の画面の状態を引き継がせない。
-            NavigationStack(path: $libraryPath) { AlbumDetailView(album: playlist).id(playlist.id) }
+            NavigationStack(path: $libraryPath) {
+                AlbumDetailView(album: playlist).id(playlist.id).appNavigationDestinations()
+            }
         }
     }
 }

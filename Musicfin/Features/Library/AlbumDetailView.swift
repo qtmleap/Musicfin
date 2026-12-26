@@ -6,9 +6,15 @@ import UIKit
 struct AlbumDetailView: View {
     let album: MediaItem
 
-    @Environment(LibraryStore.self) private var library
+    @Environment(AuthStore.self) private var auth
+    @Environment(LibraryStore.self) var library
     @Environment(PlaybackEngine.self) var player
+    @Environment(\.appNavigate) var appNavigate
+    @Environment(AppToastCenter.self) private var toastCenter: AppToastCenter?
     @State var tracks: [MediaItem] = []
+    /// 見出しの再生・シャッフルを押した回数。手応えを返すきっかけにだけ使う。
+    @State var playFeedback = 0
+    @State private var hydrated: MediaItem?
     @State private var isLoading = true
     @State private var loadError: String?
     /// 罫線の左端は `TrackRow` の番号列と同じ基準で拡大させ、文字拡大時も曲名の左端に揃える。
@@ -21,6 +27,8 @@ struct AlbumDetailView: View {
     nonisolated private static let playlistArtworkSize: CGFloat = 48
     /// プレイリストは曲ごとに作品も番号も違うため、番号・ディスク・作品情報を出さない（仕様 8 章）。
     var isPlaylist: Bool { album.type == .playlist }
+    /// 見出しとお気に入りの判定に使う値。取り直せたときはそちらを優先する。
+    var detail: MediaItem { hydrated ?? album }
     /// 曲行と罫線の左右余白。iPad は表題（`wideHeader`）と同じ 34.5 pt へ揃える（仕様 6 章）。
     /// 20 pt のままだと同じ画面の中で表題より曲名だけが左へ出る。
     private var horizontalMargin: CGFloat {
@@ -84,12 +92,19 @@ struct AlbumDetailView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarContent(foreground: colors.foreground) }
+        // アートワーク由来の地ではステータスバーも地の明暗に合わせないと、ライトで文字が沈む。
+        .toolbarColorScheme(
+            usesWideLayout ? nil : (palette.prefersDarkForeground ? .light : .dark), for: .navigationBar
+        )
+        .sensoryFeedback(.impact(flexibility: .soft), trigger: playFeedback)
         // iPad のサイドバーは同じ画面のまま対象だけが替わるので、前の曲を消してから読み直す。
         .task(id: album.id) {
             tracks = []
+            hydrated = nil
             isLoading = true
             loadError = nil
             await load()
+            await hydrateHeader()
         }
         .prefetchArtwork(isPlaylist ? tracks : [], size: Self.playlistArtworkSize)
     }
@@ -169,27 +184,14 @@ struct AlbumDetailView: View {
             )
 
             // 再生ボタンの外へ出し、「…」だけを押したときに曲を再生しない。
-            RowMenu {
-                Button {
-                    player.playNext([track])
-                } label: {
-                    Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
-                }
-                Button {
-                    player.appendToQueue([track])
-                } label: {
-                    Label("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward")
-                }
-                Button {
-                    Task { await library.toggleFavorite(track) }
-                } label: {
-                    Label(
-                        library.isFavorite(for: track) ? "お気に入りから削除" : "お気に入りに追加",
-                        systemImage: library.isFavorite(for: track) ? "heart.slash" : "heart"
-                    )
-                }
-            }
-            .accessibilityIdentifier("track.menu.\(track.id)")
+            // アルバムの中の曲には、今いる画面へ移る項目を出さない。
+            RowMenu { TrackMenuItems(track: track, showsAlbumNavigation: isPlaylist) }
+                .accessibilityIdentifier("track.menu.\(track.id)")
+        }
+        .contextMenu {
+            TrackMenuItems(
+                track: track, showsAlbumNavigation: isPlaylist,
+                onPlay: { player.play(items: tracks, startingAt: index) })
         }
         .listRowBackground(Color.clear)
         .listRowSeparatorTint(colors.separator)
@@ -208,7 +210,7 @@ struct AlbumDetailView: View {
         .alignmentGuide(.listRowSeparatorTrailing) { $0[.trailing] }
         .swipeActions(edge: .leading) {
             Button {
-                player.playNext([track])
+                playNext([track])
             } label: {
                 Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
             }
@@ -230,20 +232,22 @@ struct AlbumDetailView: View {
             Menu {
                 Button {
                     player.appendToQueue(tracks)
+                    toastCenter?.showSuccess(
+                        String(localized: "最後に追加しました"), systemImage: "text.line.last.and.arrowtriangle.forward")
                 } label: {
                     Label("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward")
                 }
                 Button {
-                    player.playNext(tracks)
+                    playNext(tracks)
                 } label: {
                     Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
                 }
                 Button {
-                    Task { await library.toggleFavorite(album) }
+                    Task { await library.toggleFavorite(detail) }
                 } label: {
                     Label(
-                        library.isFavorite(for: album) ? "お気に入りから削除" : "お気に入りに追加",
-                        systemImage: library.isFavorite(for: album) ? "heart.slash" : "heart"
+                        library.isFavorite(for: detail) ? "お気に入りから削除" : "お気に入りに追加",
+                        systemImage: library.isFavorite(for: detail) ? "heart.slash" : "heart"
                     )
                 }
             } label: {
@@ -264,6 +268,22 @@ struct AlbumDetailView: View {
             )
             .disabled(tracks.isEmpty)
         }
+    }
+
+    /// 操作しても画面が変わらないので、待ち行列へ入ったことを知らせる。
+    private func playNext(_ items: [MediaItem]) {
+        player.playNext(items)
+        toastCenter?.showSuccess(
+            String(localized: "次に再生に追加"), systemImage: "text.line.first.and.arrowtriangle.forward")
+    }
+
+    /// 曲やメニューから移ってきた画面は ID と名前しか持たないので、見出しの情報を取り直す。
+    /// 取れなくても収録曲は見せられるので、失敗は知らせない。
+    private func hydrateHeader() async {
+        guard !isPlaylist, album.genres == nil, album.productionYear == nil, let client = auth.client else { return }
+        let fetched = try? await client.fetchItem(id: album.id)
+        guard !Task.isCancelled else { return }
+        hydrated = fetched
     }
 
     private func load() async {

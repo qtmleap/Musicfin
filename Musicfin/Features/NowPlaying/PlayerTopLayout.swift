@@ -30,12 +30,12 @@ struct PlayerTopLayout: Layout {
     private static let compactTop: CGFloat = 32
     /// 見出しの下の余白。**歌詞では 0 を渡して使わない**ので、既定はキュー側の値と考える。
     static let compactBottom: CGFloat = 16
-    /// 画像と曲情報の間、曲情報とお気に入りの間。
+    /// 画像と曲情報の間、曲情報と右端の操作の間。
     private static let spacing: CGFloat = 12
     /// 外側の 24 pt より一段内側の 32 pt にするための差（仕様 4 章）。
     private static let sideInset: CGFloat = 8
-    /// お気に入りの操作領域（仕様 4 章）。
-    private static let favoriteSide: CGFloat = 44
+    /// 右端の操作（お気に入りとメニュー）の高さ（仕様 4 章）。幅はボタンの数で変わるので、子から測る。
+    private static let actionsHeight: CGFloat = 44
 
     /// `progress` を補間対象にする。子の identity は変わらないので、動くのは配置だけになる。
     var animatableData: CGFloat {
@@ -50,7 +50,7 @@ struct PlayerTopLayout: Layout {
         )
     }
 
-    /// 添字は `topArea` の並び順（本文・画像・曲名・アーティスト・お気に入り）。
+    /// 添字は `topArea` の並び順（本文・画像・曲名・アーティスト・お気に入りを含む右端の操作）。
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
         guard subviews.count == 5 else {
             assertionFailure("`topArea` の子は 5 つ（本文・画像・曲名・アーティスト・お気に入り）で固定")
@@ -58,11 +58,12 @@ struct PlayerTopLayout: Layout {
         }
         let width = bounds.width
 
-        // 曲情報とお気に入りは同じ行に載るので、行の中心を共有する。
-        // 歌詞・キュー状態のお気に入りは行の右端に残す指定（仕様 5.1 章）なので、右の内側余白は足さない。
+        // 曲情報と右端の操作は同じ行に載るので、行の中心を共有する。
+        // 歌詞・キュー状態の操作は行の右端に残す指定（仕様 5.1 章）なので、右の内側余白は足さない。
         let infoLeading = lerp(Self.sideInset, Self.sideInset + Self.compactArtworkSide + Self.spacing)
-        let favoriteTrailing = lerp(Self.sideInset, 0)
-        let infoWidth = max(0, width - infoLeading - favoriteTrailing - Self.favoriteSide - Self.spacing)
+        let actionsTrailing = lerp(Self.sideInset, 0)
+        let actionsWidth = subviews[4].sizeThatFits(.unspecified).width
+        let infoWidth = max(0, width - infoLeading - actionsTrailing - actionsWidth - Self.spacing)
         let infoProposal = ProposedViewSize(width: infoWidth, height: nil)
 
         // 2 行の縦位置は、**行間だけが違う同じ組み方**を両状態ぶん作って補間する。
@@ -81,7 +82,7 @@ struct PlayerTopLayout: Layout {
         let compactHeader = max(
             Self.compactArtworkSide,
             titleSize.height + compactGap + artistHeight,
-            Self.favoriteSide
+            Self.actionsHeight
         )
 
         // 本文は歌詞・キュー状態の見出しの下に固定する。ここを `progress` で動かすと、
@@ -123,9 +124,9 @@ struct PlayerTopLayout: Layout {
             proposal: infoProposal
         )
         subviews[4].place(
-            at: CGPoint(x: bounds.maxX - favoriteTrailing - Self.favoriteSide / 2, y: bounds.minY + rowCenter),
+            at: CGPoint(x: bounds.maxX - actionsTrailing - actionsWidth / 2, y: bounds.minY + rowCenter),
             anchor: .center,
-            proposal: ProposedViewSize(width: Self.favoriteSide, height: Self.favoriteSide)
+            proposal: ProposedViewSize(width: actionsWidth, height: Self.actionsHeight)
         )
     }
 

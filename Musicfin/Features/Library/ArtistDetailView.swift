@@ -37,7 +37,9 @@ struct ArtistDetailView: View {
     }
 
     private var similarArtists: [MediaItem] {
-        ArtistReleaseClassifier.similarArtists(to: artist, in: library.artists)
+        // 値で開いた画面は ID と名前しか持たないことがある。手掛かりのジャンルは取得済みの一覧から補う。
+        let source = library.artists.first { $0.id == artist.id } ?? artist
+        return ArtistReleaseClassifier.similarArtists(to: source, in: library.artists)
     }
 
     var body: some View {
@@ -78,15 +80,10 @@ struct ArtistDetailView: View {
                         ArtworkView(item: artist, size: 86, cornerRadius: 43)
                             .padding(.top, 12)
 
-                        HStack(spacing: 6) {
-                            Text(artist.displayName)
-                                .font(.title.bold())
-                                .lineLimit(1)
-                            Image(systemName: "chevron.right")
-                                .font(.headline)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 24)
+                        Text(artist.displayName)
+                            .font(.title.bold())
+                            .lineLimit(1)
+                            .padding(.horizontal, 24)
                     }
 
                     TrackListActions(
@@ -228,9 +225,9 @@ struct ArtistDetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 22) {
                         ForEach(similarArtists) { candidate in
-                            NavigationLink {
-                                ArtistDetailView(artist: candidate)
-                            } label: {
+                            NavigationLink(
+                                value: AppNavigationTarget.artist(id: candidate.id, name: candidate.name)
+                            ) {
                                 VStack(spacing: 9) {
                                     ArtworkView(item: candidate, size: 170, cornerRadius: 85)
                                     Text(candidate.displayName)
@@ -249,15 +246,16 @@ struct ArtistDetailView: View {
     }
 
     private func albumLink(_ album: MediaItem, size: CGFloat) -> some View {
-        NavigationLink {
-            AlbumDetailView(album: album)
-        } label: {
+        // iPad は同じ部品で関連プレイリストも並べるので、種別を見て行き先を選ぶ。
+        MediaItemLink(item: album) {
             // 同じアーティストの一覧なので、サブタイトルは名前の繰り返しではなく年にする。
             AlbumCard(
                 item: album, size: size,
                 subtitle: album.productionYear.map(String.init) ?? "")
         }
         .buttonStyle(.plain)
+        // すでにこのアーティストの画面なので、同じ画面へ移る項目は出さない。
+        .contextMenu { AlbumContextMenuItems(album: album, showsArtistNavigation: false) }
         // 撮影テストがアルバムを持つアーティストを選べるよう、一覧と同じ識別子を付ける。
         .accessibilityIdentifier("album.card")
     }

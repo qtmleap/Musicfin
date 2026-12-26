@@ -108,10 +108,10 @@ struct SearchView: View {
             ScrollView {
                 LazyVGrid(columns: metrics.gridItems, spacing: 12) {
                     ForEach(Array((genres ?? []).enumerated()), id: \.element.id) { index, genre in
-                        NavigationLink {
-                            GenreAlbumsView(genre: genre)
-                        } label: {
-                            BrowseTile(title: genre.name, index: index, height: metrics.height)
+                        NavigationLink(value: LibraryRoute.genre(name: genre.name, id: genre.genreID)) {
+                            BrowseTile(
+                                title: genre.name, index: index, height: metrics.height,
+                                artworkItem: catalog.albums(in: genre.name).first)
                         }
                         .buttonStyle(.plain)
                     }
@@ -153,49 +153,42 @@ struct SearchView: View {
             // 曲の行だけ行末に「…」を置く。遷移する行は「›」が付く（仕様 9 章）。
             HStack(spacing: 0) {
                 Button {
-                    if let index = tracks.firstIndex(where: { $0.id == item.id }) {
-                        player.play(items: tracks, startingAt: index)
-                    }
+                    play(item)
                 } label: {
-                    SearchResultRow(item: item, subtitle: subtitle(for: item))
+                    SearchResultRow(
+                        item: item, subtitle: subtitle(for: item),
+                        isCurrent: player.currentItem?.id == item.id, isPlaying: player.isPlaying)
                 }
                 .buttonStyle(.plain)
                 // 同名の曲が並ぶので、撮影テストは表示名ではなく item ID でこの行を選ぶ。
                 .accessibilityIdentifier(searchResultIdentifier(for: item))
 
-                RowMenu {
-                    Button {
-                        player.playNext([item])
-                    } label: {
-                        Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
-                    }
-                    Button {
-                        Task { await library.toggleFavorite(item) }
-                    } label: {
-                        let favorite = library.isFavorite(for: item)
-                        Label(
-                            favorite ? "お気に入りから削除" : "お気に入りに追加",
-                            systemImage: favorite ? "heart.slash" : "heart"
-                        )
-                    }
-                }
-                .accessibilityIdentifier("search.menu.\(item.id)")
+                RowMenu { TrackMenuItems(track: item) }
+                    .accessibilityIdentifier("search.menu.\(item.id)")
             }
+            .contextMenu { TrackMenuItems(track: item, onPlay: { play(item) }) }
         case .musicArtist:
-            NavigationLink {
-                ArtistDetailView(artist: item)
-            } label: {
+            MediaItemLink(item: item) {
                 SearchResultRow(item: item, subtitle: subtitle(for: item), isCircular: true)
             }
             .accessibilityIdentifier(searchResultIdentifier(for: item))
         default:
-            NavigationLink {
-                AlbumDetailView(album: item)
-            } label: {
+            MediaItemLink(item: item) {
                 SearchResultRow(item: item, subtitle: subtitle(for: item))
+            }
+            .contextMenu {
+                if item.type == .musicAlbum || item.type == .playlist {
+                    AlbumContextMenuItems(album: item)
+                }
             }
             .accessibilityIdentifier(searchResultIdentifier(for: item))
         }
+    }
+
+    /// 曲を選ぶと、結果に並ぶ曲だけを順番どおりに待ち行列へ積む。
+    private func play(_ item: MediaItem) {
+        guard let index = tracks.firstIndex(where: { $0.id == item.id }) else { return }
+        player.play(items: tracks, startingAt: index)
     }
 
     /// 表示名が同じ結果でも Jellyfin の実体を取り違えないよう、種別と item ID を識別子へ含める。
@@ -259,6 +252,11 @@ private struct SearchResultRow: View {
     let subtitle: String
     /// アーティストだけは Apple 実機と同じく円で見せる（仕様 9 章）。
     var isCircular = false
+    /// この行が今の曲か。曲の行だけが渡す。
+    var isCurrent = false
+    var isPlaying = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: Self.titleSpacing) {
@@ -268,9 +266,22 @@ private struct SearchResultRow: View {
                 item: item, size: Self.artworkSize,
                 cornerRadius: isCircular ? Self.artworkSize / 2 : 4
             )
+            .overlay {
+                // 画像の明暗は曲ごとに違うので、黒い幕の上に白い棒を載せる。
+                if isCurrent {
+                    ZStack {
+                        Color.black.opacity(0.5)
+                        PlayingEqualizer(
+                            width: Self.artworkSize, isAnimating: isPlaying && !reduceMotion,
+                            style: AnyShapeStyle(.white))
+                    }
+                    .clipShape(.rect(cornerRadius: 4))
+                }
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.displayName)
                     .font(.subheadline)
+                    .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                     .lineLimit(1)
                 // 種別も補足も無いときは行を作らない。空の 2 行目は題名を上へずらすだけで何も伝えない。
                 if !subtitle.isEmpty {

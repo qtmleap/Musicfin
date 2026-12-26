@@ -31,6 +31,12 @@ private struct NavigationBarMargins: UIViewRepresentable {
             apply()
         }
 
+        /// iOS 26 は回転や窓幅の変更でバーの余白を既定へ戻すので、組み直しのたびに当て直す。
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            apply()
+        }
+
         func apply() {
             guard window != nil else { return }
             var responder: UIResponder? = next
@@ -38,8 +44,12 @@ private struct NavigationBarMargins: UIViewRepresentable {
                 if let navigation = current as? UINavigationController {
                     let bar = navigation.navigationBar
                     // 安全領域からの再計算で 16 pt へ戻されないよう、継承を切ってから直に指定する。
-                    bar.insetsLayoutMarginsFromSafeArea = false
-                    bar.preservesSuperviewLayoutMargins = false
+                    // たまたま余白が一致していても継承は切っておくので、下の判定より前に置く。
+                    if bar.insetsLayoutMarginsFromSafeArea { bar.insetsLayoutMarginsFromSafeArea = false }
+                    if bar.preservesSuperviewLayoutMargins { bar.preservesSuperviewLayoutMargins = false }
+                    // 組み直しのたびに呼ばれるので、違うときだけ書いて再レイアウトの輪を作らない。
+                    let margins = bar.directionalLayoutMargins
+                    guard margins.leading != horizontal || margins.trailing != horizontal else { return }
                     bar.directionalLayoutMargins.leading = horizontal
                     bar.directionalLayoutMargins.trailing = horizontal
                     bar.setNeedsLayout()

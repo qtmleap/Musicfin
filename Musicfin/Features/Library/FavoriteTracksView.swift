@@ -12,7 +12,7 @@ struct FavoriteTracksView: View {
     @State private var search = ServerTrackSearch()
     @State private var searchError: String?
     @State private var searchAttempt = 0
-    @State private var isPreparing = false
+    @State private var preparingAction: TrackListActions.Action?
     /// 行から始めた再生の続きの取得。
     @State private var continuation: Task<Void, Never>?
 
@@ -38,9 +38,10 @@ struct FavoriteTracksView: View {
                 TrackListActions(
                     play: { playAll(shuffled: false) },
                     shuffle: { playAll(shuffled: true) },
-                    listInsets: horizontalMargin
+                    listInsets: horizontalMargin,
+                    preparing: preparingAction
                 )
-                .disabled(tracks.isEmpty || isPreparing)
+                .disabled(tracks.isEmpty)
             }
 
             ForEach(tracks) { track in
@@ -50,28 +51,16 @@ struct FavoriteTracksView: View {
                     } label: {
                         TrackRow(
                             track: track, showsArtwork: true, artworkSize: 48,
-                            isCurrent: player.currentItem?.id == track.id
+                            isCurrent: player.currentItem?.id == track.id, isPlaying: player.isPlaying
                         )
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("track-list.track.\(track.id)")
 
-                    RowMenu {
-                        Button {
-                            player.playNext([track])
-                        } label: {
-                            Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
-                        }
-                        Button {
-                            Task { await library.toggleFavorite(track) }
-                        } label: {
-                            Label(
-                                library.isFavorite(for: track) ? "お気に入りから削除" : "お気に入りに追加",
-                                systemImage: library.isFavorite(for: track) ? "heart.slash" : "heart")
-                        }
-                    }
-                    .accessibilityIdentifier("track-list.menu.\(track.id)")
+                    RowMenu { TrackMenuItems(track: track) }
+                        .accessibilityIdentifier("track-list.menu.\(track.id)")
                 }
+                .contextMenu { TrackMenuItems(track: track, onPlay: { play(track) }) }
                 .listRowInsets(
                     EdgeInsets(
                         top: 4,
@@ -104,11 +93,9 @@ struct FavoriteTracksView: View {
         .scrollContentBackground(.hidden)
         .background(AppBackdrop())
         .prefetchArtwork(source, size: 48)
-        .navigationTitle(title)
-        // 一覧の画面名は左寄せの largeTitle（仕様 1.1 章）。中央インラインにはしない。
-        .navigationBarTitleDisplayMode(.large)
+        // 一覧の画面名は左寄せの大見出し（仕様 1.1 章）。中央インラインにはしない。
+        .libraryChildNavigationTitle(Text(title))
         .librarySearchable(text: $query, prompt: "検索", horizontalMargin: horizontalMargin)
-        .libraryNavigationMargins(horizontalMargin)
         .overlay {
             if tracks.isEmpty, isFavorites, let searchError {
                 // 取れなかったことを「該当なし」と伝えない。
@@ -171,9 +158,9 @@ struct FavoriteTracksView: View {
             return
         }
         let token = player.beginAsyncPlaybackRequest()
-        isPreparing = true
+        preparingAction = shuffled ? .shuffle : .play
         Task {
-            defer { isPreparing = false }
+            defer { preparingAction = nil }
             var fetched: [MediaItem] = []
             var failure: String?
             do {

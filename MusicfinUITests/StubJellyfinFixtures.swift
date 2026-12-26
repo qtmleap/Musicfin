@@ -47,6 +47,12 @@ nonisolated struct StubItem: Sendable {
         case .artist:
             break
         }
+        // アプリはこの ID でアーティスト詳細へ移る。名前だけの応答では、その導線が画面に出ない。
+        if !artistID.isEmpty {
+            let pair = [["Id": artistID, "Name": artist]]
+            object["AlbumArtists"] = pair
+            object["ArtistItems"] = pair
+        }
         return object
     }
 }

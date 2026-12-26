@@ -20,7 +20,8 @@ struct AlbumGridView: View {
     @State private var query = ""
     @State private var order: LibrarySort?
     /// 収録曲を集めている間は二重に押させない。アルバム数だけ問い合わせが走るので時間がかかる。
-    @State private var isPreparing = false
+    @State private var preparingAction: TrackListActions.Action?
+    private var isPreparing: Bool { preparingAction != nil }
     @State private var genreAlbums: [MediaItem]?
     @State private var genreError: String?
     @State private var search = ServerTrackSearch()
@@ -72,7 +73,6 @@ struct AlbumGridView: View {
             horizontalMargin: usesPadPresentation ? 34.5 : 20,
             isEnabled: !isTabRoot
         )
-        .libraryNavigationMargins(usesPadPresentation ? 34.5 : 20)
         .toolbar {
             if usesPadPresentation {
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -80,16 +80,14 @@ struct AlbumGridView: View {
                         Button {
                             play(shuffled: false)
                         } label: {
-                            Image(systemName: "play.fill")
-                                .foregroundStyle(Color.primary)
+                            toolbarGlyph("play.fill", isPreparing: preparingAction == .play)
                         }
                         .disabled(items.isEmpty || isPreparing)
                         .accessibilityLabel("再生")
                         Button {
                             play(shuffled: true)
                         } label: {
-                            Image(systemName: "shuffle")
-                                .foregroundStyle(Color.primary)
+                            toolbarGlyph("shuffle", isPreparing: preparingAction == .shuffle)
                         }
                         .disabled(items.isEmpty || isPreparing)
                         .accessibilityLabel("シャッフル")
@@ -122,6 +120,17 @@ struct AlbumGridView: View {
         )
     }
 
+    /// 曲を集める間は iPhone のカプセルと同じく、押した側だけを回転表示に替える。
+    /// 記号の幅を残したまま重ね、切り替えで隣のボタンが動かないようにする。
+    private func toolbarGlyph(_ systemImage: String, isPreparing: Bool) -> some View {
+        Image(systemName: systemImage)
+            .foregroundStyle(Color.primary)
+            .opacity(isPreparing ? 0 : 1)
+            .overlay {
+                if isPreparing { ProgressView().controlSize(.small) }
+            }
+    }
+
     private var phoneGrid: some View {
         GeometryReader { geometry in
             let metrics = AlbumGridMetrics(width: geometry.size.width)
@@ -144,9 +153,9 @@ struct AlbumGridView: View {
         TrackListActions(
             play: { play(shuffled: false) },
             shuffle: { play(shuffled: true) },
-            listInsets: nil
+            listInsets: nil,
+            preparing: preparingAction
         )
-        .disabled(isPreparing)
         .padding(.horizontal, 20)
         .padding(.bottom, 16)
         .accessibilityElement(children: .contain)
@@ -178,12 +187,11 @@ struct AlbumGridView: View {
     ) -> some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: AlbumGridMetrics.rowSpacing) {
             ForEach(items) { album in
-                NavigationLink {
-                    AlbumDetailView(album: album)
-                } label: {
+                NavigationLink(value: album.albumTarget) {
                     AlbumCard(item: album, size: size)
                 }
                 .buttonStyle(.plain)
+                .contextMenu { AlbumContextMenuItems(album: album) }
                 // 撮影テストが位置ではなく識別子でアルバムを開けるようにする。
                 .accessibilityIdentifier("album.card.\(album.id)")
             }
@@ -241,9 +249,9 @@ struct AlbumGridView: View {
         // 全体を出しているときは読み込み済みのページに限らず、サーバーの全曲を対象にする。
         let drawsFromServer = browsesCatalog && query.isEmpty
         let token = player.beginAsyncPlaybackRequest()
-        isPreparing = true
+        preparingAction = shuffled ? .shuffle : .play
         Task {
-            defer { isPreparing = false }
+            defer { preparingAction = nil }
             var tracks: [MediaItem] = []
             if drawsFromServer {
                 do {
@@ -295,9 +303,7 @@ private struct AlbumGridChildNavigationTitle: ViewModifier {
             // 子画面の inline 指定を重ねると、タブ共通の大見出しまで小さく中央に寄ってしまう。
             content
         } else {
-            content
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.large)
+            content.libraryChildNavigationTitle(Text(title))
         }
     }
 }

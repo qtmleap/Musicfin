@@ -35,29 +35,80 @@ extension NowPlayingView {
             // 総当たりせずこの要素だけを見て曲名を判定できる。
             .accessibilityIdentifier("nowplaying.title")
             .accessibilityValue(player.currentItem?.id ?? "")
+            // 省略された曲名の全文はここから読める。ボタンで包むと静的な文字でなくなり、見出しとして読まれない。
+            .onTapGesture { showTrackInfo() }
+            .accessibilityAction(named: String(localized: "曲の情報")) { showTrackInfo() }
+    }
+
+    private func showTrackInfo() {
+        if player.currentItem != nil { showsTrackInfo = true }
     }
 
     /// アーティスト名はアクセント色にしない（仕様 4 章）。曲名に近い大きさの secondary。
     /// 曲がないときは空文字にして、**子の数を 5 で固定する**。子が増減すると
     /// `PlayerTopLayout` の添字がずれる。行として数えるかは `hasArtist` で明示的に渡す。
+    /// 行き先の有無でも View を作り分けない。曲送りのたびに文字が作り直され、位置の補間が途切れるため。
     func songArtist(compact: Bool) -> some View {
-        Text(player.currentItem?.displayArtist ?? "")
-            .font(compact ? .subheadline : .title3)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .contentTransition(reduceMotion ? .identity : .interpolate)
-            .geometryGroup()
+        let target = player.currentItem.flatMap { library.artistTarget(for: $0) }
+        return Button {
+            if let target { appNavigate(target) }
+        } label: {
+            Text(player.currentItem?.displayArtist ?? "")
+                .font(compact ? .subheadline : .title3)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .contentTransition(reduceMotion ? .identity : .interpolate)
+                // 1 行の文字は指より細いので、見た目を変えずに下へだけ当たり判定を広げる。上は曲名の領域。
+                .padding(.bottom, 10)
+                .contentShape(.rect)
+                .padding(.bottom, -10)
+        }
+        .buttonStyle(.plain)
+        .geometryGroup()
+        .allowsHitTesting(target != nil)
+        .accessibilityRemoveTraits(target == nil ? .isButton : [])
+        .accessibilityHint(target == nil ? Text(verbatim: "") : Text("アーティストを表示"))
+        .accessibilityHidden((player.currentItem?.displayArtist ?? "").isEmpty)
     }
 
-    var favoriteButton: some View {
-        Button {
+    /// `PlayerTopLayout` の子の数を変えないよう、右端の操作は 1 つにまとめて渡す。
+    var titleActionButtons: some View {
+        HStack(spacing: 0) {
+            favoriteButton
+            moreMenuButton
+        }
+    }
+
+    private var moreMenuButton: some View {
+        Menu {
+            if let track = player.currentItem { TrackMenuItems(track: track) }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.title3)
+                .foregroundStyle(Color.primary)
+                .frame(width: 32, height: 32)
+                .background(.quaternary, in: .circle)
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(player.currentItem == nil)
+        .accessibilityIdentifier("nowplaying.more")
+        .accessibilityLabel("曲の操作")
+    }
+
+    private var favoriteButton: some View {
+        // 隣のメニューからも切り替えられるので、手元の写しではなく `LibraryStore` の今の値で描く。
+        let isFavorite = favoriteTrack.map { library.isFavorite(for: $0) } ?? false
+        return Button {
+            favoriteFeedback += 1
             Task { await toggleFavorite() }
         } label: {
             // ブラウズ画面と同じくお気に入りはハートで表す。
-            Image(systemName: favoriteTrack?.isFavorite == true ? "heart.fill" : "heart")
+            Image(systemName: isFavorite ? "heart.fill" : "heart")
                 .font(.title3)
-                .foregroundStyle(favoriteTrack?.isFavorite == true ? AnyShapeStyle(.pink) : AnyShapeStyle(.primary))
+                .foregroundStyle(isFavorite ? AnyShapeStyle(.pink) : AnyShapeStyle(.primary))
                 // 見える円は直径 32 pt、操作領域は 44 pt（仕様 4 章）。地と当たり判定を別の枠で持つ。
                 .frame(width: 32, height: 32)
                 .background(.quaternary, in: .circle)
@@ -66,10 +117,10 @@ extension NowPlayingView {
         }
         .buttonStyle(.plain)
         .disabled(favoriteTrack == nil || isUpdatingFavorite)
+        .sensoryFeedback(.impact(flexibility: .soft), trigger: favoriteFeedback)
         .accessibilityIdentifier("nowplaying.favorite")
         .accessibilityLabel(
-            favoriteTrack?.isFavorite == true
-                ? String(localized: "お気に入りから削除") : String(localized: "お気に入りに追加")
+            isFavorite ? String(localized: "お気に入りから削除") : String(localized: "お気に入りに追加")
         )
     }
 
@@ -144,6 +195,7 @@ extension NowPlayingView {
             .accessibilityLabel("前の曲")
 
             Button {
+                playPauseFeedback += 1
                 player.toggle()
             } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
@@ -157,6 +209,7 @@ extension NowPlayingView {
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .sensoryFeedback(.impact(flexibility: .soft), trigger: playPauseFeedback)
             .accessibilityLabel(player.isPlaying ? String(localized: "一時停止") : String(localized: "再生"))
 
             Button {

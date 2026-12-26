@@ -95,6 +95,10 @@ struct RootView: View {
     @State var homePath = NavigationPath()
     @State var libraryPath = NavigationPath()
     @State var searchPath = NavigationPath()
+    @State var newPath = NavigationPath()
+    @State var radioPath = NavigationPath()
+    /// どの画面の操作も同じ場所で知らせるので、器は入口で 1 つだけ持つ。
+    @State private var toastCenter = AppToastCenter()
     @State var searchQuery = ""
     @State var showsPlayer = RootView.opensPlayerAtLaunch
     /// フルプレイヤーを最初にどの面で開くか。iPad の帯は歌詞とキューへ直接入れる。
@@ -127,7 +131,7 @@ struct RootView: View {
         .environment(catalog)
         // 失敗すると表示が黙って元へ戻るので、どの画面で切り替えても理由が見える場所で知らせる。
         // フルプレイヤーは全面を覆うので、開いている間の表示はそちらに任せる。
-        .modifier(FavoriteErrorToast(isActive: !showsPlayer) {})
+        .modifier(AppToastModifier(isActive: !showsPlayer) {})
         // iPad は参照どおり sidebar を含む全窓を覆う。fitted sheet へ戻すと左右の構成が残ってしまう。
         // capture list で読まないと、開く直前に書いた面が cover の中へ古い値のまま届くことがある。
         .fullScreenCover(isPresented: padPlayerPresented) { [playerInitialMode] in
@@ -138,12 +142,17 @@ struct RootView: View {
             source: miniPlayerSource,
             style: playerStyle
         ) { customPlayerContent }
+        // 提示の修飾子より外側で渡し、シェルもカバーも同じ器と移動先を見るようにする。
+        .environment(toastCenter)
+        .environment(\.appNavigate, navigateAction)
         // 幅が変わって shell が入れ替わるとき、2 つの shell が共有している path を持ち越すと、
         // 別の root の上へ積まれたままの経路が復元されてしまう。入口へ戻してから渡す。
         .onChange(of: usesTabShell) { _, _ in
             homePath = NavigationPath()
             libraryPath = NavigationPath()
             searchPath = NavigationPath()
+            newPath = NavigationPath()
+            radioPath = NavigationPath()
         }
         // 帯が消えたら矩形を捨てる。報告してくるのは `MiniPlayerView` 自身なので、
         // 消えたあとは古い矩形が残り、**居ない帯から広がって見える**（仕様 4.1.1 章）。
@@ -164,6 +173,44 @@ struct RootView: View {
     /// `NavigationStack` を持つため、折り畳み時の板へ戻る導線を detail の経路と混在させない。
     private var usesTabShell: Bool { isPhonePlayer || horizontalSizeClass == .compact }
 
+    private var navigateAction: AppNavigateAction {
+        AppNavigateAction { handleAppNavigation($0) }
+    }
+
+    /// プレイヤーやメニューからのアルバム・アーティストへの移動。今見えているスタックへ積む。
+    private func handleAppNavigation(_ target: AppNavigationTarget) {
+        guard showsPlayer else {
+            appendToActivePath(target)
+            return
+        }
+        showsPlayer = false
+        Task {
+            // 全面のプレイヤーが退く前に積むと、遷移が裏で終わってしまう。
+            try? await Task.sleep(for: .milliseconds(350))
+            appendToActivePath(target)
+        }
+    }
+
+    /// iPad も幅が狭ければタブの経路を使うので、端末ではなくシェルで振り分ける。
+    private func appendToActivePath(_ target: AppNavigationTarget) {
+        if usesTabShell {
+            switch selection {
+            case .home: homePath.append(target)
+            case .new: newPath.append(target)
+            case .radio: radioPath.append(target)
+            case .library: libraryPath.append(target)
+            case .search: searchPath.append(target)
+            }
+        } else {
+            // iPad の板はホームと検索以外の行き先がすべて `libraryPath` を共有する。
+            switch padSelection ?? .home {
+            case .home: homePath.append(target)
+            case .search: searchPath.append(target)
+            default: libraryPath.append(target)
+            }
+        }
+    }
+
     var homeNavigation: some View {
         NavigationStack(path: $homePath) {
             HomeView {
@@ -175,11 +222,12 @@ struct RootView: View {
                     padSelection = .albums
                 }
             }
+            .appNavigationDestinations()
         }
     }
 
     var libraryNavigation: some View {
-        NavigationStack(path: $libraryPath) { LibraryView() }
+        NavigationStack(path: $libraryPath) { LibraryView().appNavigationDestinations() }
     }
 
     @ViewBuilder
@@ -188,7 +236,8 @@ struct RootView: View {
             NavigationStack(path: $searchPath) {
                 SearchView(query: $searchQuery)
                     // 検索を TabView 全体に付けると、他のタブにも drawer とその空間が残る。
-                    .searchable(text: $searchQuery, prompt: "アーティスト、曲、歌詞など")
+                    .searchable(text: $searchQuery, prompt: "曲、アルバム、アーティスト")
+                    .appNavigationDestinations()
             }
         } else {
             // iPad の automatic placement は split detail で検索欄を toolbar から完全に隠すため、
@@ -197,9 +246,10 @@ struct RootView: View {
                 SearchView(query: $searchQuery)
                     .librarySearchable(
                         text: $searchQuery,
-                        prompt: "アーティスト、曲、歌詞など",
+                        prompt: "曲、アルバム、アーティスト",
                         horizontalMargin: 34.5
                     )
+                    .appNavigationDestinations()
             }
         }
     }
@@ -245,62 +295,62 @@ struct RootView: View {
     }
 
     /// UIKit のカスタム提示は SwiftUI の環境を継がないので、本文が読む分を明示的に渡す。
-    /// 今読んでいるのはこの 3 つだけで、増えたらここへ足す。**漏らすと実行時に落ちる**。
+    /// 本文が読むものが増えたらここへ足す。**漏らすと実行時に落ちるか、操作が黙って効かなくなる**。
     private var customPlayerContent: some View {
         playerContent(initialMode: playerInitialMode)
             .environment(auth)
             .environment(library)
             .environment(player)
+            .environment(toastCenter)
+            .environment(\.appNavigate, navigateAction)
     }
 }
 
-/// お気に入りの更新失敗を知らせる浮き表示。重ねて出すので、下の画面の配置は動かない。
-struct FavoriteErrorToast<Banner: View>: ViewModifier {
-    /// 同時に 2 か所が受け持つと読み上げと消去が重なるので、手前の 1 か所だけを有効にする。
-    var isActive = true
-    var topPadding: CGFloat = 0
-    /// 同じ上端に出る帯は、この表示と重ならないように上へ並べる。
-    @ViewBuilder var banner: Banner
+extension View {
+    /// 値で積む行き先のすべて。View を直に渡すリンクで開いた画面は経路に載らず、その上へ値を積むと
+    /// 戻るときに飛ばされるので、行き先はここへ集めてすべてのスタックの入口に付ける。
+    func appNavigationDestinations() -> some View {
+        navigationDestination(for: AppNavigationTarget.self) { target in
+            // 同じ深さに別の作品が積まれても、前の画面の状態を引き継がせない。
+            AppNavigationDestinationView(target: target).id(target)
+        }
+        // `AppNavigationTarget` は種別を持たない。プレイリストは曲の取り方も見出しも違うので実体のまま積む。
+        .navigationDestination(for: MediaItem.self) { AlbumDetailView(album: $0).id($0.id) }
+        .navigationDestination(for: LibraryRoute.self) { LibraryRouteView(route: $0) }
+    }
+}
+
+/// 値が運ぶのは ID と名前だけ。そのまま開くと画像のタグが無く、一覧で読んだ絵を取り直して見出しがちらつくので、
+/// 取得済みの一覧に同じ項目があればそちらを使う。
+private struct AppNavigationDestinationView: View {
+    let target: AppNavigationTarget
 
     @Environment(LibraryStore.self) private var library
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(AlbumCatalog.self) private var catalog
+    /// 開いた後に一覧が更新されても絵や見出しを差し替えないよう、最初に決めた項目を持ち続ける。
+    @State private var opened: MediaItem?
 
-    private var message: String? { isActive ? library.favoriteErrorMessage : nil }
+    var body: some View {
+        let item = opened ?? resolved
+        Group {
+            switch target {
+            case .album: AlbumDetailView(album: item)
+            case .artist: ArtistDetailView(artist: item)
+            }
+        }
+        .onAppear { if opened == nil { opened = item } }
+    }
 
-    func body(content: Content) -> some View {
-        content
-            .overlay(alignment: .top) {
-                VStack(spacing: 0) {
-                    banner
-                    ZStack {
-                        if let message {
-                            Label(message, systemImage: "exclamationmark.circle.fill")
-                                .font(.footnote)
-                                .lineLimit(2)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .background(.ultraThinMaterial, in: .capsule)
-                                .padding(.horizontal, 24)
-                                .padding(.top, 8)
-                                .transition(.opacity)
-                                .accessibilityIdentifier("favorite.error-toast")
-                        }
-                    }
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: message)
-                    // 出ている間も下の navigation bar は操作できるようにする。
-                    .allowsHitTesting(false)
-                }
-                .padding(.top, topPadding)
-            }
-            .task(id: message) {
-                guard let message else { return }
-                // 数秒で消える表示は VoiceOver の焦点が届かないので、読み上げは自分で送る。
-                AccessibilityNotification.Announcement(message).post()
-                try? await Task.sleep(for: .seconds(3))
-                // 取り消されたのは次の文言が来たときなので、新しい文言まで消さない。
-                guard !Task.isCancelled else { return }
-                library.favoriteErrorMessage = nil
-            }
+    private var resolved: MediaItem {
+        switch target {
+        case .album(let id, let name, let artist):
+            let loaded = [
+                catalog.items, library.recentlyAdded, library.recentlyPlayedAlbums, library.frequentlyPlayed,
+            ].lazy.compactMap { $0.first { $0.id == id } }.first
+            return loaded ?? MediaItem(id: id, name: name, type: .musicAlbum, albumArtist: artist)
+        case .artist(let id, let name):
+            return library.artists.first { $0.id == id } ?? MediaItem(id: id, name: name, type: .musicArtist)
+        }
     }
 }
 

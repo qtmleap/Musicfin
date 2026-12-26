@@ -22,6 +22,8 @@ struct SystemVolumeView: UIViewRepresentable {
         let view = CenteredVolumeView()
         view.isHidden = false
         view.alpha = 1
+        // 地は外観の設定に関係なく暗い。SwiftUI の環境は UIKit の部品まで届かないので、ここでも固定する。
+        view.overrideUserInterfaceStyle = .dark
         configureSlider(in: view)
         return view
     }
@@ -35,8 +37,9 @@ struct SystemVolumeView: UIViewRepresentable {
     private func configureSlider(in view: MPVolumeView) {
         guard let slider = view.subviews.compactMap({ $0 as? UISlider }).first else { return }
         // シークバーと同じ 7 pt の線へ揃え、音量だけ UIKit 標準の細線に戻らないよう画像で固定する。
-        slider.setMinimumTrackImage(trackImage(color: .label), for: .normal)
-        slider.setMaximumTrackImage(trackImage(color: .tertiaryLabel), for: .normal)
+        // 外観で変わる色を使うと、画像へ焼いた時点の外観で固まり、ライトでは暗い地に黒い線が残る。
+        slider.setMinimumTrackImage(trackImage(color: .white.withAlphaComponent(0.92)), for: .normal)
+        slider.setMaximumTrackImage(trackImage(color: .white.withAlphaComponent(0.28)), for: .normal)
         slider.setThumbImage(UIImage(), for: .normal)
         slider.setThumbImage(UIImage(), for: .highlighted)
     }
@@ -58,7 +61,9 @@ struct AudioRouteView: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
         view.prioritizesVideoDevices = false
-        view.tintColor = .label
+        view.overrideUserInterfaceStyle = .dark
+        view.tintColor = .white.withAlphaComponent(0.85)
+        view.activeTintColor = .systemPink
         return view
     }
 

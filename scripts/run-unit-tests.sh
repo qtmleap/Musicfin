@@ -173,6 +173,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Player/PlaybackReporter.swift \
   Musicfin/Player/PlaybackEngine.swift \
   Musicfin/Player/PlaybackEngine+Queue.swift \
+  Musicfin/Player/PlaybackEngine+QueueEditing.swift \
   Musicfin/Player/PlaybackEngine+Transitions.swift \
   Musicfin/Player/PlaybackEngine+Recovery.swift \
   Tests/PlaybackEngineTestRig.swift \
@@ -212,6 +213,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Player/PlaybackReporter.swift \
   Musicfin/Player/PlaybackEngine.swift \
   Musicfin/Player/PlaybackEngine+Queue.swift \
+  Musicfin/Player/PlaybackEngine+QueueEditing.swift \
   Musicfin/Player/PlaybackEngine+Transitions.swift \
   Musicfin/Player/PlaybackEngine+Recovery.swift \
   Tests/PlaybackEngineTests.swift \
@@ -220,6 +222,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Tests/PlaybackEngineRecordingFakes.swift \
   Tests/PlaybackEngineTransitionTests.swift \
   Tests/PlaybackEngineQueueAndReportingTests.swift \
+  Tests/PlaybackEngineQueueEditingTests.swift \
   Tests/PlaybackEngineRecoveryTests.swift \
   Tests/PlaybackEngineDependencyTests.swift \
   Tests/PlaybackEngineNowPlayingTests.swift \

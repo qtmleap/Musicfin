@@ -48,7 +48,7 @@ private func isJapanese(_ text: String) -> Bool {
 struct LocalizationParityTests {
     /// 英語の原文をキーにした文言。英語表示はキーへのフォールバックで成り立つ。
     private static let englishSourceKeys: Set<String> = [
-        "Top Picks for You", "Trending with %@", "Made By You", "Favorite Songs",
+        "Top Picks for You", "Made By You", "Favorite Songs",
         "Songs you favorite will appear here.", "Your favorite songs in one collection.", "Recently Played",
         "Jellyfin Account", "Similar Artists", "Albums", "Artist Playlists", "Singles & EPs",
     ]

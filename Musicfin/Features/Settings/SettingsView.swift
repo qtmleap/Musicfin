@@ -37,8 +37,8 @@ struct AccountView: View {
                     signOutSurface
                 }
                 .padding(.horizontal, 16)
-                // ヘッダーを固定しても、閉じるボタンから最初のカードまでの実測の余白は保つ。
-                .padding(.top, 44)
+                // ヘッダーは固定されているので、最初のカードは節どうしの間隔より詰めて続ける。
+                .padding(.top, 20)
                 .padding(.bottom, 40)
             }
         }
@@ -54,6 +54,8 @@ struct AccountView: View {
         }
         .sheet(isPresented: $showsLicenses) { LicensesView() }
         .presentationDragIndicator(.visible)
+        .sensoryFeedback(.selection, trigger: settings.wifiQuality)
+        .sensoryFeedback(.selection, trigger: settings.cellularQuality)
     }
 
     private var header: some View {
@@ -215,6 +217,7 @@ struct AccountView: View {
             Text("ログアウトしてもサーバーの URL は保持されます。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
         }
     }
 }
@@ -237,7 +240,9 @@ private struct QualityPicker: View {
                 Text(title)
                 Spacer()
                 Text(selection.title).foregroundStyle(.secondary)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
             .contentShape(.rect)
         }
@@ -277,7 +282,9 @@ private struct LyricsAnimationPicker: View {
                 Text("歌詞の行送り")
                 Spacer()
                 Text(selection.title).foregroundStyle(.secondary)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
             .contentShape(.rect)
         }
@@ -303,7 +310,9 @@ private struct PlayerStylePicker: View {
                 Text("開き方")
                 Spacer()
                 Text(selection.title).foregroundStyle(.secondary)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
             .contentShape(.rect)
         }

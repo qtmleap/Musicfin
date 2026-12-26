@@ -31,8 +31,8 @@ struct TrackRow: View {
     /// 再生中の行の曲名と棒の色。無彩色の地に載る画面（ホーム・ライブラリ・キュー）は tint のままでよいが、
     /// アートワーク由来の地では固定色が地に埋もれるので、呼び出し側から前景色を渡してもらう（仕様 1.2 章）。
     var currentStyle: AnyShapeStyle = AnyShapeStyle(.tint)
-    /// 画像付きの行で再生中の目印を出すときに、画像へ敷く幕の色。地の色を渡す。
-    /// `nil` の間は画像に何も重ねない。曲名の色だけで再生中が分かる画面まで見た目を変えないため。
+    /// 画像付きの行で再生中の目印の下に敷く幕の色。地の色を渡す。
+    /// `nil` なら黒の幕に白い棒を出す。
     var currentArtworkScrim: Color?
 
     var body: some View {
@@ -85,19 +85,24 @@ struct TrackRow: View {
     }
 
     /// 画像付きの行の再生中の目印。番号列が無いぶん棒の置き場が無いので、画像の上に重ねる。
-    /// 幕を敷くのは、棒の色が地の前景色（白か黒）で決まるのに対し、画像の明暗は曲ごとに違うため。
-    /// 地の色で覆えば、行の文字と同じ「地の上に前景色」という関係のまま棒を読ませられる。
+    /// 幕を敷くのは、画像の明暗が曲ごとに違い、そのままでは棒を読めないため。
+    /// アートワーク由来の地の画面は `currentArtworkScrim` に地の色を渡し、行の文字と同じ前景色で棒を描く。
     /// 画像がどの曲かも残したいので覆い切らず、棒が読める下限として 0.6 を採る。
+    /// 無彩色の地の画面は地の色に寄せる理由が無いので、黒の幕に白い棒で揃える。
     /// Apple 実機のプレイリストにこの表示は無く、実測ではなくこちらの決定（仕様 8 章）。
     @ViewBuilder
     private var currentArtworkMarker: some View {
-        if isCurrent, let currentArtworkScrim {
+        if isCurrent {
             ZStack {
-                currentArtworkScrim.opacity(0.6)
+                if let currentArtworkScrim {
+                    currentArtworkScrim.opacity(0.6)
+                } else {
+                    Color.black.opacity(0.5)
+                }
                 PlayingEqualizer(
                     width: artworkSize,
                     isAnimating: isPlaying && !reduceMotion,
-                    style: currentStyle
+                    style: currentArtworkScrim == nil ? AnyShapeStyle(.white) : currentStyle
                 )
             }
             .clipShape(.rect(cornerRadius: Self.artworkCornerRadius))
@@ -108,7 +113,7 @@ struct TrackRow: View {
 /// 今の曲の行に出す 3 本の棒。下端を揃えて上へ伸び、棒ごとに周期をずらす。
 /// 棒の太さ・間隔・振れ幅・周期は、参照にしている Apple 実機の静止画からは動きを測れないので、
 /// こちらで決めた値。番号列と同じ幅に収め、罫線の左端が動かないようにする。
-private struct PlayingEqualizer: View {
+struct PlayingEqualizer: View {
     /// 3 本を同じ周期で振ると一体の塊に見えるので、互いに割り切れない長さをばらして与える。
     private static let periods: [Double] = [0.62, 0.47, 0.75]
     private static let barWidth: CGFloat = 3

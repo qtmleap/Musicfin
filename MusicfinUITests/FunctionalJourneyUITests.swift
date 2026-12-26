@@ -142,7 +142,59 @@ final class FunctionalJourneyUITests: StubUITestCase {
         requireUpcoming([second])
     }
 
+    // MARK: - [UI-P0-4] 戻る先
+
+    /// 詳細が経路に載っていないと、上に積んだアーティストから戻るときに詳細を飛ばしてしまう。
+    @MainActor
+    func testBackFromArtistReturnsToAlbumDetail() throws {
+        try launchApp()
+        signInToStub()
+
+        openStubAlbum()
+        openArtistAndReturnToAlbum()
+        goBack()
+        XCTAssertTrue(element("album.detail").waitForNonExistence(timeout: Self.timeout), "ホームへ戻らなかった")
+        require(element("home.top-pick.\(StubJellyfinServer.albumID)"), "ホームへ戻らなかった")
+
+        // 一覧を挟んで深く積んだ経路でも、一段ずつ戻る。
+        selectTab("Library")
+        let albums = element("library.albums")
+        require(albums, "アルバムの入口が無い")
+        albums.tap()
+        let card = element("album.card.\(StubJellyfinServer.albumID)")
+        require(card, "アルバムが並ばなかった")
+        card.tap()
+        require(element("album.detail"), "アルバム詳細が開かなかった")
+        openArtistAndReturnToAlbum()
+        goBack()
+        require(card, "アルバム一覧へ戻らなかった")
+    }
+
     // MARK: - 補助
+
+    @MainActor
+    private func openArtistAndReturnToAlbum(file: StaticString = #filePath, line: UInt = #line) {
+        let artist = element("album.artist")
+        require(artist, "アーティストへの導線が無い", file: file, line: line)
+        waitUntil("アーティスト名を押せない", file: file, line: line) { artist.isHittable }
+        artist.tap()
+        let loaded = element("artist.detail.loaded")
+        require(loaded, "アーティスト詳細が開かなかった", file: file, line: line)
+        goBack()
+        XCTAssertTrue(
+            loaded.waitForNonExistence(timeout: Self.timeout), "アーティスト詳細が閉じなかった", file: file, line: line)
+        let title = element("album.detail")
+        require(title, "アルバム詳細を飛ばして戻った", file: file, line: line)
+        XCTAssertEqual(title.label, StubJellyfinServer.albumName, file: file, line: line)
+    }
+
+    @MainActor
+    private func goBack() {
+        let back = app.navigationBars.buttons.firstMatch
+        require(back, "戻るボタンが無い")
+        waitUntil("戻るボタンを押せない") { back.isHittable }
+        back.tap()
+    }
 
     @MainActor private var upcomingRows: XCUIElementQuery {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "queue.upcoming."))

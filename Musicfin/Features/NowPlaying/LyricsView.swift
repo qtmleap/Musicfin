@@ -267,6 +267,9 @@ struct LyricsView: View {
                     programmaticScroll?.cancel()
                     programmaticScroll = nil
                 }
+                .mask { edgeFade(viewportHeight: viewport.size.height) }
+                // 歌詞の外側へ重ね、押した指を本文の送りとして数えさせない。
+                .overlay(alignment: .bottomTrailing) { returnToCurrentButton(active: active, proxy: proxy) }
             }
         }
     }

@@ -32,15 +32,17 @@ extension AlbumDetailView {
             VStack(alignment: .leading, spacing: 0) {
                 Spacer()
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(album.displayName)
+                    Text(detail.displayName)
                         .font(.largeTitle.bold())
                         // 長い題名は切らずに折り返し、列を縦に伸ばす。
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier(isPlaylist ? "playlist.detail" : "album.detail")
-                    if !isPlaylist, let artist = album.albumArtist ?? album.displayArtist {
-                        Text(artist)
+                    if !isPlaylist, let artist = detail.albumArtist ?? detail.displayArtist {
+                        // 移り先の無い名前を操作色にすると、押せるように見えてしまう。
+                        let isLink = library.artistTarget(for: detail) != nil
+                        artistName(artist)
                             .font(.title2)
-                            .foregroundStyle(.tint)
+                            .foregroundStyle(isLink ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                     }
                     if !isPlaylist, !subtitle.isEmpty {
                         Text(subtitle)
@@ -61,7 +63,7 @@ extension AlbumDetailView {
     private var widePlaybackButtons: some View {
         HStack(spacing: 16) {
             Button {
-                player.play(items: tracks)
+                startPlayback(shuffled: false)
             } label: {
                 Label("再生", systemImage: "play.fill")
                     .frame(maxWidth: .infinity, minHeight: 48)
@@ -69,7 +71,7 @@ extension AlbumDetailView {
             }
             .accessibilityIdentifier("album.play")
             Button {
-                player.play(items: tracks, shuffled: true)
+                startPlayback(shuffled: true)
             } label: {
                 Label("シャッフル", systemImage: "shuffle")
                     .frame(maxWidth: .infinity, minHeight: 48)
@@ -92,7 +94,7 @@ extension AlbumDetailView {
                 .padding(.bottom, 9)
 
             VStack(spacing: 4) {
-                Text(album.displayName)
+                Text(detail.displayName)
                     .font(.title2.bold())
                     .multilineTextAlignment(.center)
                     // 撮影テストが詳細へ着いたことを、一覧にも在る再生ボタンではなくここで判定する。
@@ -101,9 +103,9 @@ extension AlbumDetailView {
                 // プレイリストの所有者を表すフィールドがモデルに無いので、作品側の
                 // アーティストで代用せずに行ごと省く。ジャンル・年・曲数の行も Apple 参照に無い（仕様 8 章）。
                 if !isPlaylist {
-                    if let artist = album.albumArtist ?? album.displayArtist {
+                    if let artist = detail.albumArtist ?? detail.displayArtist {
                         // アーティスト名はアクセント色にしない（仕様 1.1 章）。曲名と同じ前景色の 20 pt。
-                        Text(artist)
+                        artistName(artist)
                             .font(.title3)
                             .foregroundStyle(palette.foreground)
                     }
@@ -129,10 +131,38 @@ extension AlbumDetailView {
         .padding(.bottom, 24)
     }
 
+    /// 移り先が分かるときだけ押せるようにする。押せない名前に「›」を付けない。
+    /// ヘッダーは `List` の行なので、`NavigationLink` にすると行全体が入口になる。同じ値を経路へ積む。
+    @ViewBuilder
+    private func artistName(_ name: String) -> some View {
+        if let target = library.artistTarget(for: detail) {
+            Button {
+                appNavigate(target)
+            } label: {
+                HStack(spacing: 4) {
+                    Text(name)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .opacity(0.6)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("アーティストを表示")
+            .accessibilityIdentifier("album.artist")
+        } else {
+            Text(name)
+        }
+    }
+
+    private func startPlayback(shuffled: Bool) {
+        playFeedback += 1
+        player.play(items: tracks, shuffled: shuffled)
+    }
+
     private var subtitle: String {
         var parts: [String] = []
-        if let genre = album.genres?.first { parts.append(genre) }
-        if let year = album.productionYear { parts.append("\(year)") }
+        if let genre = detail.genres?.first { parts.append(genre) }
+        if let year = detail.productionYear { parts.append("\(year)") }
         return parts.joined(separator: " · ")
     }
 
@@ -166,7 +196,7 @@ extension AlbumDetailView {
 
     private func shuffleButton(palette: ArtworkPalette) -> some View {
         Button {
-            player.play(items: tracks, shuffled: true)
+            startPlayback(shuffled: true)
         } label: {
             Image(systemName: "shuffle")
                 .font(.system(size: Self.symbolSize))
@@ -182,7 +212,7 @@ extension AlbumDetailView {
     /// 拡大した `playWidth` を下限のまま残すと、行を分けても左右 16 pt の外へはみ出す。
     private func playButton(fillsWidth: Bool, palette: ArtworkPalette) -> some View {
         Button {
-            player.play(items: tracks)
+            startPlayback(shuffled: false)
         } label: {
             // `Label` を 160 pt の枠に置くと記号と文字が離れるので、実機どおり 6 pt で並べ直す。
             HStack(spacing: 6) {

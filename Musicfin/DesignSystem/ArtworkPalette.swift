@@ -60,6 +60,8 @@ nonisolated struct ArtworkPalette: Equatable, Sendable {
 
     /// 縦グラデーションの両端と基準色。途中の点は帯ごとに数が違うので、基準色から作る（仕様 1.2 章 手順 5）。
     var stops: Stops
+    /// フルプレイヤーのメッシュの 4 色。詳細の帯は縦グラデーションだけで塗るので、`stops` の写しを持つ。
+    var meshAnchors: MeshAnchors
     /// 前景を暗くするか。基準色の輝度だけで決まり、場所ごとには変えない（仕様 1.2 章 手順 6）。
     var prefersDarkForeground: Bool
 
@@ -178,6 +180,39 @@ nonisolated extension ArtworkPalette {
             top.magnitudeSquared + middle.magnitudeSquared + bottom.magnitudeSquared
         }
     }
+
+    /// メッシュの格子へ配る色。`Stops` と同じく RGB で補間する。
+    struct MeshAnchors: Equatable, Sendable, VectorArithmetic {
+        var primary: Components = .zero
+        var secondary: Components = .zero
+        var tertiary: Components = .zero
+        var deep: Components = .zero
+
+        static var zero: Self { Self() }
+
+        static func + (lhs: Self, rhs: Self) -> Self {
+            Self(
+                primary: lhs.primary + rhs.primary, secondary: lhs.secondary + rhs.secondary,
+                tertiary: lhs.tertiary + rhs.tertiary, deep: lhs.deep + rhs.deep)
+        }
+
+        static func - (lhs: Self, rhs: Self) -> Self {
+            Self(
+                primary: lhs.primary - rhs.primary, secondary: lhs.secondary - rhs.secondary,
+                tertiary: lhs.tertiary - rhs.tertiary, deep: lhs.deep - rhs.deep)
+        }
+
+        mutating func scale(by rhs: Double) {
+            primary.scale(by: rhs)
+            secondary.scale(by: rhs)
+            tertiary.scale(by: rhs)
+            deep.scale(by: rhs)
+        }
+
+        var magnitudeSquared: Double {
+            primary.magnitudeSquared + secondary.magnitudeSquared + tertiary.magnitudeSquared + deep.magnitudeSquared
+        }
+    }
 }
 
 // MARK: - 色の取り出し
@@ -226,8 +261,36 @@ nonisolated extension ArtworkPalette {
             return neutral(band: band)
         }
 
-        let count = Double(counts[best])
-        return make(hue: hues[best] / count, saturation: saturations[best] / count, band: band)
+        func average(_ bucket: Int) -> Tone {
+            (hues[bucket] / Double(counts[bucket]), saturations[bucket] / Double(counts[bucket]))
+        }
+        let accents = weights.indices
+            .filter { $0 != best && weights[$0] > weights[best] * minimumAccentShare }
+            .sorted { weights[$0] > weights[$1] }
+            .prefix(2)
+        let dominant = average(best)
+        return make(
+            hue: dominant.hue, saturation: dominant.saturation, accents: accents.map(average), band: band)
+    }
+
+    private typealias Tone = (hue: Double, saturation: Double)
+    /// 代表色に対してこの重みに届かない色は、にじみや圧縮の雑音とみなして画面へ広げない。Musicfin の決定値。
+    private static let minimumAccentShare = 0.05
+    /// メッシュの 1 色ごとの上限。白い文字に 7.2 対 1 以上を残し、どの色がどこへ来ても読めるようにする。
+    private static let maximumMeshLuminance = 0.095
+
+    /// 背景が 1 色に沈まないよう、足りない色は代表色の両隣の色相で補う。
+    /// 無彩色のジャケットは彩度がほぼ 0 なので、色相をずらしても灰色のまま残る。
+    private static func meshAnchors(dominant: Tone, accents: [Tone]) -> MeshAnchors {
+        func ambient(_ tone: Tone, value: Double) -> Components {
+            components(hue: tone.hue, saturation: min(tone.saturation, 0.42), value: value)
+                .capped(toRelativeLuminance: maximumMeshLuminance)
+        }
+        let second = accents.first ?? (dominant.hue + 30, dominant.saturation)
+        let third = accents.dropFirst().first ?? (dominant.hue - 30, dominant.saturation)
+        return MeshAnchors(
+            primary: ambient(dominant, value: 0.34), secondary: ambient(second, value: 0.31),
+            tertiary: ambient(third, value: 0.28), deep: ambient(dominant, value: 0.22))
     }
 
     /// 白い文字を載せる地の相対輝度の上限。Apple のアルバム詳細の実測 0.238 に合わせた（仕様 1.2 章）。
@@ -247,7 +310,8 @@ nonisolated extension ArtworkPalette {
     }
 
     /// 取り出した色相・彩度を帯へ正規化し、グラデーションと前景を決める（仕様 1.2 章 手順 4〜6）。
-    private static func make(hue: Double, saturation: Double, band: Band) -> Self {
+    private static func make(hue: Double, saturation: Double, accents: [Tone] = [], band: Band) -> Self {
+        let dominant: Tone = (hue, saturation)
         let saturation = min(saturation, band.maximumSaturation)
         let value = band.value(forSaturation: saturation)
         let base = components(hue: hue, saturation: saturation, value: value)
@@ -255,17 +319,21 @@ nonisolated extension ArtworkPalette {
         // **暗くする前に決める。**暗くしても BT.601 は下がるだけなので、あとから白黒が覆ることはない。
         let prefersDarkForeground = base.luminance >= 0.6
         let middle = limited(base, band: band, prefersDarkForeground: prefersDarkForeground)
-        return Self(
-            stops: Stops(
-                // 両端の比は帯から引く。詳細は実測のアルバム詳細 162→172→153、
-                // フルプレイヤーは Apple 実測の 0.99→…→0.475 に合わせた比。横方向は一定でよい。
-                // 上限で基準色を暗くした場合も、同じ比のまま 3 点そろって下がる。
-                top: middle.scaled(by: band.topScale),
-                middle: middle,
-                bottom: middle.scaled(by: band.bottomScale)
-            ),
-            prefersDarkForeground: prefersDarkForeground
+        let stops = Stops(
+            // 両端の比は帯から引く。詳細は実測のアルバム詳細 162→172→153、
+            // フルプレイヤーは Apple 実測の 0.99→…→0.475 に合わせた比。
+            // 上限で基準色を暗くした場合も、同じ比のまま 3 点そろって下がる。
+            top: middle.scaled(by: band.topScale),
+            middle: middle,
+            bottom: middle.scaled(by: band.bottomScale)
         )
+        let mesh =
+            switch band {
+            case .detail:
+                MeshAnchors(primary: stops.top, secondary: middle, tertiary: middle, deep: stops.bottom)
+            case .player: meshAnchors(dominant: dominant, accents: accents)
+            }
+        return Self(stops: stops, meshAnchors: mesh, prefersDarkForeground: prefersDarkForeground)
     }
 
     /// `CGImage` を 32×32 の sRGB へ描き直して画素を取り出す。

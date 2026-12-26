@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - ジャンル
 
@@ -45,6 +46,10 @@ struct GenreListView: View {
     @State private var genres: [GenreEntry]?
     @State private var errorMessage: String?
 
+    private var horizontalMargin: CGFloat {
+        UIDevice.current.userInterfaceIdiom == .pad ? 34.5 : 20
+    }
+
     var body: some View {
         Group {
             if let genres {
@@ -61,25 +66,23 @@ struct GenreListView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppBackdrop())
-        .navigationTitle("ジャンル")
-        // 一覧の画面名は左寄せの largeTitle（仕様 1.1 章）。中央インラインにはしない。
-        .navigationBarTitleDisplayMode(.large)
-        .libraryNavigationMargins()
+        // 一覧の画面名は左寄せの大見出し（仕様 1.1 章）。中央インラインにはしない。
+        .libraryChildNavigationTitle(Text("ジャンル"))
         .task { await load() }
     }
 
     private func list(_ genres: [GenreEntry]) -> some View {
         List(genres) { genre in
-            NavigationLink {
-                GenreAlbumsView(genre: genre)
-            } label: {
+            NavigationLink(value: LibraryRoute.genre(name: genre.name, id: genre.genreID)) {
                 HStack(spacing: 14) {
                     MenuIcon(systemImage: "guitars")
                     Text(genre.name)
                 }
             }
-            // 行送りは変えずに左右だけ 20 pt へ寄せたいので、上下は既定と同じ 11 pt を保つ。
-            .listRowInsets(EdgeInsets(top: 11, leading: 20, bottom: 11, trailing: 20))
+            // 行送りは変えずに左右だけ画面名へ揃えたいので、上下は既定と同じ 11 pt を保つ。
+            .listRowInsets(
+                EdgeInsets(top: 11, leading: horizontalMargin, bottom: 11, trailing: horizontalMargin)
+            )
             // 先頭行の上には罫線を引かない（仕様 1.1 章）。
             .listRowSeparator(genre == genres.first ? .hidden : .automatic, edges: .top)
         }

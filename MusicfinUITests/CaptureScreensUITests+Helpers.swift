@@ -74,7 +74,7 @@ extension CaptureScreensUITests {
         return app.textFields.matching(
             NSPredicate(
                 format: "placeholderValue == %@ OR placeholderValue == %@",
-                "Artists, Songs, Lyrics, and More", "アーティスト、曲、歌詞など")
+                "Songs, Albums, Artists", "曲、アルバム、アーティスト")
         ).firstMatch
     }
 
@@ -124,8 +124,8 @@ extension CaptureScreensUITests {
     func searchFieldHasEnteredText(_ field: XCUIElement) -> Bool {
         guard let value = field.value as? String else { return false }
         return !value.isEmpty
-            && value != "Artists, Songs, Lyrics, and More"
-            && value != "アーティスト、曲、歌詞など"
+            && value != "Songs, Albums, Artists"
+            && value != "曲、アルバム、アーティスト"
     }
 
     /// シークバーが公開する m:ss を秒へ戻し、参照時刻へ着地したことを待つ。
