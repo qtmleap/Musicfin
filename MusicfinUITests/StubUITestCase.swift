@@ -212,9 +212,15 @@ class StubUITestCase: XCTestCase {
             field = secureField.exists ? secureField : element(identifier)
             require(field, "\(identifier) が無い")
         }
-        // 前の入力が残っていても末尾から消せるよう、右端を触ってカーソルを置く。
-        field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        // 前の入力が残っていても末尾から消せるよう、右寄りを触ってカーソルを置く。
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
         dismissKeyboardTutorial()
+        // 遅い VM では 1 回目の座標タップでキーボードフォーカスが移り切らないことがあるため、無ければ中央を押し直す。
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 5) {
+            field.tap()
+            dismissKeyboardTutorial()
+            _ = app.keyboards.firstMatch.waitForExistence(timeout: 10)
+        }
         let current = enteredText(of: field)
         if !current.isEmpty {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
