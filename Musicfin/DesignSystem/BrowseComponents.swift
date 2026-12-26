@@ -125,54 +125,6 @@ struct MenuIcon: View {
     }
 }
 
-/// 見出しと「すべて表示」を備えた横スクロールのセクション。
-/// Apple Music と同じく、見出し自体を送り先へのリンクにして余計な装飾を足さない。
-struct CarouselSection<Content: View, Destination: View>: View {
-    let title: LocalizedStringResource
-    @ViewBuilder var destination: Destination
-    @ViewBuilder var content: Content
-
-    /// 同じ画面のグリッドや大見出しと左端をそろえる。iPad の detail だけ 34.5 pt（仕様 6 章）。
-    private var horizontalMargin: CGFloat {
-        UIDevice.current.userInterfaceIdiom == .pad ? 34.5 : 20
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center) {
-                NavigationLink {
-                    destination
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(title)
-                            .font(.title2.bold())
-                            .foregroundStyle(Color.primary)
-                        Image(systemName: "chevron.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("\(title)をすべて表示"))
-                Spacer(minLength: 8)
-            }
-            .padding(.horizontal, horizontalMargin)
-
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 12) {
-                    content
-                }
-                // 同じ画面のグリッドと同じ余白にして、見出しとカードの左端も揃える。
-                .padding(.horizontal, horizontalMargin)
-                .scrollTargetLayout()
-            }
-            .scrollTargetBehavior(.viewAligned)
-            .scrollIndicators(.hidden)
-        }
-    }
-}
-
 /// ホームとアルバム一覧で同じ列幅を使い、ウインドウのリサイズ時にも列を揃える。
 /// 端末名ではなく利用可能幅で列数を決める（`docs/ui-spec.md` 6 章）。
 struct AlbumGridMetrics {

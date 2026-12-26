@@ -152,26 +152,17 @@ struct InteractionAndLocalizationTests {
         expect(finishes(0.5, -2000), "progress alone is enough")
     }
 
-    /// 閾値の比較は終了の担い手がまだ自前で持つ。共有判定を呼ぶようになるまでは、写しのずれをここで止める。
+    /// 担い手は実際の接触なしに動かせないので、共有判定を通っていることをソースで固定する。
+    /// 条件を写して持ち直すと、ここで検証した境界値と実機の挙動がずれる。
     private static func pinsCoordinatorDecisions() throws {
         let source = try String(
             contentsOfFile: "Musicfin/Features/NowPlaying/PlayerPresentationCoordinator.swift", encoding: .utf8)
         expect(
-            source.contains("PlayerGestureMath.shouldFinishDismiss(")
-                || [
-                    "dismissProgress = \(PlayerGestureMath.dismissProgress)\n",
-                    "dismissVelocity = \(Double(PlayerGestureMath.dismissVelocity))\n",
-                    "progress > Self.dismissProgress || isFlicked",
-                    "velocity > Self.dismissVelocity",
-                ].allSatisfy { source.contains($0) },
-            "coordinator finish rule drifted from PlayerGestureMath")
+            source.contains("PlayerGestureMath.shouldFinishDismiss("),
+            "coordinator must use the shared finish rule")
         expect(
-            source.contains("PlayerGestureMath.shouldBeginDismiss(")
-                || [
-                    "translation.y > 0, translation.y > abs(translation.x)",
-                    "pan.trackedScrollView == nil || pan.startedAtTop",
-                ].allSatisfy { source.contains($0) },
-            "coordinator begin rule drifted from PlayerGestureMath")
+            source.contains("PlayerGestureMath.shouldBeginDismiss("),
+            "coordinator must use the shared begin rule")
     }
 
     // MARK: - グリッド寸法

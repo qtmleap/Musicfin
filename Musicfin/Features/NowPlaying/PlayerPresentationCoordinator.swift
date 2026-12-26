@@ -6,11 +6,6 @@ import UIKit
 /// 提示・終了・指追従をまとめて持つ。提示中の controller と進行中の遷移は SwiftUI の更新で
 /// 作り直されてはいけないので、`Coordinator` 側に置く。
 final class PlayerPresentationCoordinator: NSObject {
-    /// 閉じると決める引きの割合と速さ。`.large` の sheet に合わせた操作上の決定値で、
-    /// Apple Music の実測値ではない。実機で触ってから見直す。
-    private static let dismissProgress = 0.33
-    private static let dismissVelocity = 800.0
-
     /// 提示の段階。**遷移中は要求に従わず、終わってから最新の要求を見直す**（仕様 4.1.1 章）。
     /// 進行中の遷移へ重ねて `dismiss` を投げると、その遷移が取り消されたときに表示と
     /// `isPresented` が食い違い、以後 SwiftUI からの更新が来ないまま戻せなくなる。
@@ -213,17 +208,17 @@ final class PlayerPresentationCoordinator: NSObject {
         // 引き始めの高さで割り続ける。「ミニプレイヤーから展開」では引くほど本文が縮むので、
         // **その場の高さで割ると縮みが進行を押し上げ、途中から勝手に閉じきってしまう。**
         if pan.state == .began { dismissHeight = max(view.bounds.height, 1) }
-        let progress = min(max(pan.translation(in: view).y / dismissHeight, 0), 1)
+        let progress = PlayerGestureMath.dismissFraction(
+            translationY: pan.translation(in: view).y, height: dismissHeight)
         switch pan.state {
         case .began:
             beginInteractiveDismiss()
         case .changed:
             interaction?.update(progress)
         case .ended:
-            // 3 分の 1 まで引いたか、下向きに十分速ければ閉じる。どちらでもなければ元へ戻す。
+            // 閉じる条件を満たさなければ元へ戻す。
             let velocity = pan.velocity(in: view).y
-            let isFlicked = velocity > Self.dismissVelocity
-            if progress > Self.dismissProgress || isFlicked {
+            if PlayerGestureMath.shouldFinishDismiss(progress: progress, velocityY: velocity) {
                 interaction?.finish()
             } else {
                 // 戻りだけは離した瞬間の速さを引き継いだばねに差し替える。既定の完了曲線は
@@ -303,12 +298,13 @@ extension PlayerPresentationCoordinator: UIGestureRecognizerDelegate {
         // UIKit 自身が管理する `translation(in:)` は `touchesMoved` が独自に間引いている変位と
         // 一致する保証がなく、実測で `(-4.0, 0.0)` のような横方向優勢の値が来て誤って拒否していた。
         // 同じ独自計測 (`directionDisplacement`) を使うことで、間引き判定と方向判定を揃える。
-        let translation = pan.directionDisplacement
         // 下向きで縦が優勢な動きだけを終了に使う。横と上向きはシークと本文へ渡す。
-        guard translation.y > 0, translation.y > abs(translation.x) else { return false }
         // 本文の中なら、接触を始めた時点で先頭にいた場合だけ終了にする。
         // 途中から始めたスクロールは先頭へ届いても終了へ取り替えない（仕様 4.1.1 章）。
-        return pan.trackedScrollView == nil || pan.startedAtTop
+        return PlayerGestureMath.shouldBeginDismiss(
+            translation: pan.directionDisplacement,
+            startsInScrollView: pan.trackedScrollView != nil,
+            startedAtTop: pan.startedAtTop)
     }
 
     func gestureRecognizer(

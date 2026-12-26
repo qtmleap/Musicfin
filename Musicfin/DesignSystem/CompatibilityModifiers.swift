@@ -37,15 +37,6 @@ extension View {
             buttonStyle(.borderedProminent)
         }
     }
-
-    @ViewBuilder
-    func compatibleGlassButton() -> some View {
-        if #available(iOS 26, *) {
-            buttonStyle(.glass)
-        } else {
-            buttonStyle(.bordered)
-        }
-    }
 }
 
 // MARK: - 端の帯

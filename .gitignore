@@ -41,6 +41,12 @@ node_modules/
 ## macOS
 .DS_Store
 
+## 作業中に出るレポートと検証の出力。手元で読めば足りるので追跡しない
+/docs/reports/
+/docs/superpowers/
+*.xcresult
+/build-release.log
+
 ## Claude Code のローカル設定・worktree
 .claude/settings.local.json
 .claude/worktrees/

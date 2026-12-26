@@ -38,9 +38,6 @@ nonisolated extension ArtworkPalette {
     /// R .634 / G .564 / B .562 と 3 成分でそろわず、単一の不透明度では説明が付かない。
     /// 一律に足す形なら (184,168,167) になり、3 成分とも実測と 3 階調以内で一致する。
     var selectedModeFill: Color { Color(stops.middle.shifted(by: 0.45).uiColor) }
-    /// 無効なダウンロードの記号。**Apple 実測は左の円と同じ濃さ（100%）**で、40% は
-    /// 「Musicfin はダウンロードを持たないので無効を形で示す」というこちら側の決定（仕様 7 章）。
-    var disabledForeground: Color { foreground.opacity(0.4) }
 }
 
 // MARK: - 画面へ敷く
