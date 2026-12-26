@@ -14,6 +14,8 @@ protocol AudioSessionBackend: AnyObject {
 
 @MainActor
 final class SystemAudioSessionBackend: AudioSessionBackend {
+    private let logger = Logger(subsystem: "jp.qleap.musicfin", category: "AudioSession")
+
     func setCategory(
         _ category: AVAudioSession.Category,
         mode: AVAudioSession.Mode,
@@ -23,7 +25,21 @@ final class SystemAudioSessionBackend: AudioSessionBackend {
     }
 
     func setActive(_ active: Bool) throws {
-        try AVAudioSession.sharedInstance().setActive(active)
+        guard active else {
+            try AVAudioSession.sharedInstance().setActive(false)
+            return
+        }
+        if #available(iOS 27.0, *) {
+            // 有効化は時間がかかるため、メインスレッドを塞ぐ同期 API だとシミュレータの UI が固まる。
+            let logger = logger
+            AVAudioSession.sharedInstance().activate(options: []) { activated, error in
+                guard !activated || error != nil else { return }
+                let message = error?.localizedDescription ?? "不明なエラー"
+                logger.error("オーディオセッションの有効化に失敗: \(message, privacy: .public)")
+            }
+            return
+        }
+        try AVAudioSession.sharedInstance().setActive(true)
     }
 }
 
