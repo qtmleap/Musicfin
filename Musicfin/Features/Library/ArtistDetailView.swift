@@ -11,6 +11,9 @@ struct ArtistDetailView: View {
     @State private var albums: [MediaItem] = []
     @State private var tracks: [MediaItem] = []
     @State private var isLoading = true
+    /// 曲や iPad の関連項目まで含め、取得を終えた。撮影テストはこれを待つ。
+    @State private var isFinished = false
+    @State private var loadError: String?
 
     private var usesWideLayout: Bool {
         UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
@@ -22,28 +25,21 @@ struct ArtistDetailView: View {
     }
 
     private var singlesAndEPs: [MediaItem] {
-        albums.filter(isSingleOrEP)
+        albums.filter(ArtistReleaseClassifier.isSingleOrEP)
     }
 
     private var fullAlbums: [MediaItem] {
-        albums.filter { !isSingleOrEP($0) }
+        albums.filter { !ArtistReleaseClassifier.isSingleOrEP($0) }
     }
 
     private var artistPlaylists: [MediaItem] {
-        library.playlists.filter { item in
-            itemReferencesArtist(item)
-                || item.displayName.localizedCaseInsensitiveContains(artist.displayName)
-                || item.overview?.localizedCaseInsensitiveContains(artist.displayName) == true
-        }
+        ArtistReleaseClassifier.playlists(library.playlists, for: artist)
     }
 
     private var similarArtists: [MediaItem] {
-        let genres = Set((artist.genres ?? []).map(normalizedMetadata))
-        guard !genres.isEmpty else { return [] }
-        return library.artists.filter { candidate in
-            candidate.id != artist.id
-                && !genres.isDisjoint(with: Set((candidate.genres ?? []).map(normalizedMetadata)))
-        }
+        // 値で開いた画面は ID と名前しか持たないことがある。手掛かりのジャンルは取得済みの一覧から補う。
+        let source = library.artists.first { $0.id == artist.id } ?? artist
+        return ArtistReleaseClassifier.similarArtists(to: source, in: library.artists)
     }
 
     var body: some View {
@@ -59,7 +55,7 @@ struct ArtistDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { artistToolbar }
         .overlay(alignment: .topLeading) {
-            if !isLoading {
+            if isFinished {
                 Color.clear
                     .frame(width: 1, height: 1)
                     .accessibilityElement()
@@ -84,15 +80,10 @@ struct ArtistDetailView: View {
                         ArtworkView(item: artist, size: 86, cornerRadius: 43)
                             .padding(.top, 12)
 
-                        HStack(spacing: 6) {
-                            Text(artist.displayName)
-                                .font(.title.bold())
-                                .lineLimit(1)
-                            Image(systemName: "chevron.right")
-                                .font(.headline)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 24)
+                        Text(artist.displayName)
+                            .font(.title.bold())
+                            .lineLimit(1)
+                            .padding(.horizontal, 24)
                     }
 
                     TrackListActions(
@@ -115,11 +106,14 @@ struct ArtistDetailView: View {
 
     @ViewBuilder
     private func compactAlbums(metrics: AlbumGridMetrics) -> some View {
+        errorCard
         if isLoading {
             ProgressView().padding(.top, 40)
         } else if albums.isEmpty {
-            ContentUnavailableView("アルバムがありません", systemImage: "square.stack")
-                .padding(.top, 40)
+            if loadError == nil {
+                ContentUnavailableView("アルバムがありません", systemImage: "square.stack")
+                    .padding(.top, 40)
+            }
         } else {
             LazyVGrid(
                 columns: metrics.gridItems, alignment: .leading,
@@ -157,11 +151,13 @@ struct ArtistDetailView: View {
                     .padding(.bottom, 8)
                 }
 
+                errorCard
+
                 if isLoading {
                     ProgressView()
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 50)
-                } else {
+                } else if loadError == nil || !albums.isEmpty {
                     mediaSection(title: "Albums", items: fullAlbums)
                     mediaSection(
                         title: "Artist Playlists", items: artistPlaylists,
@@ -179,6 +175,14 @@ struct ArtistDetailView: View {
             .padding(.bottom, 130)
         }
         .accessibilityIdentifier("artist.detail.viewport")
+    }
+
+    /// 曲だけ取れなかった場合も、アルバムを残したまま再試行できるようにする。
+    @ViewBuilder
+    private var errorCard: some View {
+        if let loadError {
+            LoadErrorView(message: loadError) { await load() }
+        }
     }
 
     private func mediaSection(
@@ -221,9 +225,9 @@ struct ArtistDetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 22) {
                         ForEach(similarArtists) { candidate in
-                            NavigationLink {
-                                ArtistDetailView(artist: candidate)
-                            } label: {
+                            NavigationLink(
+                                value: AppNavigationTarget.artist(id: candidate.id, name: candidate.name)
+                            ) {
                                 VStack(spacing: 9) {
                                     ArtworkView(item: candidate, size: 170, cornerRadius: 85)
                                     Text(candidate.displayName)
@@ -242,15 +246,16 @@ struct ArtistDetailView: View {
     }
 
     private func albumLink(_ album: MediaItem, size: CGFloat) -> some View {
-        NavigationLink {
-            AlbumDetailView(album: album)
-        } label: {
+        // iPad は同じ部品で関連プレイリストも並べるので、種別を見て行き先を選ぶ。
+        MediaItemLink(item: album) {
             // 同じアーティストの一覧なので、サブタイトルは名前の繰り返しではなく年にする。
             AlbumCard(
                 item: album, size: size,
                 subtitle: album.productionYear.map(String.init) ?? "")
         }
         .buttonStyle(.plain)
+        // すでにこのアーティストの画面なので、同じ画面へ移る項目は出さない。
+        .contextMenu { AlbumContextMenuItems(album: album, showsArtistNavigation: false) }
         // 撮影テストがアルバムを持つアーティストを選べるよう、一覧と同じ識別子を付ける。
         .accessibilityIdentifier("album.card")
     }
@@ -263,18 +268,19 @@ struct ArtistDetailView: View {
                     Task { await library.toggleFavorite(artist) }
                 } label: {
                     // ツールバーの記号はアクセント色にしない（仕様 1.1 章）。tint を継がせない。
-                    Image(systemName: artist.isFavorite ? "star.fill" : "star")
+                    Image(systemName: library.isFavorite(for: artist) ? "star.fill" : "star")
                         .foregroundStyle(Color.primary)
                 }
-                .accessibilityLabel(artist.isFavorite ? "お気に入りから削除" : "お気に入りに追加")
+                .accessibilityLabel(library.isFavorite(for: artist) ? "お気に入りから削除" : "お気に入りに追加")
 
                 Menu {
                     Button {
                         Task { await library.toggleFavorite(artist) }
                     } label: {
+                        let favorite = library.isFavorite(for: artist)
                         Label(
-                            artist.isFavorite ? "お気に入りから削除" : "お気に入りに追加",
-                            systemImage: artist.isFavorite ? "star.slash" : "star"
+                            favorite ? "お気に入りから削除" : "お気に入りに追加",
+                            systemImage: favorite ? "star.slash" : "star"
                         )
                     }
                 } label: {
@@ -286,46 +292,37 @@ struct ArtistDetailView: View {
         }
     }
 
-    private func isSingleOrEP(_ album: MediaItem) -> Bool {
-        let name = normalizedMetadata(album.displayName)
-        let hasReleaseSuffix =
-            name.hasSuffix(" single") || name.hasSuffix("-single") || name.hasSuffix(" ep")
-            || name.hasSuffix("-ep") || name.contains(" single ") || name.contains(" ep ")
-        return hasReleaseSuffix || (album.childCount.map { $0 <= 3 } ?? false)
-    }
-
-    private func itemReferencesArtist(_ item: MediaItem) -> Bool {
-        item.artistItems?.contains { $0.id == artist.id } == true
-            || item.albumArtists?.contains { $0.id == artist.id } == true
-            || item.artists?.contains {
-                normalizedMetadata($0) == normalizedMetadata(artist.displayName)
-            } == true
-            || item.albumArtist.map(normalizedMetadata) == normalizedMetadata(artist.displayName)
-    }
-
-    private func normalizedMetadata(_ value: String) -> String {
-        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     private func load() async {
-        async let fetchedAlbums = library.albums(byArtist: artist)
-        // iPad は compact 幅で生成されたあとに split view が展開し得るため、初期 size class では省かない。
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            await library.loadPlaylists()
-            await library.loadArtists()
-        }
-        albums = await fetchedAlbums
-        // 専用の全曲APIを増やさず、表示に必要なアルバム取得結果から再生キューを組み立てる。
-        tracks = await withTaskGroup(of: [MediaItem].self, returning: [MediaItem].self) { group in
-            for album in albums {
-                group.addTask { await library.tracks(for: album) }
+        loadError = nil
+        isLoading = albums.isEmpty
+        // 曲はアルバムを待たせずに並行して取り、先に届いたアルバムから見せる。
+        async let fetchedTracks = library.fetchArtistTracks(artistID: artist.id)
+        do {
+            albums = try await library.fetchAlbums(byArtist: artist)
+            isLoading = false
+            // iPad は compact 幅で生成されたあとに split view が展開し得るため、初期 size class では省かない。
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                await library.loadPlaylists()
+                await library.loadArtists()
             }
-            var result: [MediaItem] = []
-            for await albumTracks in group { result.append(contentsOf: albumTracks) }
-            return result
+            let found = try await fetchedTracks
+            tracks = inDisplayOrder(found)
+        } catch {
+            // 画面を離れた取消は失敗ではない。次に現れたときに取り直す。
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            loadError = error.localizedDescription
         }
         isLoading = false
+        isFinished = true
+    }
+
+    /// サーバーはアルバム名順で返すので、画面の並びに合わせて組み直す。
+    /// 客演などアルバム一覧に無い曲は末尾へ残す。
+    private func inDisplayOrder(_ found: [MediaItem]) -> [MediaItem] {
+        let byAlbum = Dictionary(grouping: found) { $0.albumId ?? "" }
+        let listed = Set(albums.map(\.id))
+        return albums.flatMap { (byAlbum[$0.id] ?? []).inAlbumOrder() }
+            + found.filter { !listed.contains($0.albumId ?? "") }
     }
 }
 

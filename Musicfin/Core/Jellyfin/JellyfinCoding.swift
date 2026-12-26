@@ -28,8 +28,7 @@ nonisolated enum JellyfinCoding {
         }
         decoder.dateDecodingStrategy = .custom { decoder in
             let raw = try decoder.singleValueContainer().decode(String.self)
-            if let date = ISO8601DateFormatter.jellyfinFractional.date(from: raw) { return date }
-            if let date = ISO8601DateFormatter.jellyfinPlain.date(from: raw) { return date }
+            if let date = parseISO8601Date(raw) { return date }
             throw DecodingError.dataCorruptedError(
                 in: try decoder.singleValueContainer(),
                 debugDescription: "日付として解釈できません: \(raw)"
@@ -48,16 +47,13 @@ nonisolated enum JellyfinCoding {
         }
         return encoder
     }()
-}
-nonisolated
+    // デコードは任意のスレッドから並行に走るので、共有しても安全な値型の書式を使う。
+    // 参照型の `Formatter` を共有すると、安全性をコンパイラに確かめさせられない。
+    private static let fractionalDateStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let plainDateStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
 
-    extension ISO8601DateFormatter
-{
-    fileprivate nonisolated(unsafe) static let jellyfinFractional: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-
-    fileprivate nonisolated(unsafe) static let jellyfinPlain = ISO8601DateFormatter()
+    /// Jellyfin の日時は小数秒の有無が項目や版で揺れるので、両方の書式を順に試す。
+    static func parseISO8601Date(_ raw: String) -> Date? {
+        (try? fractionalDateStyle.parse(raw)) ?? (try? plainDateStyle.parse(raw))
+    }
 }

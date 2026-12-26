@@ -13,22 +13,11 @@ final class AlbumCatalog {
     private var duplicatePages = 0
     private var nextIndex = 0
 
-    var genres: [String] {
-        guard isComplete else { return [] }
-        return Set(
-            items.flatMap { $0.genres ?? [] }
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-        )
-        .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
+    /// 一覧の描画は行ごとにジャンルを引くので、取得のたびに一度だけ集約して持つ。
+    private(set) var genres: [String] = []
+    private var albumsByGenre: [String: [MediaItem]] = [:]
 
-    func albums(in genre: String) -> [MediaItem] {
-        guard isComplete else { return [] }
-        return items.filter {
-            ($0.genres ?? []).contains { $0.trimmingCharacters(in: .whitespacesAndNewlines) == genre }
-        }
-    }
+    func albums(in genre: String) -> [MediaItem] { albumsByGenre[genre] ?? [] }
 
     func loadNext(fetch: (Int) async throws -> QueryResult<MediaItem>) async {
         await requestPage(reset: false, fetch: fetch)
@@ -64,9 +53,22 @@ final class AlbumCatalog {
             // 重複を除いた表示件数ではなく、サーバーから受け取った件数で次の位置を決める。
             nextIndex += page.items.count
             isComplete = nextIndex >= page.totalRecordCount || page.items.isEmpty
+            indexGenres()
         } catch {
             if !Task.isCancelled { errorMessage = error.localizedDescription }
         }
+    }
+
+    /// 途中の分類は見せないので、未完了のあいだは空にする。
+    private func indexGenres() {
+        var grouped: [String: [MediaItem]] = [:]
+        for album in isComplete ? items : [] {
+            // 空白違いで同じ名前になる値が 1 枚に並んでいても、同じ区分へ二度は入れない。
+            let names = Set((album.genres ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+            for name in names where !name.isEmpty { grouped[name, default: []].append(album) }
+        }
+        albumsByGenre = grouped
+        genres = grouped.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     func loadAll(fetch: (Int) async throws -> QueryResult<MediaItem>) async {

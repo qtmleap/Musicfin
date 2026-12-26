@@ -6,6 +6,12 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		BF3B152A04E0FF9C7C3556DA /* QuantumLeapUpdates in Frameworks */ = {isa = PBXBuildFile; productRef = FC253AB22113327258E247C0 /* QuantumLeapUpdates */; };
+		7A1F0C3E5B9D4E2A8C6F1B01 /* JellyfinSDK in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1F0C3E5B9D4E2A8C6F1B02 /* JellyfinSDK */; };
+		7A1F0C3E5B9D4E2A8C6F1B03 /* JellyfinSDKUI in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1F0C3E5B9D4E2A8C6F1B04 /* JellyfinSDKUI */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		1A00000000000000000000A3 /* Musicfin.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Musicfin.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		1A00000000000000000000C1 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -22,6 +28,9 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BF3B152A04E0FF9C7C3556DA /* QuantumLeapUpdates in Frameworks */,
+				7A1F0C3E5B9D4E2A8C6F1B01 /* JellyfinSDK in Frameworks */,
+				7A1F0C3E5B9D4E2A8C6F1B03 /* JellyfinSDKUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -81,6 +90,11 @@
 				1A00000000000000000000A6 /* Musicfin */,
 			);
 			name = Musicfin;
+			packageProductDependencies = (
+				FC253AB22113327258E247C0 /* QuantumLeapUpdates */,
+				7A1F0C3E5B9D4E2A8C6F1B02 /* JellyfinSDK */,
+				7A1F0C3E5B9D4E2A8C6F1B04 /* JellyfinSDKUI */,
+			);
 			productName = Musicfin;
 			productReference = 1A00000000000000000000A3 /* Musicfin.app */;
 			productType = "com.apple.product-type.application";
@@ -153,6 +167,10 @@
 			);
 			mainGroup = 1A00000000000000000000A4;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				1DCC22D3EDB93FBD467EEFAC /* XCRemoteSwiftPackageReference "QuantumLeap" */,
+				7A1F0C3E5B9D4E2A8C6F1B05 /* XCRemoteSwiftPackageReference "JellyfinSDK" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 1A00000000000000000000A5 /* Products */;
 			projectDirPath = "";
@@ -220,7 +238,7 @@
 					"DEBUG=1",
 					"$(inherited)",
 				);
-				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -251,7 +269,7 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				GCC_NO_COMMON_BLOCKS = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
@@ -284,7 +302,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = jp.qleap.musicfin;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -312,7 +330,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = jp.qleap.musicfin;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -329,7 +347,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				LM_SKIP_METADATA_EXTRACTION = YES;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = jp.qleap.musicfinUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -348,7 +366,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				LM_SKIP_METADATA_EXTRACTION = YES;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = jp.qleap.musicfinUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -391,6 +409,43 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		1DCC22D3EDB93FBD467EEFAC /* XCRemoteSwiftPackageReference "QuantumLeap" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/qtmleap/QuantumLeap.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.0;
+			};
+		};
+		7A1F0C3E5B9D4E2A8C6F1B05 /* XCRemoteSwiftPackageReference "JellyfinSDK" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/qtmleap/JellyfinSDK.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.2.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		FC253AB22113327258E247C0 /* QuantumLeapUpdates */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1DCC22D3EDB93FBD467EEFAC /* XCRemoteSwiftPackageReference "QuantumLeap" */;
+			productName = QuantumLeapUpdates;
+		};
+		7A1F0C3E5B9D4E2A8C6F1B02 /* JellyfinSDK */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 7A1F0C3E5B9D4E2A8C6F1B05 /* XCRemoteSwiftPackageReference "JellyfinSDK" */;
+			productName = JellyfinSDK;
+		};
+		7A1F0C3E5B9D4E2A8C6F1B04 /* JellyfinSDKUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 7A1F0C3E5B9D4E2A8C6F1B05 /* XCRemoteSwiftPackageReference "JellyfinSDK" */;
+			productName = JellyfinSDKUI;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 1A00000000000000000000A1 /* Project object */;
 }

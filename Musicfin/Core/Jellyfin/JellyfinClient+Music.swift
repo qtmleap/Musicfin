@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - 認証
 
@@ -50,6 +51,11 @@ nonisolated extension JellyfinClient {
             as: AuthenticationResult.self
         )
     }
+
+    /// サーバー側のトークンを無効にする。端末から消すだけでは、漏れたトークンが使え続けてしまう。
+    func logout() async throws {
+        try await post("/Sessions/Logout")
+    }
 }
 
 // MARK: - ライブラリ取得
@@ -63,6 +69,51 @@ nonisolated extension JellyfinClient {
         var query: [String: String?] = ["userId": userID, "fields": Self.listFields]
         for (key, value) in extra { query[key] = value }
         return query
+    }
+
+    /// 1 回の要求で受け取る件数。
+    private static let pageSize = 200
+    /// 件数の申告が壊れたサーバーに対して、際限なく要求し続けないための上限。
+    private static let maximumItems = 10_000
+
+    /// 続きを読む操作のない一覧を最後まで取得する。1 回の上限で切ると、残りの曲が黙って欠ける。
+    ///
+    /// プレイリストは同じ曲を何度も含められるので、重複は除かない。
+    /// - Parameter limit: 呼び出し側が必要とする件数。既定では安全のための上限まで読む。
+    private func fetchAll(
+        _ path: String, query: [String: String?], pageSize: Int = pageSize, limit: Int = maximumItems
+    ) async throws -> QueryResult<MediaItem> {
+        try await fetchAll(pageSize: pageSize, limit: limit) { startIndex, count in
+            var query = query
+            query["startIndex"] = String(startIndex)
+            query["limit"] = String(count)
+            return try await get(path, query: query)
+        }
+    }
+
+    /// 1 ページの取り方を呼び出し側に任せる。ページ単位で公開した検索と、全件を読む検索で条件がずれないようにする。
+    private func fetchAll(
+        pageSize: Int = pageSize, limit: Int,
+        page: (_ startIndex: Int, _ count: Int) async throws -> QueryResult<MediaItem>
+    ) async throws -> QueryResult<MediaItem> {
+        let limit = min(max(1, limit), Self.maximumItems)
+        let pageSize = max(1, pageSize)
+        var result = try await page(0, min(pageSize, limit))
+        while result.items.count < min(result.totalRecordCount, limit) {
+            try Task.checkCancellation()
+            // 要求した件数より少なく返すサーバーでも飛ばさないよう、受け取った件数だけ進める。
+            let next = try await page(result.items.count, min(pageSize, limit - result.items.count))
+            guard !next.items.isEmpty else { break }
+            result.items.append(contentsOf: next.items)
+            result.totalRecordCount = next.totalRecordCount
+        }
+        // 要求した件数を守らないサーバーでも、呼び出し側が決めた量を超えて渡さない。
+        result.items = Array(result.items.prefix(limit))
+        // 呼び出し側が選んだ件数で止めたのは意図どおりなので、欠けとして記録しない。
+        if limit == Self.maximumItems, result.totalRecordCount > limit {
+            Self.logger.error("Truncated at \(Self.maximumItems) of \(result.totalRecordCount) items")
+        }
+        return result
     }
 
     /// アルバム一覧。
@@ -96,57 +147,36 @@ nonisolated extension JellyfinClient {
             ]))
     }
 
+    /// プレイリストの全件。
+    /// - Parameter limit: 1 回の要求で受け取る件数。続きも読むので、結果の件数は制限しない。
     func fetchPlaylists(limit: Int = 200) async throws -> QueryResult<MediaItem> {
-        try await get(
+        try await fetchAll(
             "/Items",
             query: itemsQuery(extra: [
                 "includeItemTypes": "Playlist",
                 "recursive": "true",
                 "sortBy": "SortName",
-                "limit": String(limit),
-            ]))
-    }
-
-    /// ライブラリ内の全曲。件数が多くても画面を先に出せるよう、ページ単位で取得する。
-    func fetchTracks(startIndex: Int = 0, limit: Int = 100) async throws -> QueryResult<MediaItem> {
-        try await get(
-            "/Items",
-            query: itemsQuery(extra: [
-                "includeItemTypes": "Audio",
-                "recursive": "true",
-                "sortBy": "SortName",
-                "sortOrder": "Ascending",
-                "startIndex": String(startIndex),
-                "limit": String(limit),
-            ]))
+            ]), pageSize: limit)
     }
 
     /// アルバム内のトラック。ディスク番号 → トラック番号の順で並べる。
     func fetchTracks(inAlbum albumID: String) async throws -> QueryResult<MediaItem> {
-        try await get(
+        try await fetchAll(
             "/Items",
             query: itemsQuery(extra: [
                 "parentId": albumID,
                 "includeItemTypes": "Audio",
                 "sortBy": "ParentIndexNumber,IndexNumber,SortName",
-                "limit": "500",
             ]))
     }
 
     /// プレイリスト内のトラック。並び順はプレイリストの定義に従う。
     func fetchTracks(inPlaylist playlistID: String) async throws -> QueryResult<MediaItem> {
-        guard let userID else { throw JellyfinError.missingCredentials }
-        return try await get(
-            "/Playlists/\(playlistID)/Items",
-            query: [
-                "userId": userID,
-                "fields": Self.listFields,
-                "limit": "1000",
-            ])
+        try await fetchAll("/Playlists/\(Self.pathSegment(playlistID))/Items", query: itemsQuery(extra: [:]))
     }
 
     func fetchAlbums(byArtist artistID: String) async throws -> QueryResult<MediaItem> {
-        try await get(
+        try await fetchAll(
             "/Items",
             query: itemsQuery(extra: [
                 "albumArtistIds": artistID,
@@ -154,66 +184,162 @@ nonisolated extension JellyfinClient {
                 "recursive": "true",
                 "sortBy": "PremiereDate,ProductionYear,SortName",
                 "sortOrder": "Descending",
-                "limit": "200",
             ]))
     }
 
-    func fetchItem(id: String) async throws -> MediaItem {
-        guard let userID else { throw JellyfinError.missingCredentials }
-        return try await get("/Items/\(id)", query: ["userId": userID, "fields": Self.listFields])
-    }
-
-    // MARK: ホーム画面用のセクション
-
-    func fetchRecentlyAdded(limit: Int = 20) async throws -> [MediaItem] {
-        try await fetchAlbums(limit: limit, sortBy: "DateCreated", sortOrder: "Descending").items
-    }
-
-    func fetchFrequentlyPlayed(limit: Int = 20) async throws -> [MediaItem] {
+    /// 音楽のジャンル一覧。全アルバムを読んで集計しなくても、サーバーの分類をそのまま受け取れる。
+    func fetchMusicGenres() async throws -> [MediaItem] {
         let result: QueryResult<MediaItem> = try await get(
-            "/Items",
-            query: itemsQuery(extra: [
-                "includeItemTypes": "MusicAlbum",
-                "recursive": "true",
-                "sortBy": "PlayCount",
-                "sortOrder": "Descending",
-                "filters": "IsPlayed",
-                "limit": String(limit),
-            ]))
+            "/MusicGenres", query: itemsQuery(extra: ["recursive": "true", "sortBy": "SortName"]))
         return result.items
     }
 
-    func fetchFavoriteTracks(limit: Int = 200) async throws -> [MediaItem] {
+    /// 指定ジャンルのアルバム全件。
+    func fetchAlbums(genreID: String) async throws -> [MediaItem] {
+        try await fetchAll(
+            "/Items",
+            query: itemsQuery(extra: [
+                "includeItemTypes": "MusicAlbum",
+                "genreIds": genreID,
+                "recursive": "true",
+                "sortBy": "SortName",
+            ])
+        ).items
+    }
+
+    /// アーティストの全曲。アルバムごとに問い合わせると、枚数分の要求が走ってしまう。
+    func fetchArtistTracks(artistID: String) async throws -> [MediaItem] {
+        try await fetchAll(
+            "/Items",
+            query: itemsQuery(extra: [
+                "includeItemTypes": "Audio",
+                "artistIds": artistID,
+                "recursive": "true",
+                "sortBy": "Album,ParentIndexNumber,IndexNumber",
+            ])
+        ).items
+    }
+
+    /// ライブラリ全体から無作為に選んだ曲。取得済みの範囲で混ぜると、先頭のページの曲しか流れない。
+    /// 並びは要求のたびに変わり、続きを読むと重複や欠けが出るので 1 回で受け取る。
+    func fetchRandomTracks(limit: Int = 200, favoriteOnly: Bool = false) async throws -> [MediaItem] {
         let result: QueryResult<MediaItem> = try await get(
             "/Items",
             query: itemsQuery(extra: [
                 "includeItemTypes": "Audio",
                 "recursive": "true",
-                "filters": "IsFavorite",
-                "sortBy": "SortName",
+                "sortBy": "Random",
+                "filters": favoriteOnly ? "IsFavorite" : nil,
                 "limit": String(limit),
             ]))
         return result.items
     }
 
+    /// 指定した順に並べた曲。画面に読み込み済みの範囲だけを再生すると、続きの曲がキューから欠ける。
+    /// - Parameters:
+    ///   - sortBy: 並び。画面と違う順で受け取ると、上限で切れたときに見えている曲が欠ける。
+    ///   - limit: キューに積む曲数の上限。既定では大きなライブラリの曲も落とさない。
+    func fetchAllTracks(
+        favoriteOnly: Bool = false, sortBy: String = "SortName", limit: Int = 10_000
+    ) async throws -> [MediaItem] {
+        try await fetchAll(
+            "/Items",
+            query: itemsQuery(extra: [
+                "includeItemTypes": "Audio",
+                "recursive": "true",
+                "sortBy": sortBy,
+                "filters": favoriteOnly ? "IsFavorite" : nil,
+            ]), limit: limit
+        ).items
+    }
+
+    func fetchItem(id: String) async throws -> MediaItem {
+        guard let userID else { throw JellyfinError.missingCredentials }
+        return try await get("/Items/\(Self.pathSegment(id))", query: ["userId": userID, "fields": Self.listFields])
+    }
+
     // MARK: 検索
 
-    func search(term: String, limit: Int = 40) async throws -> QueryResult<MediaItem> {
+    /// どの種別も同じ位置から読む検索。件数の合計は全種別の申告を足したもの。
+    func search(
+        term: String, startIndex: Int = 0, limitPerType: Int = 50
+    ) async throws -> QueryResult<MediaItem> {
+        let page = try await searchPage(
+            term: term, cursor: SearchCursor(startIndex: startIndex), limitPerType: limitPerType)
+        return QueryResult(items: page.items, totalRecordCount: page.cursor.totalRecordCount, startIndex: startIndex)
+    }
+
+    /// 種別を横断した検索。まとめて問い合わせると件数の枠を曲が使い切り、同じ語のアルバムなどが 1 件も残らない。
+    /// - Parameters:
+    ///   - cursor: 前のページが返した続きの位置。読み終えた種別には問い合わせない。
+    ///   - limitPerType: 種別ごとの件数。
+    func searchPage(
+        term: String, cursor: SearchCursor = .initial, limitPerType: Int = 50
+    ) async throws -> CrossTypeSearchPage {
+        func page(_ type: ItemKind, _ position: SearchCursor.Position) async throws -> QueryResult<MediaItem>? {
+            guard position.hasMore else { return nil }
+            return try await searchPage(
+                term: term, type: type.rawValue, startIndex: position.nextStartIndex, limit: limitPerType)
+        }
+        async let artists = page(.musicArtist, cursor.artists)
+        async let albums = page(.musicAlbum, cursor.albums)
+        async let playlists = page(.playlist, cursor.playlists)
+        async let tracks = page(.audio, cursor.tracks)
+        return try await CrossTypeSearchPage(
+            after: cursor, artists: artists, albums: albums, playlists: playlists, tracks: tracks)
+    }
+
+    /// 1 種別の検索結果を 1 ページだけ取る。
+    /// - Parameter sortBy: 省くとサーバーの関連度順になる。
+    private func searchPage(
+        term: String, type: String, favoriteOnly: Bool = false, sortBy: String? = nil, startIndex: Int, limit: Int
+    ) async throws -> QueryResult<MediaItem> {
         try await get(
             "/Items",
             query: itemsQuery(extra: [
                 "searchTerm": term,
-                "includeItemTypes": "Audio,MusicAlbum,MusicArtist,Playlist",
+                "includeItemTypes": type,
                 "recursive": "true",
+                "sortBy": sortBy,
+                "filters": favoriteOnly ? "IsFavorite" : nil,
+                "startIndex": String(startIndex),
                 "limit": String(limit),
             ]))
+    }
+
+    /// アルバムだけを対象にした検索。取得済みの一覧を絞り込むと、まだ読んでいないアルバムが見つからない。
+    func searchAlbums(query: String, limit: Int = 200) async throws -> [MediaItem] {
+        try await fetchAll(limit: limit) { startIndex, count in
+            try await searchAlbumsPage(query: query, startIndex: startIndex, limit: count)
+        }.items
+    }
+
+    /// 続きを読めるよう、件数の合計も返すアルバムの検索。
+    func searchAlbumsPage(
+        query: String, startIndex: Int = 0, limit: Int = 200
+    ) async throws -> QueryResult<MediaItem> {
+        try await searchPage(
+            term: query, type: "MusicAlbum", sortBy: "SortName", startIndex: startIndex, limit: limit)
+    }
+
+    /// 曲だけを対象にした検索。取得済みの一覧を絞り込むと、まだ読んでいない曲が見つからない。
+    func searchTracks(query: String, favoriteOnly: Bool = false, limit: Int = 200) async throws -> [MediaItem] {
+        try await searchTracksPage(query: query, favoriteOnly: favoriteOnly, limit: limit).items
+    }
+
+    /// 続きを読めるよう、件数の合計も返す曲の検索。
+    func searchTracksPage(
+        query: String, favoriteOnly: Bool = false, startIndex: Int = 0, limit: Int = 200
+    ) async throws -> QueryResult<MediaItem> {
+        try await searchPage(
+            term: query, type: "Audio", favoriteOnly: favoriteOnly, startIndex: startIndex, limit: limit)
     }
 
     /// 指定トラックを起点にした自動生成プレイリスト。
     func fetchInstantMix(from itemID: String, limit: Int = 100) async throws -> [MediaItem] {
         guard let userID else { throw JellyfinError.missingCredentials }
         let result: QueryResult<MediaItem> = try await get(
-            "/Items/\(itemID)/InstantMix",
+            "/Items/\(Self.pathSegment(itemID))/InstantMix",
             query: [
                 "userId": userID,
                 "fields": Self.listFields,
@@ -227,7 +353,7 @@ nonisolated extension JellyfinClient {
     /// 時間同期歌詞。サーバーに歌詞が無い場合は 404 になるので nil を返す。
     func fetchLyrics(itemID: String) async throws -> [LyricLine]? {
         do {
-            let response: LyricResponse = try await get("/Audio/\(itemID)/Lyrics")
+            let response: LyricResponse = try await get("/Audio/\(Self.pathSegment(itemID))/Lyrics")
             return response.lyrics
         } catch let JellyfinError.http(status, _) where status == 404 {
             return nil
@@ -238,7 +364,7 @@ nonisolated extension JellyfinClient {
 
     func setFavorite(_ isFavorite: Bool, itemID: String) async throws {
         guard let userID else { throw JellyfinError.missingCredentials }
-        let path = "/UserFavoriteItems/\(itemID)"
+        let path = try "/UserFavoriteItems/\(Self.pathSegment(itemID))"
         if isFavorite {
             try await post(path, query: ["userId": userID])
         } else {
@@ -249,33 +375,16 @@ nonisolated extension JellyfinClient {
 
 // MARK: - 再生状況の報告
 
-nonisolated struct PlaybackProgressBody: Encodable, Sendable {
-    var itemId: String
-    var playSessionId: String
-    var positionTicks: Int64
-    var isPaused: Bool
-    var isMuted: Bool = false
-    var canSeek: Bool = true
-    var playMethod: String = "DirectStream"
-    var repeatMode: String = "RepeatNone"
-}
-
-nonisolated struct PlaybackStoppedBody: Encodable, Sendable {
-    var itemId: String
-    var playSessionId: String
-    var positionTicks: Int64
-}
-
-nonisolated extension JellyfinClient {
+nonisolated extension JellyfinClient: PlaybackReportingClient {
     func reportPlaybackStart(_ body: PlaybackProgressBody) async throws {
-        try await post("/Sessions/Playing", body: body)
+        try await postReport("/Sessions/Playing", body: body)
     }
 
     func reportPlaybackProgress(_ body: PlaybackProgressBody) async throws {
-        try await post("/Sessions/Playing/Progress", body: body)
+        try await postReport("/Sessions/Playing/Progress", body: body)
     }
 
     func reportPlaybackStopped(_ body: PlaybackStoppedBody) async throws {
-        try await post("/Sessions/Playing/Stopped", body: body)
+        try await postReport("/Sessions/Playing/Stopped", body: body)
     }
 }

@@ -9,8 +9,16 @@ def secret_references(value)
   else []
   end
 end
-raise "shared deployment credential fallback" unless secret_references(workflow).all? { |name| name.start_with?("MUSICFIN_") }
 deploy = workflow.fetch("jobs").fetch("deploy")
+# 非公開パッケージの読み取り token だけは共通名を使う。deploy の quantumleap-auth の with.token に限って
+# 完全一致で許し、検査対象から外す。他の場所に同じ名前が現れたら、下の接頭辞の検査で落ちる。
+package_auth = deploy.fetch("steps").select { |s| s["uses"] == "./.github/actions/quantumleap-auth" }
+raise "deploy must have one package access step" unless package_auth.size == 1
+unless package_auth.first["with"] == { "token" => "${{ secrets.QUANTUMLEAP_READ_TOKEN }}" }
+  raise "package access must use only QUANTUMLEAP_READ_TOKEN"
+end
+package_auth.first.fetch("with").delete("token")
+raise "shared deployment credential fallback" unless secret_references(workflow).all? { |name| name.start_with?("MUSICFIN_") }
 raise "deployment must use testflight" unless deploy["environment"] == "testflight"
 step = deploy.fetch("steps").find { |s| s["name"] == "Deploy" }
 {

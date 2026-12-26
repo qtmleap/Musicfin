@@ -9,16 +9,16 @@ struct ArtworkImageDecoderTests {
         let mirrored = ArtworkImageDecoder.decode(try jpeg(orientation: 2))!
         let clockwise = ArtworkImageDecoder.decode(try jpeg(orientation: 6))!
         let counterclockwise = ArtworkImageDecoder.decode(try jpeg(orientation: 8))!
-        assert(normal.width == 24 && normal.height == 12)
-        assert(mirrored.width == 24 && mirrored.height == 12)
-        assert(clockwise.width == 12 && clockwise.height == 24)
-        assert(counterclockwise.width == 12 && counterclockwise.height == 24)
+        expect(normal.width == 24 && normal.height == 12)
+        expect(mirrored.width == 24 && mirrored.height == 12)
+        expect(clockwise.width == 12 && clockwise.height == 24)
+        expect(counterclockwise.width == 12 && counterclockwise.height == 24)
         let normalColor = try firstHalfColor(normal)
         let mirroredColor = try firstHalfColor(mirrored)
         let clockwiseColor = try firstHalfColor(clockwise)
         let counterclockwiseColor = try firstHalfColor(counterclockwise)
-        assert(normalColor > 0 && mirroredColor < 0, "EXIF horizontal reflection was lost")
-        assert(
+        expect(normalColor > 0 && mirroredColor < 0, "EXIF horizontal reflection was lost")
+        expect(
             clockwiseColor * counterclockwiseColor < 0,
             "EXIF clockwise and counterclockwise rotations produced the same pixels")
         print("ArtworkImageDecoder: EXIF reflections, rotations and original dimensions passed")
@@ -73,4 +73,13 @@ struct ArtworkImageDecoderTests {
         }
         return color
     }
+}
+
+/// `assert` は `-O` で消えて検証が素通りするため、最適化に関係なく失敗させる。
+private nonisolated func expect(
+    _ condition: @autoclosure () -> Bool, _ message: String = "", file: StaticString = #fileID, line: UInt = #line
+) {
+    guard !condition() else { return }
+    FileHandle.standardError.write(Data("\(file):\(line): expectation failed \(message)\n".utf8))
+    exit(1)
 }

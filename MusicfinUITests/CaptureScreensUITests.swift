@@ -86,9 +86,9 @@ final class CaptureScreensUITests: XCTestCase {
     @MainActor
     func element(_ type: XCUIElement.ElementType, _ japanese: String) -> XCUIElement {
         let english: [String: String] = [
-            "アカウント": "Account", "接続": "Connect", "サーバーを変更": "Change Server",
-            "閉じる": "Close", "ログアウト": "Sign Out", "キャンセル": "Cancel",
-            "ユーザー名": "Username", "ログイン": "Sign In", "最近追加したアルバム": "Recently Added Albums",
+            "アカウント": "Account",
+            "閉じる": "Close", "ログアウト": "Sign Out",
+            "最近追加したアルバム": "Recently Added Albums",
             "ライブラリ": "Library", "アルバム": "Albums", "アーティスト": "Artists", "プレイリスト": "Playlists",
             "ジャンル": "Genres", "曲": "Songs", "お気に入りの曲": "Favorite Songs", "再生": "Play", "歌詞": "Lyrics",
             "すべてのアルバムを確認中…": "Loading all albums…", "一時停止": "Pause", "次に再生": "Play Next",

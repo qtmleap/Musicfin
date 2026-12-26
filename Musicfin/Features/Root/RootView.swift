@@ -1,12 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// アプリのルート。3 タブ + ミニプレイヤー + フルプレイヤー sheet（`docs/ui-spec.md` 1・3・4・6 章）。
+/// アプリのルート。5 タブ（ホーム・新着・ラジオ・ライブラリ・検索）または iPad の sidebar と、
+/// ミニプレイヤー・フルプレイヤーを組み合わせる（`docs/ui-spec.md` 1・3・4・6 章）。
 struct RootView: View {
-    private enum RootTab: Hashable { case home, new, radio, library, search }
+    enum RootTab: Hashable { case home, new, radio, library, search }
     /// iPad の外枠寸法。基準画像 `docs/app/iPad/home.webp`（2732 × 2048 px、2 倍）の実測を pt に直した値。
     /// 板の左端 20 px・上端 65 px・下端 2017 px、角の半径 48 px、幅 539 px がそれぞれここに対応する。
-    private enum PadShell {
+    enum PadShell {
         static let sidebarWidth: CGFloat = 269.5
         static let sidebarLeading: CGFloat = 10
         static let sidebarTop: CGFloat = 32
@@ -25,7 +26,20 @@ struct RootView: View {
         static let sidebarListTopMargin: CGFloat = 21
         /// 板の中だけで使う accent。基準画像の記号の純色は実測 RGB(230, 67, 78) で、
         /// 他の画面が使う `Color.pink` より暗く赤寄り。板の外の tint はこれに合わせない。
-        static let sidebarAccent = Color(red: 230 / 255, green: 67 / 255, blue: 78 / 255)
+        /// 基準はダークしかなく、明るい板では選択行の文字が 4.5:1 に届かないので、ライトだけ濃くする。
+        static let sidebarAccent = Color(
+            UIColor { @Sendable traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 230 / 255, green: 67 / 255, blue: 78 / 255, alpha: 1)
+                    : UIColor(red: 194 / 255, green: 29 / 255, blue: 51 / 255, alpha: 1)
+            })
+        /// 参照の「編集」行が占めていた高さ。動かないボタンは置かないが、行の縦位置は基準のまま保つ。
+        static let sidebarHeaderHeight: CGFloat = 43
+        /// iPad のミニプレイヤー下端を窓の下端から測った位置（仕様 6 章）。
+        static let miniPlayerBottom: CGFloat = 25
+        static let miniPlayerHeight: CGFloat = 63.5
+        /// 帯と、その上に来る本文の末尾との間。
+        static let miniPlayerTopSpacing: CGFloat = 8
         /// 「お気に入りの曲」の枠の地。基準は記号ではなく作品画像と同じ大きさの淡い角丸タイルで、
         /// 地の実測は RGB(236, 239, 240)。暗い地に置くので明暗どちらでもこの色のままにする。
         static let sidebarTileFill = Color(red: 236 / 255, green: 239 / 255, blue: 240 / 255)
@@ -38,14 +52,10 @@ struct RootView: View {
         static let sidebarFooterBottomPadding: CGFloat =
             sidebarFooterCenterInset - sidebarFooterHeight / 2
     }
-    private enum PadDestination: Hashable {
+    enum PadDestination: Hashable {
         case home, search, new, radio
-        case recentlyAdded, albums, artists, songs, playlists, favorites
+        case recentlyAdded, albums, artists, songs, genres, playlists, favorites
         case playlist(MediaItem)
-        /// 「ピン」の入れ子に並ぶ行。同じ作品が他の区分にも出るので、識別子を別にして撮影で取り違えない。
-        case pinned(MediaItem)
-        /// 画面をまだ持たない項目。参照の sidebar は行を選べるので、選択状態だけ保って本文に未対応を出す。
-        case unavailable(PadUnavailable)
 
         /// 撮影テストが引く識別子。連想値をそのまま文字列にすると型名まで混ざるので、行ごとに短い名前を与える。
         var identifier: String {
@@ -58,75 +68,53 @@ struct RootView: View {
             case .albums: "albums"
             case .artists: "artists"
             case .songs: "songs"
+            case .genres: "genres"
             case .playlists: "playlists"
             case .favorites: "favorites"
             case .playlist(let playlist): "playlist.\(playlist.id)"
-            case .pinned(let item): "pin.\(item.id)"
-            case .unavailable(let screen): screen.rawValue
             }
         }
     }
 
-    /// 参照の sidebar には在るが Jellyfin に対応する概念が無い項目。行の見た目と選択だけ再現する。
-    private enum PadUnavailable: String, Hashable {
-        case pins, downloaded, purchased, newPlaylist
-
-        var title: LocalizedStringKey {
-            switch self {
-            case .pins: "ピン"
-            case .downloaded: "ダウンロード済み"
-            case .purchased: "購入した音楽"
-            case .newPlaylist: "新規プレイリスト"
-            }
-        }
-
-        var systemImage: String {
-            switch self {
-            case .pins: "pin"
-            case .downloaded: "arrow.down.circle"
-            case .purchased: "music.note.list"
-            case .newPlaylist: "plus"
-            }
-        }
-    }
-
-    @Environment(AuthStore.self) private var auth
-    @Environment(LibraryStore.self) private var library
-    @Environment(PlaybackEngine.self) private var player
+    @Environment(AuthStore.self) var auth
+    @Environment(LibraryStore.self) var library
+    @Environment(PlaybackEngine.self) var player
+    @Environment(\.colorScheme) var colorScheme
     /// shell をどちらにするかは端末名ではなく利用可能幅で決める（仕様 6 章）。板 + detail の 2 列は
     /// 窓が狭くなると成り立たないので、幅の級を見て 1 列へ落とす。
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var catalog = AlbumCatalog()
-    @State private var selection: RootTab = .home
-    @State private var padSelection: PadDestination? = .home
+    @State var selection: RootTab = .home
+    @State var padSelection: PadDestination? = .home
     /// 標準 split view の列の見え方。参照の板は閉じられないので `.all` から動かさない。
-    @State private var padColumnVisibility = NavigationSplitViewVisibility.all
+    @State var padColumnVisibility = NavigationSplitViewVisibility.all
     /// sidebar の区分は参照どおり開閉できる。初期は両方とも開いた状態を正とする。
-    @State private var showsLibrarySection = true
-    @State private var showsPlaylistSection = true
-    /// 「ピン」も参照では入れ子が開いた状態で、中の作品が見えている。
-    @State private var showsPinsSection = true
-    @State private var showsAccount = false
-    @State private var homePath = NavigationPath()
-    @State private var libraryPath = NavigationPath()
-    @State private var searchPath = NavigationPath()
-    @State private var searchQuery = ""
-    // 比較撮影だけはネットワーク再生の成否に依存させず、参照の「Not Playing」を直接開く。
-    // UI test の子プロセスへ明示したときだけ真になるため、通常起動の提示経路には入らない。
-    @State private var showsPlayer = ProcessInfo.processInfo.environment["MUSICFIN_CAPTURE_PLAYER"] == "1"
+    @State var showsLibrarySection = true
+    @State var showsPlaylistSection = true
+    @State var showsAccount = false
+    @State var homePath = NavigationPath()
+    @State var libraryPath = NavigationPath()
+    @State var searchPath = NavigationPath()
+    @State var newPath = NavigationPath()
+    @State var radioPath = NavigationPath()
+    /// どの画面の操作も同じ場所で知らせるので、器は入口で 1 つだけ持つ。
+    @State private var toastCenter = AppToastCenter()
+    @State var searchQuery = ""
+    @State var showsPlayer = RootView.opensPlayerAtLaunch
+    /// フルプレイヤーを最初にどの面で開くか。iPad の帯は歌詞とキューへ直接入れる。
+    @State var playerInitialMode: NowPlayingView.DisplayMode = .artwork
+    /// 窓の下端の safe area。iPad の帯を下端から一定の位置に置くために測る。
+    @State var padBottomSafeArea: CGFloat = 0
+    /// 旧 OS の iPhone で浮かせる帯の高さ。文字拡大で伸びるので、数で持たずに測る。
+    @State var legacyBandHeight: CGFloat = 0
     /// シーク中だけ iPad の sheet の対話的な終了を止める（仕様 4.1 章）。状態は `NowPlayingView` が更新する。
     /// iPhone 側はこの値では止めない。カスタム提示の終了 pan がシーク認識器の失敗を待つ形に替えた
     /// ので、成立後に `isEnabled` を切り替える必要が無くなった（仕様 4.1.1 章）。
     @State private var isScrubbing = false
-    /// 一度でも再生が始まったか。`currentItem` は「キューに追加」「次に再生」で積んだだけでも
-    /// 埋まるので、これを併せないとミニプレイヤーが再生前から出る（仕様 3 章）。
-    /// 本来は再生側が持つべき状態だが、`Musicfin/Player/` は指示なしに変えない決まりなので、
-    /// 表示側で覚える暫定である。
-    @State private var hasStartedPlayback = false
     /// ミニプレイヤーの矩形（窓座標）を入れる箱。「ミニプレイヤーから展開」方式の出発・帰着に渡す（仕様 4.1.1 章）。
     /// **矩形を `@State` の値として持たない**のが要点で、持つと幾何の報告がこの画面全体の再評価を呼び、
     /// `tabViewBottomAccessory` の作り直し → 再計測、と輪になる。箱の作り直しを防ぐために `@State` で 1 度だけ作る。
-    @State private var miniPlayerSource = PlayerSourceBox()
+    @State var miniPlayerSource = PlayerSourceBox()
     /// フルプレイヤーの開き方。**実機比較のための一時的な切り替え**で、設定画面と同じキーを読む。
     @AppStorage(PlayerPresentationStyle.storageKey) private var playerStyle = PlayerPresentationStyle.slideUp
 
@@ -141,28 +129,30 @@ struct RootView: View {
         // ログイン・設定と同じピンクを操作色にして、リンク・選択状態・再生中表示まで統一する。
         .tint(.pink)
         .environment(catalog)
+        // 失敗すると表示が黙って元へ戻るので、どの画面で切り替えても理由が見える場所で知らせる。
+        // フルプレイヤーは全面を覆うので、開いている間の表示はそちらに任せる。
+        .modifier(AppToastModifier(isActive: !showsPlayer) {})
         // iPad は参照どおり sidebar を含む全窓を覆う。fitted sheet へ戻すと左右の構成が残ってしまう。
-        .fullScreenCover(isPresented: padPlayerPresented) { playerContent }
+        // capture list で読まないと、開く直前に書いた面が cover の中へ古い値のまま届くことがある。
+        .fullScreenCover(isPresented: padPlayerPresented) { [playerInitialMode] in
+            playerContent(initialMode: playerInitialMode)
+        }
         .playerPresentation(
             isPresented: customPlayerPresented,
             source: miniPlayerSource,
             style: playerStyle
         ) { customPlayerContent }
-        // `initial: true` が要る。この画面が作り直されたときに既に再生中だと、値が真のまま変化せず
-        // 通知が来ないので、再生中なのにミニプレイヤーが出ないまま取り残される。
-        .onChange(of: player.isPlaying, initial: true) { _, isPlaying in
-            if isPlaying { hasStartedPlayback = true }
-        }
-        // 待ち行列が空になったら忘れる（仕様 3 章）。次に積んだだけの曲でまた出てしまわないように。
-        .onChange(of: player.queue.isEmpty) { _, isEmpty in
-            if isEmpty { hasStartedPlayback = false }
-        }
+        // 提示の修飾子より外側で渡し、シェルもカバーも同じ器と移動先を見るようにする。
+        .environment(toastCenter)
+        .environment(\.appNavigate, navigateAction)
         // 幅が変わって shell が入れ替わるとき、2 つの shell が共有している path を持ち越すと、
         // 別の root の上へ積まれたままの経路が復元されてしまう。入口へ戻してから渡す。
         .onChange(of: usesTabShell) { _, _ in
             homePath = NavigationPath()
             libraryPath = NavigationPath()
             searchPath = NavigationPath()
+            newPath = NavigationPath()
+            radioPath = NavigationPath()
         }
         // 帯が消えたら矩形を捨てる。報告してくるのは `MiniPlayerView` 自身なので、
         // 消えたあとは古い矩形が残り、**居ない帯から広がって見える**（仕様 4.1.1 章）。
@@ -177,403 +167,51 @@ struct RootView: View {
         }
     }
 
-    private var phoneTabs: some View {
-        TabView(selection: $selection) {
-            Tab("ホーム", systemImage: "house", value: .home) {
-                homeNavigation
-            }
-            Tab("新着", systemImage: "square.grid.2x2", value: .new) {
-                NavigationStack {
-                    AlbumGridView(title: String(localized: "新着"), albums: library.recentlyAdded, isTabRoot: true)
-                }
-            }
-            Tab("ラジオ", systemImage: "dot.radiowaves.left.and.right", value: .radio) {
-                NavigationStack { RadioView() }
-            }
-            Tab("ライブラリ", systemImage: "square.stack", value: .library) {
-                libraryNavigation
-            }
-            Tab("検索", systemImage: "magnifyingglass", value: .search, role: .search) {
-                searchNavigation
-            }
-        }
-        .tabBarMinimizeBehavior(.onScrollDown)
-        .tabViewBottomAccessory {
-            if showsMiniPlayer {
-                MiniPlayerView(onFrameChange: { miniPlayerSource.rect = $0 }) { showsPlayer = true }
-                    .background { PlayerZoomSource(source: miniPlayerSource) }
-            }
-        }
-    }
-
-    /// 参照の板は常に見えていて閉じられない。`.balanced` の split view は detail へ重ねずに
-    /// 並べてくれるが、列幅と閉じる導線は SwiftUI 側から決められないので、
-    /// `PadSplitViewConfigurator` が裏の `UISplitViewController` を直に設定する（仕様 6 章）。
-    private var padSplitView: some View {
-        NavigationSplitView(columnVisibility: $padColumnVisibility) {
-            padSidebar
-                // 列そのものが地を持つので、板の material を見せるには一覧側と同じく外す。
-                .scrollContentBackground(.hidden)
-                .toolbar(removing: .sidebarToggle)
-                .toolbarBackground(.hidden, for: .navigationBar)
-                .toolbarVisibility(.hidden, for: .navigationBar)
-                .background {
-                    let shape = RoundedRectangle(
-                        cornerRadius: PadShell.sidebarCornerRadius, style: .continuous)
-                    shape.fill(.ultraThinMaterial)
-                    // 素の material は黒地の上で白 12 % まで明るくなる。参照の板は実測 6 % なので、
-                    // 透け方は残したまま黒を重ねて明るさだけ合わせる。
-                    shape.fill(Color.black.opacity(0.5))
-                    // `.navigationSplitViewColumnWidth` は `.balanced` では無視され、列幅が
-                    // 320 pt に固定される。板を参照の 269.5 pt にできる唯一の経路がこれ。
-                    PadSplitViewConfigurator(primaryColumnWidth: PadShell.sidebarWidth)
-                }
-        } detail: {
-            padDetailColumn
-                .toolbar(removing: .sidebarToggle)
-        }
-        .navigationSplitViewStyle(.balanced)
-        // 端の払いや toolbar から閉じられても、参照どおり常に開いた状態へ戻す。
-        // 狭い窓はこの shell へ来ない（`usesTabShell`）ので、ここで固定して詰むことはない。
-        .onChange(of: padColumnVisibility) { _, visibility in
-            if visibility != .all { padColumnVisibility = .all }
-        }
-        // 選択が変わったら detail に残った深い path を捨て、常に選択先の root から見せる。
-        // 行が `Button` だったときは押した側でやっていた片付けで、選択へ移したぶんをここへ寄せる。
-        .onChange(of: padSelection) { _, destination in
-            homePath = NavigationPath()
-            libraryPath = NavigationPath()
-            searchPath = NavigationPath()
-            if destination == .search { searchQuery = "" }
-        }
-        .sheet(isPresented: $showsAccount) { AccountView() }
-    }
-
-    private var padSidebar: some View {
-        // 参照の板は bar を持たず、「編集」が板の左上に直に載る。`NavigationStack` を噛ませると
-        // 窓の safe area ぶんだけ下がり、板の中で位置が合わなくなるので、見出しは自分で並べる。
-        VStack(spacing: 0) {
-            HStack {
-                Button("編集") {}
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(Color.primary)
-                Spacer()
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 6)
-
-            List(selection: $padSelection) {
-                padSidebarRow("検索", systemImage: "magnifyingglass", destination: .search)
-                padSidebarRow("ホーム", systemImage: "house", destination: .home, accentsIcon: true)
-                padSidebarRow("新着", systemImage: "square.grid.2x2", destination: .new)
-                padSidebarRow(
-                    "ラジオ", systemImage: "dot.radiowaves.left.and.right", destination: .radio,
-                    accentsIcon: true)
-                Section(isExpanded: $showsLibrarySection) {
-                    padPinsSidebarRow
-                    padSidebarRow(
-                        "最近追加した項目", systemImage: "clock", destination: .recentlyAdded,
-                        accentsIcon: true)
-                    padSidebarRow(
-                        "アーティスト", systemImage: "music.mic", destination: .artists,
-                        accentsIcon: true)
-                    padSidebarRow(
-                        "アルバム", systemImage: "square.stack", destination: .albums,
-                        accentsIcon: true)
-                    padSidebarRow("曲", systemImage: "music.note", destination: .songs, accentsIcon: true)
-                    padSidebarRow(unavailable: .downloaded)
-                } header: {
-                    padSidebarSectionHeader("ライブラリ")
-                }
-                Section(isExpanded: $showsPlaylistSection) {
-                    padSidebarRow(
-                        "すべてのプレイリスト", systemImage: "square.grid.3x3",
-                        destination: .playlists, accentsIcon: true)
-                    padFavoriteSongsSidebarRow
-                    padSidebarRow(unavailable: .purchased)
-                    ForEach(library.playlists) { playlist in
-                        padPlaylistSidebarRow(playlist)
-                    }
-                    padSidebarRow(unavailable: .newPlaylist)
-                } header: {
-                    padSidebarSectionHeader("プレイリスト")
-                }
-            }
-            // split view の外では一覧形式が既定に戻り、区分の開閉も行の余白も参照と食い違うので明示する。
-            .listStyle(.sidebar)
-            // 一覧側の下限を下げないと、行に高さを与えても sidebar 既定の 52 pt まで戻される。
-            .environment(\.defaultMinListRowHeight, PadShell.sidebarRowHeight)
-            // 区分の前の余白も既定のままだと参照より広い。見出しの位置を実測に合わせる。
-            .listSectionSpacing(.custom(8.5))
-            // 板の material を見せるため、一覧が持つ地は外す。
-            .scrollContentBackground(.hidden)
-            // 一覧の既定の上余白ぶんだけ「編集」から離れるので、板の中では自分で詰める。
-            .contentMargins(.top, PadShell.sidebarListTopMargin, for: .scrollContent)
-            // 基準の account 行は地を持たず、一覧の末尾がぼかし越しに透ける。`safeAreaInset` は
-            // 場所を空けるだけで端の効果はそこまで伸びないので、帯として渡して効果の対象にする。
-            // 末尾の行が隠れない余白もこれで確保されるため、`contentMargins` は足さない。
-            .safeAreaBar(edge: .bottom, spacing: 0) { padSidebarFooter }
-            // 端の効果は既定（hard）だと地を敷いたように見える。参照のぼかしは soft のほう。
-            .scrollEdgeEffectStyle(.soft, for: .bottom)
-            .task { await library.loadPlaylists() }
-        }
-    }
-
-    private var padDetailColumn: some View {
-        ZStack(alignment: .bottom) {
-            padDetail
-            if showsMiniPlayer {
-                MiniPlayerView(
-                    onFrameChange: { miniPlayerSource.rect = $0 },
-                    forceExpanded: true
-                ) { showsPlayer = true }
-                .frame(maxWidth: 689)
-                .frame(height: 63.5)
-                .glassEffect(.regular, in: .rect(cornerRadius: 24, style: .continuous))
-                .padding(.horizontal, 16)
-                .background { PlayerZoomSource(source: miniPlayerSource) }
-                // 下端 25 pt は窓の下端から測る（仕様 6 章）。帯は高さが決まっているので
-                // `ignoresSafeArea` だけでは動かない。伸び縮みする枠でいったん包み、その枠を
-                // 窓の下端まで広げてから 25 pt 詰める。枠のままだとホームインジケータぶん浮く。
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 25)
-                .ignoresSafeArea(edges: .bottom)
-            }
-        }
-    }
-
-    /// 区分の見出し。split view の sidebar 列は見出しの下余白を既定より 1.5 pt 広く取るので、
-    /// 参照どおりの行送りに戻すぶんだけ詰める。`Section("…")` の簡易形では触れない。
-    private func padSidebarSectionHeader(_ title: LocalizedStringKey) -> some View {
-        Text(title)
-            .padding(.bottom, -1.5)
-            // 余白を詰めた後に下限を設け、標準 Section の開閉領域を 44 pt 以上に保つ。
-            .frame(maxWidth: .infinity, minHeight: PadShell.sidebarRowHeight, alignment: .leading)
-            .contentShape(Rectangle())
-    }
-
-    /// `accentsIcon` は基準画像で記号だけ pink に塗られている行。文字は選ばれるまで白のままなので、
-    /// 行ごと色を変えずに記号だけ塗り分ける。検索・新着・ピン・ダウンロード済みは基準でも白い。
-    private func padSidebarRow(
-        _ title: LocalizedStringKey, systemImage: String, destination: PadDestination,
-        accentsIcon: Bool = false
-    ) -> some View {
-        padSidebarRow(destination) {
-            Label {
-                Text(title)
-            } icon: {
-                Image(systemName: systemImage)
-                    .foregroundStyle(
-                        accentsIcon || padSelection == destination
-                            ? PadShell.sidebarAccent : Color.primary)
-            }
-        }
-    }
-
-    /// 未対応の項目も参照と同じ「選べる行」にする。静的な文字にすると選択の枠が出ず、
-    /// 行の高さと文字色も他と揃わないため、見た目まで別物になってしまう。
-    private func padSidebarRow(unavailable screen: PadUnavailable) -> some View {
-        padSidebarRow(.unavailable(screen)) {
-            Label(screen.title, systemImage: screen.systemImage)
-        }
-    }
-
-    /// 参照の「ピン」は単独の行ではなく開閉する入れ子で、中に作品画像付きの行が並ぶ。
-    /// Jellyfin に固定の概念は無いので、中身はライブラリ先頭のプレイリストを借りて並びだけ再現し、
-    /// 本文は他の未対応項目と同じ案内に送る。
-    private var padPinsSidebarRow: some View {
-        DisclosureGroup(isExpanded: $showsPinsSection) {
-            ForEach(pinnedItems) { item in
-                padSidebarRow(.pinned(item), usesFixedHeight: false) {
-                    HStack(spacing: 12) {
-                        ArtworkView(item: item, size: 28, cornerRadius: 5)
-                        Text(item.displayName)
-                            .lineLimit(1)
-                    }
-                }
-            }
-        } label: {
-            Label(PadUnavailable.pins.title, systemImage: PadUnavailable.pins.systemImage)
-                // 選択されない見出しなので、他の未選択行と同じ色にする。
-                // 指定しないと DisclosureGroup の label だけ tint の pink を拾い、参照の白と食い違う。
-                .foregroundStyle(Color.primary)
-                .accessibilityIdentifier("sidebar.pins")
-                .frame(minHeight: PadShell.sidebarRowHeight)
-        }
-        .listRowInsets(
-            EdgeInsets(
-                top: 0, leading: PadShell.sidebarRowInset, bottom: 0,
-                trailing: PadShell.sidebarRowInset)
-        )
-        // 参照の「ピン」は選ばれていない見出しなので地を持たない。指定しないと `DisclosureGroup` が
-        // 既定の矩形を敷き、参照に無い面が出る。
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-    }
-
-    /// 参照の「お気に入りの曲」だけは記号ではなく、作品画像と同じ 28 pt の淡い角丸タイルに
-    /// accent の星を載せた枠で出る。記号に置き換えると前後のプレイリスト行と大きさが揃わない。
-    private var padFavoriteSongsSidebarRow: some View {
-        padSidebarRow(.favorites, usesFixedHeight: false) {
-            HStack(spacing: 12) {
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(PadShell.sidebarTileFill)
-                    .frame(width: 28, height: 28)
-                    .overlay {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 15))
-                            .foregroundStyle(PadShell.sidebarAccent)
-                    }
-                Text("お気に入りの曲")
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    /// 参照と同じく 1 件だけ固定する。件数まで合わせないと入れ子の高さが変わり、以降の行がすべてずれる。
-    private var pinnedItems: [MediaItem] { Array(library.playlists.prefix(1)) }
-
-    /// プレイリストの行だけは参照どおり作品画像を出す。記号に置き換えるとどの一覧か見分けられない。
-    private func padPlaylistSidebarRow(_ playlist: MediaItem) -> some View {
-        padSidebarRow(.playlist(playlist), usesFixedHeight: false) {
-            HStack(spacing: 12) {
-                ArtworkView(item: playlist, size: 28, cornerRadius: 5)
-                Text(playlist.displayName)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    /// `usesFixedHeight` は記号と文字だけの行。参照の 44 pt に揃えるため高さを固定する。
-    /// 作品画像を出す行は参照でも少し高いので、固定せず中身に任せる。
-    private func padSidebarRow<Label: View>(
-        _ destination: PadDestination, usesFixedHeight: Bool = true,
-        @ViewBuilder label: () -> Label
-    ) -> some View {
-        // 行は `Button` ではなく `List(selection:)` の選択肢にする。ボタンで `padSelection` を
-        // 書くだけでは split view は選択を知らないままで、選択状態の読み上げも列の追従も自分で
-        // 作ることになる。選択として渡せば板と detail の対応は SwiftUI 側が持つ。
-        label()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // 行の高さは自分で決める。既定の上下余白を残すと 52 pt になり、参照の 44 pt に収まらない。
-            .frame(
-                height: usesFixedHeight
-                    ? PadShell.sidebarRowHeight : PadShell.sidebarArtworkRowHeight
-            )
-            .contentShape(.rect)
-            .tag(destination)
-            .background { PadSidebarFocusStyle() }
-            .listRowInsets(
-                EdgeInsets(
-                    top: 0, leading: PadShell.sidebarRowInset, bottom: 0,
-                    trailing: PadShell.sidebarRowInset)
-            )
-            // 参照の板に行の区切り線は無い。一覧側へまとめて指定しても行までは届かない。
-            .listRowSeparator(.hidden)
-            .accessibilityIdentifier("sidebar.\(destination.identifier)")
-            .foregroundStyle(padSelection == destination ? PadShell.sidebarAccent : Color.primary)
-            // 参照の選択背景は左右に余白を置いた 473×88 px（236.5×44 pt）で、角の半径は高さの半分に一致した。
-            // 矩形のまま塗ると選択行だけ角が立つので、行の高さに追従する Capsule で塗る。
-            // 左右の余白は sidebar 既定の行 inset が既に実測と 1 px 差で一致するため、ここでは足さない。
-            // 選択の地は自分で描くので、`List` の既定の選択色は出させない。
-            .listRowBackground(
-                Capsule(style: .continuous)
-                    .fill(padSelection == destination ? Color(.tertiarySystemFill) : Color.clear)
-            )
-    }
-
-    /// sidebar 下端に固定するアカウント行。参照では一覧が下を通り抜けるので、押し下げずに重ねる。
-    private var padSidebarFooter: some View {
-        Button {
-            showsAccount = true
-        } label: {
-            HStack(spacing: 12) {
-                AccountAvatar(name: accountName, size: 44)
-                Text(accountName ?? String(localized: "ユーザー"))
-                    .font(.title3.weight(.semibold))
-                    .lineLimit(1)
-                Spacer()
-            }
-            .padding(.horizontal, 20)
-            // 中身ではなく高さそのものを決める。アバターや名前が変わっても行の中心を動かさない。
-            .frame(height: PadShell.sidebarFooterHeight)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.primary)
-        // 基準の account 行は板の下端から 48 pt 上が中心。地は敷かず、一覧側の端の効果に任せる。
-        .padding(.bottom, PadShell.sidebarFooterBottomPadding)
-        .accessibilityIdentifier("sidebar.account")
-    }
-
-    private var accountName: String? {
-        if case .signedIn(let user) = auth.state, !user.isEmpty { return user }
-        return nil
-    }
-
-    /// `List(selection:)` は選択解除のために optional を要求するが、参照の板は必ずどこかが
-    /// 選ばれている。空になった場合はホームとして扱い、detail を空白にしない。
-    private var padDestination: PadDestination { padSelection ?? .home }
-
     /// 1 列のタブ shell を使うか。iPhone は従来どおり常にこちら。iPad も Split View や Slide Over で
     /// 窓が狭くなると板 + detail の 2 列は成り立たないので、幅で 1 列へ落とす（仕様 6 章の末尾）。
     /// `NavigationSplitView` の折り畳みには頼らない。折り畳んだ detail は各行が自分の
     /// `NavigationStack` を持つため、折り畳み時の板へ戻る導線を detail の経路と混在させない。
     private var usesTabShell: Bool { isPhonePlayer || horizontalSizeClass == .compact }
 
-    @ViewBuilder
-    private var padDetail: some View {
-        switch padDestination {
-        case .home:
-            homeNavigation
-        case .search:
-            searchNavigation
-        case .new:
-            NavigationStack(path: $libraryPath) {
-                AlbumGridView(title: String(localized: "新着"), albums: library.recentlyAdded, isTabRoot: true)
-            }
-        case .radio:
-            NavigationStack(path: $libraryPath) { RadioView() }
-        case .favorites:
-            NavigationStack(path: $libraryPath) { FavoriteTracksView() }
-        case .unavailable(let screen):
-            padUnavailableDetail(screen)
-        case .pinned:
-            // 固定そのものが Jellyfin に無いので、開くのは行の見た目ではなく「ピン」の未対応案内。
-            padUnavailableDetail(.pins)
-        case .recentlyAdded:
-            NavigationStack(path: $libraryPath) {
-                AlbumGridView(title: String(localized: "最近追加した項目"), feed: .recentlyAdded)
-            }
-        case .albums:
-            NavigationStack(path: $libraryPath) {
-                AlbumGridView(title: String(localized: "アルバム"))
-            }
-        case .artists:
-            NavigationStack(path: $libraryPath) { LibraryCollectionView(kind: .artists) }
-        case .songs:
-            NavigationStack(path: $libraryPath) { SongsView() }
-        case .playlists:
-            NavigationStack(path: $libraryPath) { LibraryCollectionView(kind: .playlists) }
-        case .playlist(let playlist):
-            NavigationStack(path: $libraryPath) { AlbumDetailView(album: playlist) }
+    private var navigateAction: AppNavigateAction {
+        AppNavigateAction { handleAppNavigation($0) }
+    }
+
+    /// プレイヤーやメニューからのアルバム・アーティストへの移動。今見えているスタックへ積む。
+    private func handleAppNavigation(_ target: AppNavigationTarget) {
+        guard showsPlayer else {
+            appendToActivePath(target)
+            return
+        }
+        showsPlayer = false
+        Task {
+            // 全面のプレイヤーが退く前に積むと、遷移が裏で終わってしまう。
+            try? await Task.sleep(for: .milliseconds(350))
+            appendToActivePath(target)
         }
     }
 
-    private func padUnavailableDetail(_ screen: PadUnavailable) -> some View {
-        NavigationStack {
-            ContentUnavailableView(
-                screen.title,
-                systemImage: screen.systemImage,
-                description: Text("この項目は Jellyfin では扱えません。")
-            )
-            .navigationTitle(screen.title)
-            .navigationBarTitleDisplayMode(.inline)
+    /// iPad も幅が狭ければタブの経路を使うので、端末ではなくシェルで振り分ける。
+    private func appendToActivePath(_ target: AppNavigationTarget) {
+        if usesTabShell {
+            switch selection {
+            case .home: homePath.append(target)
+            case .new: newPath.append(target)
+            case .radio: radioPath.append(target)
+            case .library: libraryPath.append(target)
+            case .search: searchPath.append(target)
+            }
+        } else {
+            // iPad の板はホームと検索以外の行き先がすべて `libraryPath` を共有する。
+            switch padSelection ?? .home {
+            case .home: homePath.append(target)
+            case .search: searchPath.append(target)
+            default: libraryPath.append(target)
+            }
         }
     }
 
-    private var homeNavigation: some View {
+    var homeNavigation: some View {
         NavigationStack(path: $homePath) {
             HomeView {
                 if usesTabShell {
@@ -584,20 +222,33 @@ struct RootView: View {
                     padSelection = .albums
                 }
             }
+            .appNavigationDestinations()
         }
     }
 
-    private var libraryNavigation: some View {
-        NavigationStack(path: $libraryPath) { LibraryView() }
+    var libraryNavigation: some View {
+        NavigationStack(path: $libraryPath) { LibraryView().appNavigationDestinations() }
     }
 
     @ViewBuilder
-    private var searchNavigation: some View {
+    var searchNavigation: some View {
         if usesTabShell {
             NavigationStack(path: $searchPath) {
-                SearchView(query: $searchQuery)
+                if #available(iOS 27, *) {
+                    // iOS 27 の検索タブは automatic 配置だと検索欄が NavigationBar に出ない。
+                    SearchView(query: $searchQuery)
+                        .searchable(
+                            text: $searchQuery,
+                            placement: .navigationBarDrawer(displayMode: .always),
+                            prompt: "曲、アルバム、アーティスト"
+                        )
+                        .appNavigationDestinations()
+                } else {
                     // 検索を TabView 全体に付けると、他のタブにも drawer とその空間が残る。
-                    .searchable(text: $searchQuery, prompt: "アーティスト、曲、歌詞など")
+                    SearchView(query: $searchQuery)
+                        .searchable(text: $searchQuery, prompt: "曲、アルバム、アーティスト")
+                        .appNavigationDestinations()
+                }
             }
         } else {
             // iPad の automatic placement は split detail で検索欄を toolbar から完全に隠すため、
@@ -606,9 +257,10 @@ struct RootView: View {
                 SearchView(query: $searchQuery)
                     .librarySearchable(
                         text: $searchQuery,
-                        prompt: "アーティスト、曲、歌詞など",
+                        prompt: "曲、アルバム、アーティスト",
                         horizontalMargin: 34.5
                     )
+                    .appNavigationDestinations()
             }
         }
     }
@@ -621,8 +273,25 @@ struct RootView: View {
     /// 同時に走って、二つの Binding が `showsPlayer` へ false を書き戻し合う。
     private var isPhonePlayer: Bool { UIDevice.current.userInterfaceIdiom == .phone }
 
-    /// ミニプレイヤーを出しているか。積んだだけでは出さない条件は仕様 3 章のまま。
-    private var showsMiniPlayer: Bool { player.currentItem != nil && hasStartedPlayback }
+    /// ミニプレイヤーを出しているか。空の待ち行列へ積んだだけでも出さないと、
+    /// その曲を再生する入口が画面のどこにも無くなる。
+    var showsMiniPlayer: Bool { player.currentItem != nil || !player.queue.isEmpty }
+
+    /// 開く側が見せたい面を指定できるように、提示の入口を一つにまとめる。
+    func openPlayer(_ mode: NowPlayingView.DisplayMode) {
+        playerInitialMode = mode
+        showsPlayer = true
+    }
+
+    /// 比較撮影だけはネットワーク再生の成否に依存させず、参照の「Not Playing」を直接開く。
+    /// 配布版が外からの環境変数で画面を変えないように、開発ビルドに閉じる。
+    private static var opensPlayerAtLaunch: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["MUSICFIN_CAPTURE_PLAYER"] == "1"
+        #else
+        false
+        #endif
+    }
 
     private var padPlayerPresented: Binding<Bool> {
         Binding(get: { showsPlayer && !isPhonePlayer }, set: { showsPlayer = $0 })
@@ -632,19 +301,68 @@ struct RootView: View {
         Binding(get: { showsPlayer && isPhonePlayer }, set: { showsPlayer = $0 })
     }
 
-    private var playerContent: some View {
-        NowPlayingView(isScrubbing: $isScrubbing) { showsPlayer = false }
+    private func playerContent(initialMode: NowPlayingView.DisplayMode) -> some View {
+        NowPlayingView(isScrubbing: $isScrubbing, initialMode: initialMode) { showsPlayer = false }
     }
 
     /// UIKit のカスタム提示は SwiftUI の環境を継がないので、本文が読む分を明示的に渡す。
-    /// 今読んでいるのはこの 3 つだけで、増えたらここへ足す。**漏らすと実行時に落ちる**。
+    /// 本文が読むものが増えたらここへ足す。**漏らすと実行時に落ちるか、操作が黙って効かなくなる**。
     private var customPlayerContent: some View {
-        playerContent
+        playerContent(initialMode: playerInitialMode)
             .environment(auth)
             .environment(library)
             .environment(player)
+            .environment(toastCenter)
+            .environment(\.appNavigate, navigateAction)
+    }
+}
+
+extension View {
+    /// 値で積む行き先のすべて。View を直に渡すリンクで開いた画面は経路に載らず、その上へ値を積むと
+    /// 戻るときに飛ばされるので、行き先はここへ集めてすべてのスタックの入口に付ける。
+    func appNavigationDestinations() -> some View {
+        navigationDestination(for: AppNavigationTarget.self) { target in
+            // 同じ深さに別の作品が積まれても、前の画面の状態を引き継がせない。
+            AppNavigationDestinationView(target: target).id(target)
+        }
+        // `AppNavigationTarget` は種別を持たない。プレイリストは曲の取り方も見出しも違うので実体のまま積む。
+        .navigationDestination(for: MediaItem.self) { AlbumDetailView(album: $0).id($0.id) }
+        .navigationDestination(for: LibraryRoute.self) { LibraryRouteView(route: $0) }
+    }
+}
+
+/// 値が運ぶのは ID と名前だけ。そのまま開くと画像のタグが無く、一覧で読んだ絵を取り直して見出しがちらつくので、
+/// 取得済みの一覧に同じ項目があればそちらを使う。
+private struct AppNavigationDestinationView: View {
+    let target: AppNavigationTarget
+
+    @Environment(LibraryStore.self) private var library
+    @Environment(AlbumCatalog.self) private var catalog
+    /// 開いた後に一覧が更新されても絵や見出しを差し替えないよう、最初に決めた項目を持ち続ける。
+    @State private var opened: MediaItem?
+
+    var body: some View {
+        let item = opened ?? resolved
+        Group {
+            switch target {
+            case .album: AlbumDetailView(album: item)
+            case .artist: ArtistDetailView(artist: item)
+            }
+        }
+        .onAppear { if opened == nil { opened = item } }
     }
 
+    private var resolved: MediaItem {
+        switch target {
+        case .album(let id, let name, let artist):
+            let loaded = [
+                catalog.items, library.recentlyAdded, library.recentlyPlayedAlbums, library.frequentlyPlayed,
+            ].lazy.compactMap { $0.first { $0.id == id } }.first
+            return loaded ?? MediaItem(id: id, name: name, type: .musicAlbum, albumArtist: artist)
+        case .artist(let id, let name):
+            return library.artists.first { $0.id == id } ?? MediaItem(id: id, name: name, type: .musicArtist)
+        }
+    }
 }
 
 #Preview {

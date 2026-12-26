@@ -56,8 +56,6 @@ extension CaptureScreensUITests {
     func dismissSheet(revealing target: XCUIElement, attempts maxAttempts: Int = 3) -> Bool {
         var attempts = 0
         while !target.isHittable, attempts < maxAttempts, isRunning {
-            // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-            print("DISMISS_DEBUG dismissSheet: attempt=\(attempts)")
             // sheet の上端を掴んで下まで引く。中央からの swipeDown では中身がスクロールするだけで閉じない。
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08))
             let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97))
@@ -65,8 +63,6 @@ extension CaptureScreensUITests {
             settle()
             attempts += 1
         }
-        // 一時診断: DISMISS_DEBUG。原因特定後に削除する
-        print("DISMISS_DEBUG dismissSheet: ループ終了 attempts=\(attempts) target.isHittable=\(target.isHittable)")
         return target.isHittable
     }
 
@@ -78,7 +74,7 @@ extension CaptureScreensUITests {
         return app.textFields.matching(
             NSPredicate(
                 format: "placeholderValue == %@ OR placeholderValue == %@",
-                "Artists, Songs, Lyrics, and More", "アーティスト、曲、歌詞など")
+                "Songs, Albums, Artists", "曲、アルバム、アーティスト")
         ).firstMatch
     }
 
@@ -128,8 +124,8 @@ extension CaptureScreensUITests {
     func searchFieldHasEnteredText(_ field: XCUIElement) -> Bool {
         guard let value = field.value as? String else { return false }
         return !value.isEmpty
-            && value != "Artists, Songs, Lyrics, and More"
-            && value != "アーティスト、曲、歌詞など"
+            && value != "Songs, Albums, Artists"
+            && value != "曲、アルバム、アーティスト"
     }
 
     /// シークバーが公開する m:ss を秒へ戻し、参照時刻へ着地したことを待つ。
@@ -197,10 +193,10 @@ extension CaptureScreensUITests {
         element.tap()
     }
 
-    /// シミュレータ初回のキーボード説明（Continue）が出ていれば閉じる。出たままだと入力が届かない。
+    /// シミュレータ初回のキーボード説明が出ていれば閉じる。出たままだと入力が届かない。
     @MainActor
     func dismissKeyboardTutorial() {
-        let tutorialContinue = element(.button, "Continue")
+        let tutorialContinue = app.keyboardTutorialButton
         if tutorialContinue.waitForExistence(timeout: 1) { tutorialContinue.tap() }
     }
 

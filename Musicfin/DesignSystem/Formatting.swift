@@ -24,7 +24,8 @@ nonisolated extension MediaItem {
     /// 年も曲数も言語で語順や単複が変わるので、組み立てた文字列ではなくカタログを通す。
     var albumSubtitle: String {
         var parts: [String] = []
-        if let year = productionYear { parts.append(String(localized: "\(year)年")) }
+        // 整数のまま補間すると桁区切りが付き「1,975年」になるので、文字列にしてから渡す。
+        if let year = productionYear { parts.append(String(localized: "\(String(year))年")) }
         if let count = childCount { parts.append(String(localized: "\(count) 曲")) }
         // 区切りは中黒（U+30FB）ではなく、Apple Music と同じ半角空白付きの中点（U+00B7）。
         // 英語表示で「2023・12 songs」と詰まって見えるのを避ける。
