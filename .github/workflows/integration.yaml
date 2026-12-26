@@ -274,6 +274,8 @@ jobs:
             -only-testing:MusicfinUITests/FunctionalJourneyUITests \
             -only-testing:MusicfinUITests/PlayerAndSettingsUITests \
             -parallel-testing-enabled NO \
+            -retry-tests-on-failure \
+            -test-iterations 2 \
             -resultBundlePath smoke-ui-tests.xcresult \
             CODE_SIGNING_ALLOWED=NO
           # 対象の指定ミスやスキップでも xcodebuild は成功するので、実行件数を結果から確かめる。

@@ -222,7 +222,10 @@ class StubUITestCase: XCTestCase {
             require(field, "\(identifier) が無い")
         }
         ensureKeyboardFocus(field)
-        clearField(field)
+        if !enteredText(of: field).isEmpty {
+            clearField(field)
+            ensureKeyboardFocus(field)
+        }
         field.typeText(text)
     }
 
@@ -241,15 +244,15 @@ class StubUITestCase: XCTestCase {
 
     @MainActor
     private func ensureKeyboardFocus(_ field: XCUIElement) {
-        if hasKeyboardFocus(field) { return }
-        // 右寄りを触ってカーソルを末尾に置く。空でなければ右端の消去ボタンに当たることもあるが、その場合も焦点は戻る。
-        field.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
-        dismissKeyboardTutorial()
-        if waitForKeyboardFocus(field, timeout: 2) { return }
-        // 遅い VM では座標タップが取りこぼされる。中央を押し直してから待つ。
+        // 画面遷移直後は一時的に hasKeyboardFocus が true でもキーボードが出ていないことがあるため、両方そろったときだけ省略する。
+        if hasKeyboardFocus(field), app.keyboards.firstMatch.exists { return }
         field.tap()
         dismissKeyboardTutorial()
         if waitForKeyboardFocus(field, timeout: 5) { return }
+        // 遅い VM では最初のタップが遷移アニメーションに吸われることがあるため、押し直して待つ。
+        field.tap()
+        dismissKeyboardTutorial()
+        if waitForKeyboardFocus(field, timeout: 10) { return }
         field.tap()
         _ = waitForKeyboardFocus(field, timeout: Self.timeout)
     }
