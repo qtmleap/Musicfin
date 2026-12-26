@@ -15,7 +15,7 @@ struct MusicfinApp: App {
     init() {
         let storage = Self.makeStorage()
         let library = LibraryStore()
-        let player = PlaybackEngine()
+        let player = Self.makePlayer()
         defaults = storage.defaults
         _auth = State(initialValue: storage.auth)
         _library = State(initialValue: library)
@@ -44,6 +44,19 @@ struct MusicfinApp: App {
         }
         #endif
         return (.standard, AuthStore())
+    }
+
+    /// ヘッドレス VM 上の Simulator では実音声出力の引き込みが詰まりやすいため、UI テスト時だけ消音で再生する。
+    private static func makePlayer() -> PlaybackEngine {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-UITestIsolatedSession") {
+            return PlaybackEngine(
+                driver: AVQueuePlayerDriver(isMuted: true),
+                audioSession: AudioSessionManager()
+            )
+        }
+        #endif
+        return PlaybackEngine()
     }
 
     var body: some Scene {
