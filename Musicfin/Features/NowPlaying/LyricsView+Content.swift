@@ -40,7 +40,11 @@ extension LyricsView {
                             lineText(line, index: index, activeIndex: active)
                         }
                     }
-                    .offset(y: CGFloat(scrollLag?.compensation(for: index, at: time, reduceMotion: reduceMotion) ?? 0))
+                    .offset(
+                        y: CGFloat(
+                            scrollLag?.compensation(
+                                for: index, at: time, reduceMotion: reduceMotion || AppMotion.isReduced) ?? 0)
+                    )
                     .id(index)
                     .accessibilityIdentifier("lyrics.line.\(index)")
                 }

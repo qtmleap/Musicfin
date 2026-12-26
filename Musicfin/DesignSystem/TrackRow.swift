@@ -70,7 +70,7 @@ struct TrackRow: View {
             // 今の曲は番号を伏せて、上下に動く 3 本の棒を出す。止まっているときは動かさない。
             PlayingEqualizer(
                 width: numberWidth,
-                isAnimating: isPlaying && !reduceMotion,
+                isAnimating: isPlaying && !reduceMotion && !AppMotion.isReduced,
                 style: currentStyle
             )
         } else {
@@ -101,7 +101,7 @@ struct TrackRow: View {
                 }
                 PlayingEqualizer(
                     width: artworkSize,
-                    isAnimating: isPlaying && !reduceMotion,
+                    isAnimating: isPlaying && !reduceMotion && !AppMotion.isReduced,
                     style: currentArtworkScrim == nil ? AnyShapeStyle(.white) : currentStyle
                 )
             }

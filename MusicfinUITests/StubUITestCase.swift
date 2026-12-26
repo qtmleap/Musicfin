@@ -11,6 +11,7 @@ class StubUITestCase: XCTestCase {
 
     private(set) var server: StubJellyfinServer!
     private(set) var serverURL = ""
+    private var didCheckKeyboardTutorial = false
     // クラスを MainActor にすると XCTestCase の nonisolated な override と衝突するので、メソッド側に付ける。
     private(set) var app: XCUIApplication!
 
@@ -55,7 +56,12 @@ class StubUITestCase: XCTestCase {
         // パスワード欄とログインボタンはキーボードに隠れるので、タップせず return で欄の移動と送信を行う。
         enter(StubJellyfinServer.username + "\n", into: "jellyfin.login.username")
         // 失敗してもパスワードは欄に残るので、打つ前に消す。
-        let field = element("jellyfin.login.password")
+        let secureField = app.secureTextFields["jellyfin.login.password"].firstMatch
+        let field = secureField.exists ? secureField : element("jellyfin.login.password")
+        // 遅い VM では return によるフォーカス移動が遅れるため、届いていなければ押し直して待つ。
+        if !waitForKeyboardFocus(field, timeout: 5) {
+            ensureKeyboardFocus(field)
+        }
         let stale = String(repeating: XCUIKeyboardKey.delete.rawValue, count: enteredText(of: field).count)
         field.typeText(stale + password + "\n")
     }
@@ -174,7 +180,7 @@ class StubUITestCase: XCTestCase {
 
     @MainActor
     func chooseMenuItem(_ label: String, from identifier: String) {
-        let item = openMenu(identifier, showing: label)
+        let (_, item) = openMenu(identifier, showing: label)
         item.tap()
         XCTAssertTrue(item.waitForNonExistence(timeout: Self.timeout), "メニューが閉じなかった")
     }
@@ -182,20 +188,23 @@ class StubUITestCase: XCTestCase {
     /// 項目を選ばずに、いま出ている名前だけを確かめる。
     @MainActor
     func requireMenuItem(_ label: String, in identifier: String) {
-        let item = openMenu(identifier, showing: label)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.1)).tap()
+        let (_, item) = openMenu(identifier, showing: label)
+        // 画面の余白を押すと検索欄など別の操作へ当たることがあるため、操作の無いナビゲーションバーを押して閉じる。
+        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(item.waitForNonExistence(timeout: Self.timeout), "メニューが閉じなかった")
     }
 
     @MainActor
-    private func openMenu(_ identifier: String, showing label: String) -> XCUIElement {
+    private func openMenu(
+        _ identifier: String, showing label: String
+    ) -> (menu: XCUIElement, item: XCUIElement) {
         let menu = element(identifier)
         require(menu, "\(identifier) が無い")
         waitUntil("\(identifier) を押せない") { menu.isHittable }
         menu.tap()
         let item = app.buttons[label].firstMatch
         require(item, "\(identifier) に「\(label)」が無い")
-        return item
+        return (menu, item)
     }
 
     // MARK: - 入力
@@ -212,20 +221,40 @@ class StubUITestCase: XCTestCase {
             field = secureField.exists ? secureField : element(identifier)
             require(field, "\(identifier) が無い")
         }
-        // 前の入力が残っていても末尾から消せるよう、右寄りを触ってカーソルを置く。
-        field.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
-        dismissKeyboardTutorial()
-        // 遅い VM では 1 回目の座標タップでキーボードフォーカスが移り切らないことがあるため、無ければ中央を押し直す。
-        if !app.keyboards.firstMatch.waitForExistence(timeout: 5) {
-            field.tap()
-            dismissKeyboardTutorial()
-            _ = app.keyboards.firstMatch.waitForExistence(timeout: 10)
-        }
+        ensureKeyboardFocus(field)
         let current = enteredText(of: field)
         if !current.isEmpty {
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+            // カーソル位置に左右されず、残りと重ならないよう全選択してから打ち替える。
+            field.typeKey("a", modifierFlags: .command)
         }
         field.typeText(text)
+    }
+
+    @MainActor
+    private func ensureKeyboardFocus(_ field: XCUIElement) {
+        if hasKeyboardFocus(field) { return }
+        // 右寄りを触ってカーソルを末尾に置く。空でなければ右端の消去ボタンに当たることもあるが、その場合も焦点は戻る。
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        dismissKeyboardTutorial()
+        if waitForKeyboardFocus(field, timeout: 2) { return }
+        // 遅い VM では座標タップが取りこぼされる。中央を押し直してから待つ。
+        field.tap()
+        dismissKeyboardTutorial()
+        if waitForKeyboardFocus(field, timeout: 5) { return }
+        field.tap()
+        _ = waitForKeyboardFocus(field, timeout: Self.timeout)
+    }
+
+    @MainActor
+    private func hasKeyboardFocus(_ field: XCUIElement) -> Bool {
+        NSPredicate(format: "hasKeyboardFocus == true").evaluate(with: field)
+    }
+
+    @MainActor
+    private func waitForKeyboardFocus(_ field: XCUIElement, timeout: TimeInterval) -> Bool {
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
     }
 
     @MainActor
@@ -236,8 +265,7 @@ class StubUITestCase: XCTestCase {
         for _ in 0..<term.count {
             let current = enteredText(of: field)
             guard current != term, term.hasPrefix(current) else { break }
-            field.tap()
-            dismissKeyboardTutorial()
+            ensureKeyboardFocus(field)
             field.typeText(String(term.dropFirst(current.count)))
             // 入力の反映が遅い環境では、打ち足す前に読んだ古い値のまま同じ語を重ねてしまう。
             waitUntil("検索語が入力欄へ反映されなかった") { self.enteredText(of: field) != current }
@@ -271,6 +299,8 @@ class StubUITestCase: XCTestCase {
     /// 初回の Simulator に出るキーボードの説明は、閉じないと入力が届かない。
     @MainActor
     func dismissKeyboardTutorial() {
+        guard !didCheckKeyboardTutorial else { return }
+        didCheckKeyboardTutorial = true
         let button = app.keyboardTutorialButton
         if button.exists { button.tap() }
     }

@@ -46,12 +46,13 @@ struct MusicfinApp: App {
         return (.standard, AuthStore())
     }
 
-    /// ヘッドレス VM 上の Simulator では実音声出力の引き込みが詰まりやすいため、UI テスト時だけ消音で再生する。
+    /// ヘッドレス VM 上の Simulator では実音声出力の引き込みが詰まり、再生位置が進まないことがある。
+    /// UI テスト時だけ、音声 URL の成否を確かめて時計で進む再生器に差し替える。
     private static func makePlayer() -> PlaybackEngine {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-UITestIsolatedSession") {
             return PlaybackEngine(
-                driver: AVQueuePlayerDriver(isMuted: true),
+                driver: UITestPlaybackDriver(),
                 audioSession: AudioSessionManager()
             )
         }

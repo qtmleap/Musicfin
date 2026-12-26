@@ -21,9 +21,10 @@ struct LyricsPreludeIndicator: View {
     var body: some View {
         let scale = lyricSize / 32
         let advancing = isAdvancing && scenePhase == .active
-        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !advancing || reduceMotion)) { context in
+        let reduced = reduceMotion || AppMotion.isReduced
+        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !advancing || reduced)) { context in
             let time = advancing ? sample.presentationPosition(at: context.date, advancing: true) : position
-            let motion = LyricsPreludeMotion.at(position: time, lyricStart: lyricStart, reduceMotion: reduceMotion)
+            let motion = LyricsPreludeMotion.at(position: time, lyricStart: lyricStart, reduceMotion: reduced)
             HStack(spacing: 8.3 * scale) {
                 ForEach(0..<3) { index in
                     Circle().frame(width: 15 * scale, height: 15 * scale)

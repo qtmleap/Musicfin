@@ -272,7 +272,7 @@ private struct SearchResultRow: View {
                     ZStack {
                         Color.black.opacity(0.5)
                         PlayingEqualizer(
-                            width: Self.artworkSize, isAnimating: isPlaying && !reduceMotion,
+                            width: Self.artworkSize, isAnimating: isPlaying && !reduceMotion && !AppMotion.isReduced,
                             style: AnyShapeStyle(.white))
                     }
                     .clipShape(.rect(cornerRadius: 4))

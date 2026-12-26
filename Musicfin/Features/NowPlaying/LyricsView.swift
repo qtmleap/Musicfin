@@ -107,7 +107,10 @@ struct LyricsView: View {
         GeometryReader { viewport in
             ScrollViewReader { proxy in
                 ScrollView {
-                    TimelineView(.animation(minimumInterval: 1.0 / 60, paused: scrollLag == nil || reduceMotion)) {
+                    TimelineView(
+                        .animation(
+                            minimumInterval: 1.0 / 60, paused: scrollLag == nil || reduceMotion || AppMotion.isReduced)
+                    ) {
                         context in
                         lyricsContent(
                             active: active, viewportHeight: viewport.size.height,
@@ -237,7 +240,7 @@ struct LyricsView: View {
                         !isSeeking && Date.now.timeIntervalSinceReferenceDate >= directAlignmentUntil
                         && LyricsRollMotion.shouldRoll(
                             from: previousIndex, to: active, previousPosition: previous, position: current,
-                            isPlaying: player.isPlaying, reduceMotion: reduceMotion)
+                            isPlaying: player.isPlaying, reduceMotion: reduceMotion || AppMotion.isReduced)
                     scroll(to: active ?? Self.introID, proxy: proxy, roll: roll)
                 }
                 .onChange(of: isSeeking) { _, seeking in

@@ -236,8 +236,8 @@ jobs:
 
       # ビルドし直さずに済むよう、同じ job の成果物で代役サーバー相手の UI テストを回す。
       - name: Run UI smoke tests
-        # iOS 27 シミュレータは 1 操作あたりの待ちが長く、全件で 30 分を超えることがある。
-        timeout-minutes: 45
+        # iOS 27 シミュレータは 1 操作あたりの待ちが長く、全件で 45 分を超えることがある。
+        timeout-minutes: 75
         run: |
           set -euo pipefail
           # ランナーの端末名は固定できないので、折りたたみ端末を除いた iOS 26 の iPhone を優先し、無ければ最新の標準 iPhone を使う。
@@ -286,7 +286,7 @@ jobs:
 
       # iPad は sidebar を持つ別の画面構成なので、iPhone の結果では壊れたことに気付けない。
       - name: Run iPad UI smoke tests
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           udid=$(xcrun simctl list devices available -j | jq -r '
