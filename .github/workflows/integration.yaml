@@ -236,7 +236,8 @@ jobs:
 
       # ビルドし直さずに済むよう、同じ job の成果物で代役サーバー相手の UI テストを回す。
       - name: Run UI smoke tests
-        timeout-minutes: 30
+        # iOS 27 シミュレータは 1 操作あたりの待ちが長く、全件で 30 分を超えることがある。
+        timeout-minutes: 45
         run: |
           set -euo pipefail
           # ランナーの端末名は固定できないので、折りたたみ端末を除いた iOS 26 の iPhone を優先し、無ければ最新の標準 iPhone を使う。
@@ -258,6 +259,8 @@ jobs:
             echo "::error::No available iPhone Simulator"
             exit 1
           fi
+          # 失敗しても起動したままの端末を残さず、次の実行や後続ジョブのメモリを空ける。
+          trap 'xcrun simctl shutdown "$udid" || true' EXIT
           xcrun simctl bootstatus "$udid" -b
           rm -rf smoke-ui-tests.xcresult
           xcodebuild test-without-building \
