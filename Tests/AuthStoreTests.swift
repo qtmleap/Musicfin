@@ -1,5 +1,6 @@
 import Foundation
 import JellyfinSDK
+import Synchronization
 
 @main
 struct AuthStoreTests {
@@ -14,7 +15,7 @@ struct AuthStoreTests {
             signsInRestoresAndSignsOut, keepsNothingWhenTokenSaveFails, requiresEverythingToRestore,
             signsOutEvenWhenTokenRemains, expiresSession, keepsLegacyLogin, signsOutLegacyLogin,
             newLoginReplacesUnmovedLegacyLogin, neverRestoresSignedOutUnmovedLegacyLogin,
-            keepsLegacyLoginWrittenAfterSignOut,
+            keepsLegacyLoginWrittenAfterSignOut, advisesWhenConnectionIsBlocked, clearsArtworkWhenAccountChanges,
         ]
         for test in tests {
             let fixture = Fixture()
@@ -22,6 +23,56 @@ struct AuthStoreTests {
             fixture.defaults.removePersistentDomain(forName: fixture.suite)
         }
         print("AuthStore: sign-in, persistence, restore, sign-out, expiry and legacy migration passed")
+    }
+
+    // MARK: - 遮断された接続
+
+    /// SDK は原因をエラーコードに畳んで返すので、案内が別に届くことを確かめる。
+    private static func advisesWhenConnectionIsBlocked(_ fixture: Fixture) async {
+        let blocked = URLError(.appTransportSecurityRequiresSecureConnection)
+        let wrapped = NSError(domain: "wrapper", code: 1, userInfo: [NSUnderlyingErrorKey: blocked])
+        let cfNetwork = NSError(domain: "kCFErrorDomainCFNetwork", code: -1022)
+        for error in [blocked, wrapped, cfNetwork] as [any Error] {
+            expect(JellyfinError.isBlockedByTransportSecurity(error), "遮断と見分ける: \(error)")
+        }
+        for error in [URLError(.timedOut), NSError(domain: "other", code: -1022)] as [any Error] {
+            expect(!JellyfinError.isBlockedByTransportSecurity(error), "別の失敗と混同しない: \(error)")
+        }
+
+        let info = "/System/Info/Public"
+        let store = fixture.makeStore()
+        fixture.server.reply(info, .init(error: URLError(.cannotConnectToHost)))
+        _ = try? await store.authProvider.discoverServer(rawInput: "jelly.lan")
+        await Task { @MainActor in }.value
+        expect(store.connectionAdvice == nil, "届かないだけのサーバーでは案内しない")
+
+        // https が通らず http を試した先で遮断される、LAN のサーバーでの実際の順序。
+        fixture.server.reply(info, .init(error: URLError(.cannotConnectToHost)), .init(error: blocked))
+        _ = try? await store.authProvider.discoverServer(rawInput: "jelly.lan")
+        await Task { @MainActor in }.value
+        let advice = store.connectionAdvice ?? ""
+        expect(["https://", ".local", "IP"].allSatisfy(advice.contains), "取れる手段を挙げる: \(advice)")
+
+        fixture.server.reply("/Path", .init(error: blocked))
+        let client = JellyfinClient(
+            serverURL: URL(string: "http://jelly.lan")!, deviceID: "device", transport: fixture.server)
+        var message: String?
+        do { try await client.post("/Path") } catch { message = error.localizedDescription }
+        expect(message == advice, "ログイン後の通信でも同じ案内にする: \(message ?? "")")
+    }
+
+    private static func clearsArtworkWhenAccountChanges(_ fixture: Fixture) async {
+        let store = await fixture.makeSignedInStore()
+        let clears = Mutex(0)
+        store.clearArtworkCache = { clears.withLock { $0 += 1 } }
+        try? await store.logIn(username: "alice", password: "pw")
+        await Task { @MainActor in }.value
+        expect(clears.withLock { $0 } == 0, "同じ利用者の再ログインでは消さない")
+        fixture.server.reply(
+            Fixture.password, .init(body: #"{"User":{"Id":"user-2","Name":"Bob"},"AccessToken":"token-2"}"#))
+        try? await store.logIn(username: "bob", password: "pw")
+        for _ in 0..<1_000 where clears.withLock({ $0 }) == 0 { await Task.yield() }
+        expect(clears.withLock { $0 } == 1, "ログアウトを挟まない切り替えでも消す")
     }
 
     // MARK: - ログインと復元

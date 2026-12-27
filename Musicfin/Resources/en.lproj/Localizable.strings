@@ -202,3 +202,11 @@
 "コードの有効期限が切れました" = "This code has expired";
 "タップしてコピー" = "Tap to Copy";
 "コードをコピーしました" = "Code copied";
+"暗号化されていない接続は iOS によって遮断されました。https:// のアドレス、.local のホスト名、またはローカル IP アドレスで接続してください。" = "iOS blocked the unencrypted connection. Use an https:// address, a .local hostname, or a local IP address.";
+"曲数が多いため、先頭の%lld曲だけを再生します。" = "There are too many songs, so only the first %lld will play.";
+"曲数が多いため、ランダムに選んだ%lld曲を再生します。" = "There are too many songs, so %lld randomly chosen songs will play.";
+"オーディオを開始できませんでした。通話やほかのアプリの再生を終了してから、もう一度お試しください。" = "Couldn’t start audio. End any call or playback in other apps, then try again.";
+"通信が途切れたため再生できませんでした。接続を確認して、もう一度お試しください。" = "Playback stopped because the connection was lost. Check your connection and try again.";
+"サーバーから曲を読み込めませんでした。曲が削除されていないか、サーバーの状態を確認してください。" = "Couldn’t load the song from the server. Check that the song still exists and the server is running.";
+"この曲の形式を再生できませんでした。設定で音質を変えて、もう一度お試しください。" = "This song’s format couldn’t be played. Change the audio quality in Settings and try again.";
+"再生を続けられませんでした。もう一度お試しください。" = "Playback couldn’t continue. Please try again.";

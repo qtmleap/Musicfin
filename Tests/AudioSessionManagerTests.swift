@@ -8,6 +8,7 @@ struct AudioSessionManagerTests {
         deliversNotificationsBeforeActivation()
         releasesObservers()
         activatesCategoryBeforeSessionAndRetriesOnFailure()
+        waitsForDeferredActivation()
         print("AudioSessionManager: notifications before activation, release and activation order passed")
     }
 
@@ -50,28 +51,48 @@ struct AudioSessionManagerTests {
         let category = "category playback default longFormAudio"
         let backend = FakeAudioSessionBackend()
         let manager = AudioSessionManager(backend: backend)
+        var outcomes: [(any Error)?] = []
         expect(backend.calls.isEmpty, "creating the manager must not take the audio session")
-        manager.activate()
-        expect(backend.calls == [category, "active true"], "the category must precede activation: \(backend.calls)")
+        manager.activate { outcomes.append($0) }
+        expect(backend.calls == [category, "activate"], "the category must precede activation: \(backend.calls)")
 
         // カテゴリーが決まらないまま有効化すると、サイレントスイッチで消音される設定のまま鳴り始める。
         backend.calls = []
         backend.failsCategory = true
-        manager.activate()
+        manager.activate { outcomes.append($0) }
         expect(backend.calls == [category], "a rejected category must not activate: \(backend.calls)")
         backend.calls = []
         backend.failsCategory = false
-        manager.activate()
-        expect(backend.calls == [category, "active true"], "a rejected category must be retried: \(backend.calls)")
+        manager.activate { outcomes.append($0) }
+        expect(backend.calls == [category, "activate"], "a rejected category must be retried: \(backend.calls)")
 
         backend.calls = []
         backend.failsActivation = true
-        manager.activate()
-        expect(backend.calls == [category, "active true"], "a failed activation must not loop: \(backend.calls)")
+        manager.activate { outcomes.append($0) }
+        expect(backend.calls == [category, "activate"], "a failed activation must not loop: \(backend.calls)")
         backend.calls = []
         backend.failsActivation = false
-        manager.activate()
-        expect(backend.calls == [category, "active true"], "a failed activation must be retried: \(backend.calls)")
+        manager.activate { outcomes.append($0) }
+        expect(backend.calls == [category, "activate"], "a failed activation must be retried: \(backend.calls)")
+        expect(
+            outcomes.map { $0 is AudioSessionActivationError } == [false, true, false, true, false],
+            "every failure must reach the caller once: \(outcomes)")
+        expect(outcomes[0] == nil && outcomes[2] == nil && outcomes[4] == nil, "a success must carry no error")
+    }
+
+    /// iOS 27 の有効化は後から完了する。済む前に成功と伝えると、設定前の経路で鳴り始める。
+    private static func waitsForDeferredActivation() {
+        let backend = FakeAudioSessionBackend()
+        backend.holdsActivation = true
+        let manager = AudioSessionManager(backend: backend)
+        var outcomes: [(any Error)?] = []
+        manager.activate { outcomes.append($0) }
+        expect(outcomes.isEmpty, "a pending activation must not be reported")
+        backend.complete(nil)
+        expect(outcomes.count == 1 && outcomes[0] == nil, "the completion must be forwarded once")
+        manager.activate { outcomes.append($0) }
+        backend.complete(CocoaError(.featureUnsupported))
+        expect(outcomes.count == 2 && outcomes[1] is AudioSessionActivationError, "a late failure must be forwarded")
     }
 
     // メインスレッドから送ると .main キューの監視はその場で呼ばれるので、待たずに結果を確かめられる。
@@ -105,6 +126,8 @@ private final class FakeAudioSessionBackend: AudioSessionBackend {
     var calls: [String] = []
     var failsCategory = false
     var failsActivation = false
+    var holdsActivation = false
+    private var pending: (@MainActor ((any Error)?) -> Void)?
 
     func setCategory(
         _ category: AVAudioSession.Category,
@@ -120,8 +143,18 @@ private final class FakeAudioSessionBackend: AudioSessionBackend {
         if failsCategory { throw CocoaError(.featureUnsupported) }
     }
 
-    func setActive(_ active: Bool) throws {
-        calls.append("active \(active)")
-        if failsActivation { throw CocoaError(.featureUnsupported) }
+    func activate(completion: @escaping @MainActor ((any Error)?) -> Void) {
+        calls.append("activate")
+        if holdsActivation {
+            pending = completion
+        } else {
+            completion(failsActivation ? CocoaError(.featureUnsupported) : nil)
+        }
+    }
+
+    func complete(_ error: (any Error)?) {
+        let completion = pending
+        pending = nil
+        completion?(error)
     }
 }

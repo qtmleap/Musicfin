@@ -114,7 +114,7 @@ extension NowPlayingView {
             // 歌詞だけ見出しと本文を**隙間なく繋ぐ**（仕様 5.1 章）。参照では先頭行が見出しの
             // すぐ下から入って上端へ抜けていくので、ここに段があると行が途中から現れる。
             // キューは「次に再生」の見出しから始まる別の組みなので、そちらの 16 pt は残す。
-            detailGap: mode == .lyrics ? 0 : PlayerTopLayout.compactBottom
+            detailGap: (mode == .lyrics ? 0 : PlayerTopLayout.compactBottom) + errorBannerInset
         ) {
             // 並び順は `PlayerTopLayout` の添字と対応する。本文を最初に置くのは、
             // 縮んでいく画像が本文の領域を通る間、画像が上に来て文字と重なって見えないようにするため。

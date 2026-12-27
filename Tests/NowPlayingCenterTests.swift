@@ -12,7 +12,9 @@ struct NowPlayingCenterTests {
         }
         defer { watchdog.cancel() }
 
-        bindsEachSystemCommand()
+        await bindsEachSystemCommand()
+        await survivesBackgroundDelivery()
+        await ignoresCommandsAfterUnregistering()
         publishesTrackInformation()
         omitsMissingFields()
         updatesElapsedTimeOnly()
@@ -25,37 +27,6 @@ struct NowPlayingCenterTests {
     }
 
     // MARK: - リモートコマンド
-
-    /// 実物の登録役に偽の受け口を渡し、どの操作がどの処理へ届くかを本番の対応付けのまま確かめる。
-    private static func bindsEachSystemCommand() {
-        var events: [String] = []
-        let slots = FakeRemoteCommandSlots()
-        let skips = [slots.skipForwardCommand, slots.skipBackwardCommand]
-        // 無効化の漏れが見えるよう、有効な状態から始める。
-        for skip in skips { skip.isEnabled = true }
-        let center = NowPlayingCenter(
-            commands: commands { events.append($0) }, infoStore: FakeNowPlayingInfoStore(),
-            commandRegistrar: SystemRemoteCommandRegistrar(center: slots))
-        withExtendedLifetime(center) {
-            let bindings: [(slot: FakeRemoteCommandSlot, position: TimeInterval?, event: String)] = [
-                (slots.playCommand, nil, "play"), (slots.pauseCommand, nil, "pause"),
-                (slots.togglePlayPauseCommand, nil, "toggle"), (slots.nextTrackCommand, nil, "next"),
-                (slots.previousTrackCommand, nil, "previous"),
-                (slots.changePlaybackPositionCommand, 42.5, "seek 42.5"),
-            ]
-            for (slot, position, event) in bindings {
-                events = []
-                expect(slot.isEnabled, "\(event) must be enabled")
-                expect(slot.send(position) == [.success], "\(event) must be handled exactly once")
-                expect(events == [event], "\(event) reached the wrong handler: \(events)")
-            }
-            events = []
-            expect(
-                slots.changePlaybackPositionCommand.send(nil) == [.commandFailed] && events.isEmpty,
-                "an event without a position must be refused without seeking: \(events)")
-            expect(skips.allSatisfy { !$0.isEnabled }, "skipping must give way to track changes")
-        }
-    }
 
     /// 解除の漏れは、登録先が処理を持ち続けること、つまり処理が捕捉した物の生存として現れる。
     private static func releasesRemoteCommands() {
@@ -243,7 +214,7 @@ struct NowPlayingCenterTests {
 
     // MARK: - 補助
 
-    private static func commands(_ record: @escaping (String) -> Void) -> NowPlayingCenter.Commands {
+    static func commands(_ record: @escaping (String) -> Void) -> NowPlayingCenter.Commands {
         NowPlayingCenter.Commands(
             play: { record("play") }, pause: { record("pause") }, toggle: { record("toggle") },
             next: { record("next") }, previous: { record("previous") }, seek: { record("seek \($0)") })
@@ -264,7 +235,7 @@ struct NowPlayingCenterTests {
         return UIImage(cgImage: image)
     }
 
-    fileprivate static func expect(_ condition: @autoclosure () -> Bool, _ message: String, line: UInt = #line) {
+    static func expect(_ condition: @autoclosure () -> Bool, _ message: String, line: UInt = #line) {
         guard condition() else { fail(message, line: line) }
     }
 
@@ -344,35 +315,9 @@ private final class Probe {
     func touch() {}
 }
 
-private final class FakeNowPlayingInfoStore: NowPlayingInfoStoring {
+final class FakeNowPlayingInfoStore: NowPlayingInfoStoring {
     var nowPlayingInfo: [String: Any]?
     var playbackState = MPNowPlayingPlaybackState.unknown
-}
-
-private final class FakeRemoteCommandSlot: RemoteCommandSlot {
-    var isEnabled = false
-    private var handlers: [(TimeInterval?) -> MPRemoteCommandHandlerStatus] = []
-
-    func addHandler(_ handler: @escaping (TimeInterval?) -> MPRemoteCommandHandlerStatus) -> Any {
-        handlers.append(handler)
-        return handlers.count
-    }
-
-    /// 解除の検証は実物の側で行うので、ここでは 1 件ずつの区別をしない。
-    func removeTarget(_ target: Any?) { handlers = [] }
-
-    func send(_ positionTime: TimeInterval?) -> [MPRemoteCommandHandlerStatus] { handlers.map { $0(positionTime) } }
-}
-
-private final class FakeRemoteCommandSlots: RemoteCommandSlots {
-    let playCommand = FakeRemoteCommandSlot()
-    let pauseCommand = FakeRemoteCommandSlot()
-    let togglePlayPauseCommand = FakeRemoteCommandSlot()
-    let nextTrackCommand = FakeRemoteCommandSlot()
-    let previousTrackCommand = FakeRemoteCommandSlot()
-    let changePlaybackPositionCommand = FakeRemoteCommandSlot()
-    let skipForwardCommand = FakeRemoteCommandSlot()
-    let skipBackwardCommand = FakeRemoteCommandSlot()
 }
 
 /// 取り消しに応じず、指示した順にだけ完了する読み込み。遅れて届く結果を時間待ちなしで再現する。

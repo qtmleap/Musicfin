@@ -55,6 +55,8 @@ struct DesignSystemAndModelTests {
         await extractsMeshAnchors()
         composesColors()
         sortsAndFiltersLibrary()
+        dividesJapaneseSectionIndex()
+        thinsSectionIndex()
         classifiesReleases()
         dividesPlayerHeight()
         formatsLabels()
@@ -192,6 +194,46 @@ struct DesignSystemAndModelTests {
         let sections = LibrarySectionIndex.sections(from: [item("9"), item("apple"), item("Avocado"), item("banana")])
         expect(sections.map(\.key) == ["#", "A", "B"])
         expect(sections.map { $0.tracks.map(\.id) } == [["9"], ["apple", "Avocado"], ["banana"]])
+    }
+
+    private static func dividesJapaneseSectionIndex() {
+        let names = ["ぁ", "ヴ", "ガ", "ｶﾞ", "ぞ", "ッ", "ナ", "ぱ", "も", "ょ", "レ", "ん", "ー", "々", "Ａ", "Éclair"]
+        let keys = names.map(LibrarySectionIndex.sectionKey)
+        let expected = ["あ", "あ", "か", "か", "さ", "た", "な", "は", "ま", "や", "ら", "わ", "#", "漢", "A", "E"]
+        expect(keys == expected, "\(keys)")
+
+        // 異なる漢字がいくら並んでも 1 区分に収まる。
+        let kanji = (0..<200).map { offset in
+            item("k\(offset)", name: String(Character(Unicode.Scalar(0x4E00 + offset)!)))
+        }
+        expect(LibrarySectionIndex.sections(from: kanji).map(\.key) == ["漢"])
+
+        // 区分けしても、曲一覧の並び（再生順）は崩れない。
+        let mixed = ["1st", "Apple", "あさ", "アメ", "かぜ", "ガラス", "わ", "愛", "夜"].map { item($0, name: $0) }
+        let sorted = LibrarySort.title.sort(mixed.reversed())
+        let flattened = LibrarySectionIndex.sections(from: sorted).flatMap(\.tracks)
+        expect(flattened == sorted, "\(sorted.map(\.id)) != \(flattened.map(\.id))")
+    }
+
+    private static func thinsSectionIndex() {
+        expect(LibrarySectionIndex.visiblePositions(count: 5, capacity: 10) == [0, 1, 2, 3, 4])
+        expect(LibrarySectionIndex.visiblePositions(count: 5, capacity: 0).isEmpty)
+        expect(LibrarySectionIndex.visiblePositions(count: 5, capacity: 1) == [0])
+        for count in [30, 37, 120] {
+            for capacity in [2, 7, 29] {
+                let positions = LibrarySectionIndex.visiblePositions(count: count, capacity: capacity)
+                expect(positions.count == capacity, "\(count)/\(capacity): \(positions.count)")
+                expect(positions.first == 0 && positions.last == count - 1)
+                expect(Set(positions).count == capacity, "duplicated label at \(count)/\(capacity)")
+                // 帯の字の位置をなぞると、その字の区分に着く。
+                for (row, position) in positions.enumerated() {
+                    let fraction = Double(row) / Double(capacity - 1)
+                    expect(LibrarySectionIndex.position(atFraction: fraction, count: count) == position)
+                }
+            }
+        }
+        expect(LibrarySectionIndex.position(atFraction: -1, count: 10) == 0)
+        expect(LibrarySectionIndex.position(atFraction: 2, count: 10) == 9)
     }
 
     private static func classifiesReleases() {

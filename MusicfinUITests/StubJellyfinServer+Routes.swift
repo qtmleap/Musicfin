@@ -269,6 +269,7 @@ nonisolated extension StubJellyfinServer {
     // MARK: - 音声
 
     /// AVPlayer は先頭 2 byte を試し読みしてから分割して取りに来るので、範囲指定に応える必要がある。
+    /// 範囲を無視して 200 で全体を返すと、実物の再生器は「Operation Stopped」で曲を読めずに終わる。
     private func audioResponse(range: String?) -> Response {
         if shouldFailAudio { return .empty(500) }
         let audio = StubMedia.silentWAV

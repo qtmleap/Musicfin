@@ -28,7 +28,7 @@ final class AVQueuePlayerDriver: PlaybackQueueDriver {
         let isTransientNetworkError: Bool
 
         init(_ error: (any Error)?) {
-            message = error?.localizedDescription ?? String(localized: "不明なエラー")
+            message = PlaybackFailureMessage.text(for: error)
             isTransientNetworkError = TransientNetworkError.matches(error)
         }
     }

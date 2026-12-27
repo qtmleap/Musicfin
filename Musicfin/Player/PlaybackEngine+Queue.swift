@@ -97,7 +97,8 @@ extension PlaybackEngine {
             settleAdvancedLookahead()
             // 並びが手元と完全には一致しないので、件数ではなく ID で積み済みを除く。
             // 取得中に一覧がずれるとページをまたいで同じ曲が届くので、届いた中の重複も落とす。
-            var queued = Set(queueEntries.map(\.item.id))
+            // 待つ間に外された曲は積み済みに見えないので、合わせて除く。
+            var queued = Set(queueEntries.map(\.item.id)).union(removedTrackIDs)
             let entries = all.filter { queued.insert($0.id).inserted }.map { PlaybackQueueEntry(item: $0) }
             guard !entries.isEmpty else { return }
             // 待つ間にシャッフルへ切り替えていたら続きも混ぜる。元の並びの控えには混ぜる前の順で残す。

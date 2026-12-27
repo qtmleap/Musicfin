@@ -28,7 +28,9 @@ struct SongsView: View {
         ScrollViewReader { proxy in
             list(tracks: tracks, sections: sections)
                 .overlay(alignment: .trailing) {
-                    if sections.count > 1 { sectionIndex(sections, proxy: proxy) }
+                    if sections.count > 1 {
+                        SectionIndexBar(keys: sections.map(\.key)) { proxy.scrollTo($0, anchor: .top) }
+                    }
                 }
         }
         .background(AppBackdrop())
@@ -117,23 +119,6 @@ struct SongsView: View {
         .refreshable { await library.loadTracks(force: true) }
     }
 
-    /// 右端の頭文字索引。幅 16 pt を右端に寄せると文字の中心が Apple 実機と同じ約 385 pt に来る。
-    private func sectionIndex(_ sections: [TrackSection], proxy: ScrollViewProxy) -> some View {
-        VStack(spacing: 1) {
-            ForEach(sections, id: \.key) { section in
-                Button {
-                    proxy.scrollTo(section.key, anchor: .top)
-                } label: {
-                    Text(section.key)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.tint)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .frame(width: 16)
-    }
-
     private func play(_ track: MediaItem, in queue: [MediaItem]) {
         guard let index = queue.firstIndex(where: { $0.id == track.id }) else { return }
         continuation?.cancel()
@@ -205,6 +190,51 @@ struct SongsView: View {
             case .loaded: ContentUnavailableView("曲がありません", systemImage: "music.note")
             }
         }
+    }
+}
+
+/// 右端の頭文字索引。幅 16 pt を右端に寄せると文字の中心が Apple 実機と同じ約 385 pt に来る。
+/// 区分が多いと画面の高さを超えて端が押せなくなるので、入る数まで間引き、なぞって全区分を選べるようにする。
+private struct SectionIndexBar: View {
+    let keys: [String]
+    let select: (String) -> Void
+
+    /// 字が固定の 11 pt なので、行の高さも数で持てる。
+    private static let rowHeight: CGFloat = 14
+    private static let verticalMargin: CGFloat = 4
+
+    var body: some View {
+        GeometryReader { geometry in
+            // キーボードや文字の大きい見出しで縮むので、入る数はその都度の高さから決める。
+            let capacity = Int((geometry.size.height - Self.verticalMargin * 2) / Self.rowHeight)
+            let positions = LibrarySectionIndex.visiblePositions(count: keys.count, capacity: capacity)
+            VStack(spacing: 0) {
+                ForEach(positions.map { keys[$0] }, id: \.self) { key in
+                    Button {
+                        select(key)
+                    } label: {
+                        Text(key)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.tint)
+                            .frame(width: 16, height: Self.rowHeight)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .contentShape(.rect)
+            // 子のボタンより優先しないと、なぞり終わりに始点のボタンが反応して元の区分へ戻る。
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { value in
+                        let span = Self.rowHeight * CGFloat(max(positions.count - 1, 1))
+                        let fraction = (value.location.y - Self.rowHeight / 2) / span
+                        select(keys[LibrarySectionIndex.position(atFraction: fraction, count: keys.count)])
+                    }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: 16)
     }
 }
 

@@ -109,7 +109,9 @@ protocol PlaybackAudioSession: AnyObject {
     var onInterruptionEnded: ((_ shouldResume: Bool) -> Void)? { get set }
     var onRouteUnavailable: (() -> Void)? { get set }
     /// 通知は有効化の前から届く。最初の読み込み中に出力先が失われても、再生意図を取り消せるようにするため。
-    func activate()
+    ///
+    /// OS によっては後から完了するので、結果は `completion` で 1 度だけ返す。その場で呼んでもよい。
+    func activate(completion: @escaping @MainActor ((any Error)?) -> Void)
 }
 
 @MainActor

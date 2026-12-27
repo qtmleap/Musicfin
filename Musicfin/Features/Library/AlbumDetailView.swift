@@ -97,6 +97,8 @@ struct AlbumDetailView: View {
             usesWideLayout ? nil : (palette.prefersDarkForeground ? .light : .dark), for: .navigationBar
         )
         .sensoryFeedback(.impact(flexibility: .soft), trigger: playFeedback)
+        // サーバー側で曲目が変わっても、取得済みの一覧は自分からは取り直さない。
+        .refreshable { await load(force: true) }
         // iPad のサイドバーは同じ画面のまま対象だけが替わるので、前の曲を消してから読み直す。
         .task(id: album.id) {
             tracks = []
@@ -286,11 +288,11 @@ struct AlbumDetailView: View {
         hydrated = fetched
     }
 
-    private func load() async {
+    private func load(force: Bool = false) async {
         loadError = nil
         isLoading = tracks.isEmpty
         do {
-            let fetched = try await library.fetchTracks(for: album)
+            let fetched = try await library.loadTracks(for: album, force: force)
             // 切り替え前の一覧の応答が後から届いても、次の一覧へ混ぜない。
             guard !Task.isCancelled else { return }
             tracks = fetched
@@ -298,6 +300,8 @@ struct AlbumDetailView: View {
             // 画面を離れた取消は失敗ではない。次に現れたときに取り直す。
             guard !Task.isCancelled, !(error is CancellationError) else { return }
             loadError = error.localizedDescription
+            // 曲が出ている間は全面の失敗表示が出ないので、更新できなかったことを浮き表示で知らせる。
+            if !tracks.isEmpty { library.favoriteErrorMessage = error.localizedDescription }
         }
         isLoading = false
     }

@@ -175,7 +175,12 @@ nonisolated extension JellyfinClient {
     /// ライブラリ全体から無作為に選んだ曲。取得済みの範囲で混ぜると、先頭のページの曲しか流れない。
     /// 並びは要求のたびに変わり、続きを読むと重複や欠けが出るので 1 回で受け取る。
     func fetchRandomTracks(limit: Int = 200, favoriteOnly: Bool = false) async throws -> [MediaItem] {
-        let result: QueryResult<MediaItem> = try await get(
+        try await fetchRandomTracksPage(limit: limit, favoriteOnly: favoriteOnly).items
+    }
+
+    /// 選ばれなかった曲があるかを呼び出し側が見分けられるよう、対象の総数も返す。
+    func fetchRandomTracksPage(limit: Int, favoriteOnly: Bool) async throws -> QueryResult<MediaItem> {
+        try await get(
             "/Items",
             query: itemsQuery(extra: [
                 "includeItemTypes": "Audio",
@@ -184,7 +189,6 @@ nonisolated extension JellyfinClient {
                 "filters": favoriteOnly ? "IsFavorite" : nil,
                 "limit": String(limit),
             ]))
-        return result.items
     }
 
     /// 指定した順に並べた曲。画面に読み込み済みの範囲だけを再生すると、続きの曲がキューから欠ける。
@@ -194,6 +198,13 @@ nonisolated extension JellyfinClient {
     func fetchAllTracks(
         favoriteOnly: Bool = false, sortBy: String = "SortName", limit: Int = 10_000
     ) async throws -> [MediaItem] {
+        try await fetchAllTracksPage(favoriteOnly: favoriteOnly, sortBy: sortBy, limit: limit).items
+    }
+
+    /// 上限で切れたかを呼び出し側が見分けられるよう、切る前の総数も返す。
+    func fetchAllTracksPage(
+        favoriteOnly: Bool, sortBy: String, limit: Int
+    ) async throws -> QueryResult<MediaItem> {
         try await fetchAll(
             "/Items",
             query: itemsQuery(extra: [
@@ -201,8 +212,7 @@ nonisolated extension JellyfinClient {
                 "recursive": "true",
                 "sortBy": sortBy,
                 "filters": favoriteOnly ? "IsFavorite" : nil,
-            ]), limit: limit
-        ).items
+            ]), limit: limit)
     }
 
     func fetchItem(id: String) async throws -> MediaItem {

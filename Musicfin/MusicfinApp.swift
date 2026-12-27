@@ -48,16 +48,22 @@ struct MusicfinApp: App {
 
     /// ヘッドレス VM 上の Simulator では実音声出力の引き込みが詰まり、再生位置が進まないことがある。
     /// UI テスト時だけ、音声 URL の成否を確かめて時計で進む再生器に差し替える。
+    /// 実際の再生を確かめるテストは `-UITestRealPlayback` を足し、配布版と同じ構成で動かす。
     private static func makePlayer() -> PlaybackEngine {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-UITestIsolatedSession") {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-UITestIsolatedSession"), !arguments.contains("-UITestRealPlayback") {
             return PlaybackEngine(
                 driver: UITestPlaybackDriver(),
-                audioSession: AudioSessionManager()
+                audioSession: AudioSessionManager(backend: UITestAudioSessionBackend())
             )
         }
         #endif
         return PlaybackEngine()
+    }
+
+    private var isShowingConnectionAdvice: Binding<Bool> {
+        Binding(get: { auth.connectionAdvice != nil }, set: { if !$0 { auth.connectionAdvice = nil } })
     }
 
     var body: some Scene {
@@ -67,6 +73,11 @@ struct MusicfinApp: App {
                     RootView()
                 } else {
                     LoginView()
+                        .alert("サーバーに接続できませんでした。", isPresented: isShowingConnectionAdvice) {
+                            Button("閉じる", role: .cancel) {}
+                        } message: {
+                            Text(auth.connectionAdvice ?? "")
+                        }
                 }
             }
             .environment(auth)
@@ -75,7 +86,7 @@ struct MusicfinApp: App {
             .environment(settings)
             // 画面側の `@AppStorage` も同じ保存先に向け、UI テストが実際の設定に触れないようにする。
             .defaultAppStorage(defaults)
-            .quantumLeapUpdates(countryCode: "JP")
+            .quantumLeapUpdates(countryCode: StorefrontCountry.current)
             .task { session.start(settings: settings) }
             .onChange(of: auth.client) { session.applyCurrentSession() }
         }

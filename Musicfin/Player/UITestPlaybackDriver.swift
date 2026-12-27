@@ -1,4 +1,5 @@
 #if DEBUG
+import AVFoundation
 import Foundation
 
 /// ヘッドレス VM の Simulator では実音声出力の引き込みが詰まり、再生位置が進まないことがある。
@@ -263,5 +264,16 @@ final class UITestPlaybackDriver: PlaybackQueueDriver {
             remove(handle: handle)
         }
     }
+}
+
+/// 音を出さない再生器と組む、必ず成功するオーディオセッション。
+/// ヘッドレス VM では実物の有効化が失敗したり完了しなかったりし、音と関係のない画面の検証まで止まる。
+@MainActor
+final class UITestAudioSessionBackend: AudioSessionBackend {
+    func setCategory(
+        _ category: AVAudioSession.Category, mode: AVAudioSession.Mode, policy: AVAudioSession.RouteSharingPolicy
+    ) throws {}
+
+    func activate(completion: @escaping @MainActor ((any Error)?) -> Void) { completion(nil) }
 }
 #endif

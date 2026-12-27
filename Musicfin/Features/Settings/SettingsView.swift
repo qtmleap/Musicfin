@@ -326,11 +326,14 @@ private struct PlayerStylePicker: View {
 #endif
 
 /// 配布物に組み込んでいる依存の著作権表示。増やすのは依存を足したときだけなので、手で持つ。
+/// 足し忘れは `LocalizationParityTests` が解決結果との突き合わせで見つける。
 private struct LicensesView: View {
     @Environment(\.dismiss) private var dismiss
 
     private static let packages: [(name: String, copyright: String)] = [
-        ("QuantumLeap (QuantumLeapUpdates)", "Copyright (c) 2025 QuantumLeap"),
+        ("Alamofire", "Copyright (c) 2014-2022 Alamofire Software Foundation"),
+        ("JellyfinSDK", "Copyright (c) 2026 qtmleap"),
+        ("QuantumLeap (QuantumLeapUpdates, QuantumLeapKeychain)", "Copyright (c) 2025 QuantumLeap"),
         ("Siren", "Copyright (c) 2015 Arthur Ariel Sabintsev"),
         ("swift-clocks", "Copyright (c) 2022 Point-Free"),
         ("swift-concurrency-extras", "Copyright (c) 2023 Point-Free"),
@@ -342,11 +345,15 @@ private struct LicensesView: View {
             List(Self.packages, id: \.name) { package in
                 NavigationLink(package.name) {
                     ScrollView {
-                        Text(verbatim: "MIT License\n\n\(package.copyright)\n\n\(Self.mitTerms)")
-                            .font(.footnote)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
+                        // `JellyfinSDK` は配布元にライセンス文書が無いので、許諾条件は書かず著作権表示だけを出す。
+                        Text(
+                            verbatim: package.name == "JellyfinSDK"
+                                ? package.copyright : "MIT License\n\n\(package.copyright)\n\n\(Self.mitTerms)"
+                        )
+                        .font(.footnote)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
                     }
                     .navigationTitle(package.name)
                     .navigationBarTitleDisplayMode(.inline)
@@ -364,7 +371,7 @@ private struct LicensesView: View {
         }
     }
 
-    /// 上の依存はすべて MIT なので、本文は共有して著作権表示だけを差し替える。
+    /// MIT の依存は本文が同じなので、共有して著作権表示だけを差し替える。
     private static let mitTerms = """
         Permission is hereby granted, free of charge, to any person obtaining a copy of this software and \
         associated documentation files (the "Software"), to deal in the Software without restriction, including \

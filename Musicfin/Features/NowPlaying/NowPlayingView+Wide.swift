@@ -21,13 +21,18 @@ extension NowPlayingView {
         // 画像は曲情報のすぐ上へ寄せる。窓の高さの比で置くと、縦に余った分が画像と曲名の間に空く。
         // 上端の閉じる帯（44 pt）には重ねない。
         let artworkCenterY = max(44 + artworkSide / 2, titleTop - 24 - artworkSide / 2)
+        // 失敗の帯は上端中央に出て本文の列へ掛かるので、本文の上端だけを下げる。
+        let detailInset = errorBannerInset
 
         return ScrollView {
             ZStack(alignment: .topLeading) {
                 Color.clear
                     .overlay { padDetail }
-                    .frame(width: size.width - detailLeading - margin + 8, height: height - 116)
-                    .position(x: (detailLeading + size.width - margin + 8) / 2, y: (height - 116) / 2 + 40)
+                    .frame(width: size.width - detailLeading - margin + 8, height: height - 116 - detailInset)
+                    .position(
+                        x: (detailLeading + size.width - margin + 8) / 2,
+                        y: (height - 116 - detailInset) / 2 + 40 + detailInset
+                    )
                     .allowsHitTesting(mode != .artwork)
 
                 ZStack(alignment: .topLeading) {
@@ -80,8 +85,11 @@ extension NowPlayingView {
         let headerHeight = max(PlayerTopLayout.compactArtworkSide, minimumTitleHeight)
         let stackHeight = bigSide + 28 + minimumTitleHeight + 16 + controlsHeight
         // 文字拡大や低い窓では縮めて重ねず、外側を送って全操作へ届かせる。
+        // 失敗の帯は見出しのすぐ下に出るので、歌詞・キューの本文はそのぶん下げる。
+        let detailGap = 16 + errorBannerInset
         let height = max(
-            size.height, top + stackHeight + bottom, top + headerHeight + 16 + 240 + 16 + controlsHeight + bottom)
+            size.height, top + stackHeight + bottom,
+            top + headerHeight + detailGap + 240 + 16 + controlsHeight + bottom)
 
         let stackTop = top + (height - top - bottom - stackHeight) / 2
         let artworkSide = isArtwork ? bigSide : PlayerTopLayout.compactArtworkSide
@@ -91,7 +99,7 @@ extension NowPlayingView {
         let titleTrailing = contentLeading + contentWidth - (isArtwork ? 8 : 0)
         let titleY = isArtwork ? stackTop + bigSide + 28 + minimumTitleHeight / 2 : artworkY
         let controlsTop = isArtwork ? stackTop + stackHeight - controlsHeight : height - bottom - controlsHeight
-        let detailTop = top + headerHeight + 16
+        let detailTop = top + headerHeight + detailGap
         let detailHeight = height - bottom - controlsHeight - 16 - detailTop
 
         return ScrollView {

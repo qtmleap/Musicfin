@@ -11,6 +11,8 @@ nonisolated enum JellyfinError: LocalizedError, Sendable {
     case http(status: Int, body: String?)
     case decoding(underlying: String)
     case transport(underlying: String)
+    /// 暗号化されていない接続を iOS が送信前に止めた。待っても直らず、アドレスを変えるしかない。
+    case insecureConnectionBlocked
     case missingCredentials
 
     /// 画面にそのまま出る文言。状態コードや応答の本文は利用者の助けにならず、サーバーの内部情報も混ざるので、
@@ -28,9 +30,25 @@ nonisolated enum JellyfinError: LocalizedError, Sendable {
             String(localized: "読み込めませんでした")
         case .transport:
             String(localized: "サーバーに接続できませんでした。")
+        case .insecureConnectionBlocked:
+            String(
+                localized: "暗号化されていない接続は iOS によって遮断されました。https:// のアドレス、.local のホスト名、またはローカル IP アドレスで接続してください。"
+            )
         case .missingCredentials:
             String(localized: "サーバーへのログインが必要です。")
         }
+    }
+
+    /// `.lan` や `.internal` の名前は、LAN 内でも ATS がローカルとみなさない。
+    /// 通信層はこのエラーを別のエラーで包むことがあるので、原因まで辿る。
+    static func isBlockedByTransportSecurity(_ error: any Error) -> Bool {
+        let error = error as NSError
+        if [NSURLErrorDomain, "kCFErrorDomainCFNetwork"].contains(error.domain),
+            error.code == NSURLErrorAppTransportSecurityRequiresSecureConnection
+        {
+            return true
+        }
+        return error.underlyingErrors.contains(where: isBlockedByTransportSecurity)
     }
 }
 
@@ -289,6 +307,7 @@ nonisolated struct JellyfinClient: Sendable, Equatable {
             if Task.isCancelled { throw CancellationError() }
             let code = (error as NSError).code
             Self.logger.error("Transport \(code, privacy: .public): \(String(describing: error), privacy: .private)")
+            if JellyfinError.isBlockedByTransportSecurity(error) { throw JellyfinError.insecureConnectionBlocked }
             throw JellyfinError.transport(underlying: error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {

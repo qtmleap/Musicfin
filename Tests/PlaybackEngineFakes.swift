@@ -136,8 +136,18 @@ final class FakeAudioSession: PlaybackAudioSession {
     var onInterruptionEnded: ((_ shouldResume: Bool) -> Void)?
     var onRouteUnavailable: (() -> Void)?
     var activations = 0
+    var failure: (any Error)?
+    /// iOS 27 のように、有効化の完了を後から届ける。
+    var holdsActivation = false
+    private var completions: [@MainActor ((any Error)?) -> Void] = []
 
-    func activate() { activations += 1 }
+    func activate(completion: @escaping @MainActor ((any Error)?) -> Void) {
+        activations += 1
+        if holdsActivation { completions.append(completion) } else { completion(failure) }
+    }
+
+    /// 要求した順に 1 件だけ完了させる。
+    func completeActivation(_ error: (any Error)? = nil) { completions.removeFirst()(error) }
 }
 
 final class FakeNetworkPathMonitor: NetworkPathMonitoring {

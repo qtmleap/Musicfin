@@ -71,12 +71,14 @@ private struct Harness {
     let decodes = Tally()
     /// 取得の開始と相乗りの両方を数える。相乗りが壊れても全員分に達するので、ハングせず回数の検査で落ちる。
     let arrivals = Tally()
+    let storeClears = Tally()
 
     init(respond: @escaping @Sendable (ArtworkRequest, Int) -> Result<Data, ArtworkFailure>) {
         let store = FakeStore(respond: respond)
         let gate = gate
         let decodes = decodes
         let arrivals = arrivals
+        let storeClears = storeClears
         self.store = store
         loader = ArtworkLoader(
             fetch: { request in
@@ -89,6 +91,7 @@ private struct Harness {
                 decodes.record()
                 return ArtworkImageDecoder.decode(data)
             },
+            clearStore: { storeClears.record() },
             onJoin: { arrivals.record() })
     }
 
@@ -124,6 +127,8 @@ struct ArtworkLoaderTests {
         await recoversFromFailures()
         await sharesFailureWithoutCachingIt()
         await isolatesAuthorizationScopes()
+        await forgetsEverythingWhenCleared()
+        await keepsLateLoadsOutOfTheClearedCache()
         print("ArtworkLoader: coalescing, memory cache, recovery and authorization isolation passed")
     }
 
@@ -208,6 +213,46 @@ struct ArtworkLoaderTests {
         let anonymous = await harness.loader.image(for: url)
         fetches = await harness.fetchCount
         expect(anonymous === first[0] && fetches == 3)
+    }
+
+    /// ログアウト後に、復号済みの画像も取得中だった画像も残らない。
+    private static func forgetsEverythingWhenCleared() async {
+        let images = [png(width: 1), png(width: 2), png(width: 3)]
+        let harness = Harness { _, attempt in .success(images[attempt - 1]) }
+        let request = ArtworkRequest(url: url, authorization: "Bearer a")
+        let pending = Task { await harness.loader.image(for: request) }
+        await harness.arrivals.wait(for: 1)
+        await harness.loader.clearAll()
+        expect(harness.storeClears.count == 1, "The disk cache must be cleared with the memory cache")
+
+        // 消去の前に始まった取得へ相乗りすると、前の利用者の画像を受け取ってしまう。
+        let next = Task { await harness.loader.image(for: request) }
+        await harness.arrivals.wait(for: 2)
+        await harness.gate.open()
+        _ = await pending.value
+        let current = try? await next.value.get()
+        expect(current?.cgImage?.width == 2, "A request after clearing joined the old load")
+        let cached = try? await harness.loader.image(for: request).get()
+        expect(cached != nil && cached === current, "The old load replaced the new image")
+
+        await harness.loader.clearAll()
+        let reloaded = try? await harness.loader.image(for: request).get()
+        expect(reloaded?.cgImage?.width == 3, "A cleared image must be fetched again")
+    }
+
+    /// 消去の後に終わった取得を保存すると、ログアウトした利用者の画像がメモリに戻る。
+    private static func keepsLateLoadsOutOfTheClearedCache() async {
+        let images = [png(width: 1), png(width: 2)]
+        let harness = Harness { _, attempt in .success(images[attempt - 1]) }
+        let request = ArtworkRequest(url: url, authorization: "Bearer a")
+        let pending = Task { await harness.loader.image(for: request) }
+        await harness.arrivals.wait(for: 1)
+        await harness.loader.clearAll()
+        await harness.gate.open()
+        let late = try? await pending.value.get()
+        expect(late?.cgImage?.width == 1, "The waiting view must still receive its image")
+        let next = try? await harness.loader.image(for: request).get()
+        expect(next?.cgImage?.width == 2, "A load finished after clearing must not be cached")
     }
 
     private static func failure(_ result: Result<UIImage, ArtworkFailure>) -> ArtworkFailure? {

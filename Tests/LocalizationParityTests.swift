@@ -78,6 +78,8 @@ struct LocalizationParityTests {
         "再生状況の報告に失敗: {}",
         "UI テスト用の保存先を作れない",
         "`topArea` の子は 5 つ（本文・画像・曲名・アーティスト・お気に入り）で固定",
+        // 曲一覧の索引の区分名。並びの区切りであって訳さない。
+        "あ", "か", "さ", "た", "な", "は", "ま", "や", "ら", "わ", "漢",
     ]
 
     static func main() throws {
@@ -88,7 +90,36 @@ struct LocalizationParityTests {
         expandsPlurals(japanese, language: "ja", expected: ["0 曲", "1 曲", "2 曲"])
         expandsPlurals(english, language: "en", expected: ["0 songs", "1 song", "2 songs"])
         try translatesSourceLiterals(japanese, english)
-        print("Localization: keys, format specifiers, plurals and source literals passed")
+        try listsLinkedPackageLicenses()
+        print("Localization: keys, format specifiers, plurals, source literals and licenses passed")
+    }
+
+    /// 解決はされるがアプリへリンクされない依存。`QuantumLeap` 本体のターゲットだけが使う。
+    private static let unlinkedPackages: Set<String> = [
+        "bettersafariview", "licenselist", "swiftui-introspect",
+    ]
+
+    /// ライセンス画面は手で持つので、依存を足したのに表示を足し忘れると配布物の表記が欠ける。
+    private static func listsLinkedPackageLicenses() throws {
+        struct Resolved: Decodable {
+            struct Pin: Decodable { let identity: String }
+            let pins: [Pin]
+        }
+        let resolved = try JSONDecoder().decode(
+            Resolved.self,
+            from: Data(
+                contentsOf: URL(
+                    fileURLWithPath: "Musicfin.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")))
+        let source = try String(contentsOfFile: "Musicfin/Features/Settings/SettingsView.swift", encoding: .utf8)
+        // コメントなど一覧の外に名前があるだけで通らないよう、配列の中だけを見る。
+        guard let start = source.range(of: "static let packages"),
+            let end = source.range(of: "var body: some View", range: start.upperBound..<source.endIndex)
+        else { return expect(false, "license list not found") }
+        let list = source[start.upperBound..<end.lowerBound].lowercased()
+        let required = Set(resolved.pins.map(\.identity)).subtracting(unlinkedPackages)
+        // `QuantumLeapKeychain` は同じパッケージの別製品なので、解決結果の名前には現れない。
+        let missing = (required.union(["quantumleapkeychain", "quantumleapupdates"])).filter { !list.contains($0) }
+        expect(missing.isEmpty, "no license entry for \(missing.sorted())")
     }
 
     private static func matchesKeys(_ japanese: Table, _ english: Table) {

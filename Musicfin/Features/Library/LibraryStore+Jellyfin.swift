@@ -28,9 +28,11 @@ extension LibraryStore {
     }
 
     func fetchRandomTracks(limit: Int = 200, favoriteOnly: Bool = false) async throws -> [MediaItem] {
-        try await fetchForCurrentAccount {
-            try await $0.fetchRandomTracks(limit: limit, favoriteOnly: favoriteOnly)
+        let page = try await fetchPageForCurrentAccount {
+            try await $0.fetchRandomTracksPage(limit: limit, favoriteOnly: favoriteOnly)
         }
+        noteTruncation(TrackTruncation(kind: .shuffled, page: page, limit: limit))
+        return page.items
     }
 
     func searchTracks(query: String, favoriteOnly: Bool = false, limit: Int = 200) async throws -> [MediaItem] {
@@ -46,9 +48,18 @@ extension LibraryStore {
     func fetchAllTracks(
         favoriteOnly: Bool = false, sortBy: String = "SortName", limit: Int = 10_000
     ) async throws -> [MediaItem] {
-        try await fetchForCurrentAccount {
-            try await $0.fetchAllTracks(favoriteOnly: favoriteOnly, sortBy: sortBy, limit: limit)
+        let page = try await fetchPageForCurrentAccount {
+            try await $0.fetchAllTracksPage(favoriteOnly: favoriteOnly, sortBy: sortBy, limit: limit)
         }
+        noteTruncation(TrackTruncation(kind: .sequential, page: page, limit: limit))
+        return page.items
+    }
+
+    /// 案内は失敗の知らせと同じ浮き表示に載せる。どの画面から再生しても、呼び出し側の対応なしで伝わる。
+    private func noteTruncation(_ truncation: TrackTruncation?) {
+        lastTruncation = truncation
+        guard let truncation, notifiedTruncations.insert(truncation.kind).inserted else { return }
+        favoriteErrorMessage = truncation.message
     }
 
     func searchTracksPage(

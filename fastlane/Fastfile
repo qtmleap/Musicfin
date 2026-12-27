@@ -12,6 +12,7 @@ require "tmpdir"
 require_relative "lib/testflight_notes"
 require_relative "lib/tester_notification"
 require_relative "lib/deployment_policy"
+require_relative "lib/altool_upload_result"
 
 opt_out_usage
 
@@ -110,13 +111,6 @@ def build_for_appstore(api_key:, build_number:)
   pbxproj_backup = File.join(Dir.tmpdir, "musicfin-pbxproj-#{Process.pid}.bak")
   FileUtils.cp(pbxproj_path, pbxproj_backup)
 
-  # Xcode 27 の build_app は Package.resolved の空白を書き換えて作業ツリーを汚すため、
-  # 配信直前の未コミット変更チェックに引っかからないよう pbxproj と同様に復元する。
-  package_resolved_path = File.join(REPO_ROOT, XCODEPROJ, "project.xcworkspace", "xcshareddata", "swiftpm", "Package.resolved")
-  package_resolved_backup = File.join(Dir.tmpdir, "musicfin-package-resolved-#{Process.pid}.bak")
-  has_package_resolved = File.exist?(package_resolved_path)
-  FileUtils.cp(package_resolved_path, package_resolved_backup) if has_package_resolved
-
   begin
     update_code_signing_settings(
       path: XCODEPROJ,
@@ -153,10 +147,6 @@ def build_for_appstore(api_key:, build_number:)
   ensure
     FileUtils.cp(pbxproj_backup, pbxproj_path)
     FileUtils.rm_f(pbxproj_backup)
-    if has_package_resolved
-      FileUtils.cp(package_resolved_backup, package_resolved_path)
-      FileUtils.rm_f(package_resolved_backup)
-    end
   end
 
   verify_signed_ipa(lane_context[SharedValues::IPA_OUTPUT_PATH], build_number)
@@ -285,6 +275,9 @@ lane :beta do
 
   build_for_appstore(api_key: api_key, build_number: build)
   verify_deployment_target(shipped_sha)
+
+  # 成功したアップロードを失敗と数えると、下の配信の記録まで届かない。
+  AltoolUploadResult.install!(FastlaneCore::AltoolTransporterExecutor) if defined?(FastlaneCore::AltoolTransporterExecutor)
 
   # localized_build_info は ASC の処理が終わらないと書き込めないので、ここだけ待つ。
   # skip_submission は維持したままなので、外部テスターへの配信は始まらない。

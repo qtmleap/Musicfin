@@ -1,4 +1,4 @@
-Musicfin is a native music player for iPhone and iPad that streams the music on your Jellyfin server. Take the library on your home Jellyfin with you, with an interface that feels like Apple Music.
+Musicfin is a native music player for iPhone and iPad that streams the music on your Jellyfin server. Take the library on your home Jellyfin with you, in an app that feels right at home on iPhone and iPad, with large artwork and synced lyrics that put your own music front and center.
 
 ■ Features
 

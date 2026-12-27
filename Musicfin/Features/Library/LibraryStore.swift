@@ -2,28 +2,6 @@ import Foundation
 import Observation
 import os
 
-/// ライブラリが必要とする取得と更新。通信層を差し替えて、応答の遅れや失敗を単体で再現できるようにする。
-nonisolated protocol LibraryDataSource: LibraryBrowsing {
-    var userID: String? { get }
-    func fetchFeed(_ feed: LibraryFeed, userID: String, startIndex: Int) async throws -> QueryResult<MediaItem>
-    func fetchAlbumArtists(startIndex: Int, limit: Int) async throws -> QueryResult<MediaItem>
-    func fetchPlaylists(limit: Int) async throws -> QueryResult<MediaItem>
-    func fetchTracks(inAlbum albumID: String) async throws -> QueryResult<MediaItem>
-    func fetchTracks(inPlaylist playlistID: String) async throws -> QueryResult<MediaItem>
-    func fetchAlbums(byArtist artistID: String) async throws -> QueryResult<MediaItem>
-    func setFavorite(_ isFavorite: Bool, itemID: String) async throws
-    func searchAlbums(query: String, limit: Int) async throws -> [MediaItem]
-    func fetchAllTracks(favoriteOnly: Bool, sortBy: String, limit: Int) async throws -> [MediaItem]
-}
-
-// 空の結果を既定にすると取り違えが「該当なし」に化けるので、未実装は失敗にする。
-nonisolated extension LibraryDataSource {
-    func searchAlbums(query: String, limit: Int) async throws -> [MediaItem] { throw LibraryRequestUnsupported() }
-    func fetchAllTracks(favoriteOnly: Bool, sortBy: String, limit: Int) async throws -> [MediaItem] {
-        throw LibraryRequestUnsupported()
-    }
-}
-
 /// ライブラリの取得結果を保持し、画面から使いやすい形で公開する。
 @MainActor
 @Observable
@@ -62,6 +40,11 @@ final class LibraryStore {
 
     /// アルバム詳細のトラック一覧。アルバム ID をキーにキャッシュする。
     private(set) var tracksByContainer: [String: [MediaItem]] = [:]
+    @ObservationIgnored private var trackRequests = TrackRequestLedger()
+
+    /// 上限で切れたことを知らせ済みの再生方法。再生のたびに同じ案内を繰り返さない。
+    @ObservationIgnored var notifiedTruncations: Set<TrackTruncation.Kind> = []
+    var lastTruncation: TrackTruncation?
 
     /// この起動中に切り替えたお気に入りの今の値。画面が持つ曲の写しは古くなるので、表示はこちらを優先する。
     private var favoriteOverrides: [String: Bool] = [:]
@@ -97,6 +80,9 @@ final class LibraryStore {
         playlistsLoadError = nil
         favoriteErrorMessage = nil
         tracksByContainer = [:]
+        trackRequests.removeAll()
+        notifiedTruncations = []
+        lastTruncation = nil
         favoriteOverrides = [:]
         favoriteMutations = [:]
         favoriteSettledAt = [:]
@@ -167,15 +153,19 @@ final class LibraryStore {
         }
     }
 
+    /// 取り直せたら収録曲も古いとみなし、次に開いたときに読み直させる。
     func loadPlaylists(force: Bool = false) async {
         guard let dataSource, force || playlists.isEmpty else { return }
         let currentGeneration = generation
         let clock = favoriteClock
+        let lastTrackRequest = trackRequests.latest
         playlistsLoadError = nil
         do {
             let items = try await dataSource.fetchPlaylists(limit: 200).items
             guard generation == currentGeneration else { return }
             playlists = reconcileFavorites(items, requestedAt: clock)
+            guard force else { return }
+            for id in trackRequests.expirePlaylists(requestedBy: lastTrackRequest) { tracksByContainer[id] = nil }
         } catch {
             logger.error("プレイリストの取得に失敗: \(error.localizedDescription, privacy: .public)")
             guard generation == currentGeneration, !Task.isCancelled else { return }
@@ -211,14 +201,23 @@ final class LibraryStore {
     }
 
     /// 失敗を画面で案内できる版。`tracks(for:)` は失敗を空として扱う呼び出し元のために残す。
-    func fetchTracks(for container: MediaItem) async throws -> [MediaItem] {
-        try await fetchTracks(for: container, expectedGeneration: generation)
+    func fetchTracks(for container: MediaItem, force: Bool = false) async throws -> [MediaItem] {
+        try await fetchTracks(for: container, force: force, expectedGeneration: generation)
     }
 
-    private func fetchTracks(for container: MediaItem, expectedGeneration: Int) async throws -> [MediaItem] {
+    /// 詳細画面の引き下げ更新用。`force` では取得済みでも取り直し、失敗したら今の一覧を残して投げる。
+    @discardableResult
+    func loadTracks(for container: MediaItem, force: Bool = false) async throws -> [MediaItem] {
+        try await fetchTracks(for: container, force: force)
+    }
+
+    private func fetchTracks(
+        for container: MediaItem, force: Bool = false, expectedGeneration: Int
+    ) async throws -> [MediaItem] {
         guard generation == expectedGeneration else { return [] }
-        if let cached = tracksByContainer[container.id] { return cached }
+        if !force, let cached = tracksByContainer[container.id] { return cached }
         guard let dataSource else { return [] }
+        let request = trackRequests.begin()
         let clock = favoriteClock
         let result =
             container.type == .playlist
@@ -229,7 +228,12 @@ final class LibraryStore {
         // プレイリストは取得順がそのまま並び順なので触らない（仕様 8 章）。
         let received = reconcileFavorites(result.items, requestedAt: clock)
         let items = container.type == .playlist ? received : sortedAlbumTracks(received)
-        tracksByContainer[container.id] = items
+        let isPlaylist = container.type == .playlist
+        // 追い越されて届いた古い一覧で、取り直した一覧を上書きしない。
+        if trackRequests.isOvertaken(request, for: container.id) { return tracksByContainer[container.id] ?? items }
+        if trackRequests.accept(request, for: container.id, isPlaylist: isPlaylist) {
+            tracksByContainer[container.id] = items
+        }
         return items
     }
 
@@ -386,15 +390,4 @@ final class LibraryStore {
         if playlists.contains(where: { $0.id == itemID }) { update(&playlists) }
         if let album = lastPlayedAlbum, album.id == itemID { lastPlayedAlbum = album.settingFavorite(value) }
     }
-}
-
-/// 送信中のお気に入り。連打の途中で失敗しても、新しい操作を巻き戻さないために持つ。
-private struct FavoriteMutation {
-    /// 連打を始める前の値。ここから増えた曲だけを一覧へ足す。
-    let original: Bool
-    /// サーバーが最後に受け付けた値。すべて送り終えた時点の表示はこれに揃える。
-    var confirmed: Bool
-    var remaining: Int
-    /// 最後に積んだ送信。次の操作はこれが終わるのを待つ。
-    var request: Task<Void, Never>
 }

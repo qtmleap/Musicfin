@@ -25,6 +25,8 @@ nonisolated final class StubJellyfinServer: Sendable {
     struct RequestRecord: Equatable, Sendable {
         var method: String
         var path: String
+        /// 音声を先頭の試し読みで終えたのか、本体まで取りに来たのかを見分ける。
+        var range: String?
     }
 
     static let username = "demo"
@@ -235,7 +237,8 @@ nonisolated final class StubJellyfinServer: Sendable {
             switch Self.parse(buffer) {
             case .request(let request):
                 let record = RequestRecord(
-                    method: request.method, path: "/" + request.segments.joined(separator: "/"))
+                    method: request.method, path: "/" + request.segments.joined(separator: "/"),
+                    range: request.headers["range"])
                 state.withLock { $0.requests.append(record) }
                 send(respond(to: request), includesBody: request.method != "HEAD", on: connection)
             case .rejected(let status):

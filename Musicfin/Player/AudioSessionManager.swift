@@ -9,13 +9,12 @@ protocol AudioSessionBackend: AnyObject {
         mode: AVAudioSession.Mode,
         policy: AVAudioSession.RouteSharingPolicy
     ) throws
-    func setActive(_ active: Bool) throws
+    /// 結果は 1 度だけ返す。OS によっては後から届く。
+    func activate(completion: @escaping @MainActor ((any Error)?) -> Void)
 }
 
 @MainActor
 final class SystemAudioSessionBackend: AudioSessionBackend {
-    private let logger = Logger(subsystem: "jp.qleap.musicfin", category: "AudioSession")
-
     func setCategory(
         _ category: AVAudioSession.Category,
         mode: AVAudioSession.Mode,
@@ -24,22 +23,28 @@ final class SystemAudioSessionBackend: AudioSessionBackend {
         try AVAudioSession.sharedInstance().setCategory(category, mode: mode, policy: policy)
     }
 
-    func setActive(_ active: Bool) throws {
-        guard active else {
-            try AVAudioSession.sharedInstance().setActive(false)
-            return
-        }
+    func activate(completion: @escaping @MainActor ((any Error)?) -> Void) {
         if #available(iOS 27.0, *) {
             // 有効化は時間がかかるため、メインスレッドを塞ぐ同期 API だとシミュレータの UI が固まる。
-            let logger = logger
-            AVAudioSession.sharedInstance().activate(options: []) { activated, error in
-                guard !activated || error != nil else { return }
-                let message = error?.localizedDescription ?? "不明なエラー"
-                logger.error("オーディオセッションの有効化に失敗: \(message, privacy: .public)")
+            AVAudioSession.sharedInstance().activate(options: []) { @Sendable activated, error in
+                let failure = error ?? (activated ? nil : AudioSessionActivationError())
+                Task { @MainActor in completion(failure) }
             }
             return
         }
-        try AVAudioSession.sharedInstance().setActive(true)
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            completion(nil)
+        } catch {
+            completion(error)
+        }
+    }
+}
+
+/// OS の説明は利用者の助けにならないのでログにだけ残し、画面には対処を伝える。
+nonisolated struct AudioSessionActivationError: LocalizedError {
+    var errorDescription: String? {
+        String(localized: "オーディオを開始できませんでした。通話やほかのアプリの再生を終了してから、もう一度お試しください。")
     }
 }
 
@@ -64,14 +69,21 @@ final class AudioSessionManager: PlaybackAudioSession {
         registerObservers()
     }
 
-    func activate() {
+    /// 失敗を握りつぶすと、無音のまま再生中に見え続ける。必ず呼び出し元へ返す。
+    func activate(completion: @escaping @MainActor ((any Error)?) -> Void) {
+        let report: @MainActor ((any Error)?) -> Void = { [logger] error in
+            guard let error else { return completion(nil) }
+            logger.error("オーディオセッションの有効化に失敗: \(error.localizedDescription, privacy: .public)")
+            completion(AudioSessionActivationError())
+        }
         do {
             // .playback にすることでサイレントスイッチを無視し、バックグラウンドでも鳴り続ける。
             try backend.setCategory(.playback, mode: .default, policy: .longFormAudio)
-            try backend.setActive(true)
         } catch {
-            logger.error("オーディオセッションの有効化に失敗: \(error.localizedDescription, privacy: .public)")
+            report(error)
+            return
         }
+        backend.activate(completion: report)
     }
 
     private func registerObservers() {
