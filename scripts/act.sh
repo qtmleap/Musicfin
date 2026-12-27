@@ -8,7 +8,7 @@ Usage: scripts/act.sh [--host] [job] [act options...]
 引数なし: commitlint / policy を Ubuntu コンテナで順に実行。
 ジョブ指定: scripts/act.sh policy
 macOS: scripts/act.sh --host unit-tests （ui-tests も指定可能）
---host は macos-15=-self-hosted マッピングで手元の macOS / Xcode を使います。
+--host は xcode-27=-self-hosted マッピングで手元の macOS / Xcode を使います。
 追加の act オプションはジョブ名の後に指定できます（例: policy --dryrun）。
 HELP
 }
@@ -52,6 +52,6 @@ case "$job" in
   *) usage >&2; exit 2 ;;
 esac
 if $use_host; then
-  exec act workflow_dispatch -W .github/workflows/integration.yaml -j "$job" -P macos-15=-self-hosted "$@"
+  exec act workflow_dispatch -W .github/workflows/integration.yaml -j "$job" -P xcode-27=-self-hosted "$@"
 fi
 exec act workflow_dispatch -W .github/workflows/integration.yaml -j "$job" "$@"

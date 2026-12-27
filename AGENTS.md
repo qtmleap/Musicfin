@@ -40,9 +40,8 @@ xcodebuild -project Musicfin.xcodeproj -scheme Musicfin -configuration Debug \
 ## Release only through develop or master merge CI
 
 This repository is public, so every CI job runs on a GitHub-hosted runner: `ubuntu-latest` for Linux and
-`macos-15` for macOS. Never add self-hosted labels. Jobs select the newest stable Xcode through `DEVELOPER_DIR`
-(`.github/actions/select-xcode`), so the sources must also compile with Xcode 26: guard iOS 27 SDK APIs with
-`#if compiler(>=6.4)`. Do not cache SwiftPM downloads; fork pull requests can read the cache of a public
+`xcode-27` for macOS. Never add self-hosted labels. Jobs select the newest stable Xcode through `DEVELOPER_DIR`
+(`.github/actions/select-xcode`). Do not cache SwiftPM downloads; fork pull requests can read the cache of a public
 repository, and QuantumLeap is private.
 
 `.github/workflows/` holds exactly two workflows. `integration.yaml` runs `Commit Lint`, `Workflow & Policy`

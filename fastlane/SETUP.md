@@ -249,11 +249,11 @@ ruby fastlane/test/testflight_notes_test.rb
 
 ## CI（GitHub Actions）
 
-Musicfin は公開リポジトリなので、CI はすべて GitHub ホストの runner を使う（Linux は `ubuntu-latest`、macOS は `macos-15`）。
+Musicfin は公開リポジトリなので、CI はすべて GitHub ホストの runner を使う（Linux は `ubuntu-latest`、macOS は `xcode-27`）。
 self-hosted runner は公開リポジトリから使えないうえ、fork の PR のコードを手元の機械で動かさないためにも追加しない。
 配信の `verify` と lane は `RUNNER_ENVIRONMENT=github-hosted` を検証する。
-Xcode は `.github/actions/select-xcode` が最新の安定版を `DEVELOPER_DIR` で選ぶ。`macos-15` では Xcode 26 になるため、
-配信ビルドも iOS 26 SDK で作られ、`#if compiler(>=6.4)` で囲んだ iOS 27 向けの処理は含まれない。
+Xcode は `.github/actions/select-xcode` が最新の安定版を `DEVELOPER_DIR` で選ぶ。`xcode-27` では Xcode 27 になり、
+beta と Release Candidate は実体の名前で除外する。
 配信ジョブは `ruby/setup-ruby` の Ruby 3.4.10 と、`Gemfile.lock` の Bundler を使う。
 Linux の Fastlane helper テストと `verify` ジョブは、固定した Ruby 3.4.10 イメージで実行する。
 

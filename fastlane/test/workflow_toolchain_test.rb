@@ -8,7 +8,7 @@ raise "workflows must be integration.yaml and deployment.yaml only: #{names}" un
 
 integration, deployment = %w[integration deployment].map { |name| YAML.load_file(File.join(root, "workflows/#{name}.yaml")).fetch("jobs") }
 [integration, deployment].each do |jobs|
-  jobs.each { |id, job| raise "#{id} must use a GitHub-hosted runner" unless %w[ubuntu-latest macos-15].include?(job["runs-on"]) }
+  jobs.each { |id, job| raise "#{id} must use a GitHub-hosted runner" unless %w[ubuntu-latest xcode-27].include?(job["runs-on"]) }
 end
 
 # 配信の検証が待つチェック名と、実際のジョブ名がずれると配信できなくなる。
@@ -19,7 +19,7 @@ raise "required checks missing from integration.yaml: #{required - job_names}" u
 # 秘密を使うジョブは Xcode を環境変数で選び、資格情報より先に確定させる。
 selects_xcode = ->(step) { step["uses"] == "./.github/actions/select-xcode" }
 deploy = deployment.fetch("deploy")
-raise "deploy must use macos-15" unless deploy["runs-on"] == "macos-15"
+raise "deploy must use xcode-27" unless deploy["runs-on"] == "xcode-27"
 toolchain = deploy.fetch("steps").index(&selects_xcode)
 raise "deploy must select Xcode" unless toolchain
 raise "toolchain selection must precede secrets" if deploy["steps"].take(toolchain).any? { |s| s.to_s.include?("secrets.") }

@@ -14,7 +14,10 @@ runs:
         for pattern in '/Applications/Xcode-27*.app' '/Applications/Xcode_27*.app' '/Applications/Xcode-*.app' '/Applications/Xcode_*.app' '/Applications/Xcode.app'; do
           # shellcheck disable=SC2086 # the pattern is expanded on purpose
           for app in $pattern; do
-            if [[ -d "$app" && "$app" != *beta* && "$app" != *candidate* ]]; then candidates+=("$app"); fi
+            [[ -d "$app" ]] || continue
+            # Xcode_27.3.app のような名前が beta / RC への symlink のことがあるので、実体の名前で除外する。
+            resolved=$(cd "$app" && pwd -P)
+            if [[ "$resolved" != *beta* && "$resolved" != *candidate* ]]; then candidates+=("$app"); fi
           done
           if [[ "${#candidates[@]}" -gt 0 ]]; then break; fi
         done

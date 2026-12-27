@@ -193,7 +193,7 @@ jobs:
     name: Unit Tests
     # 非公開パッケージの token が要るため、fork からの PR では実行しない。
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -260,7 +260,7 @@ jobs:
   ui-tests:
     name: UI Smoke Tests
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7

@@ -24,8 +24,6 @@ final class SystemAudioSessionBackend: AudioSessionBackend {
     }
 
     func activate(completion: @escaping @MainActor ((any Error)?) -> Void) {
-        // この API は iOS 27 SDK で追加された。hosted runner の Xcode 26 でもコンパイルできるようにする。
-        #if compiler(>=6.4)
         if #available(iOS 27.0, *) {
             // 有効化は時間がかかるため、メインスレッドを塞ぐ同期 API だとシミュレータの UI が固まる。
             AVAudioSession.sharedInstance().activate(options: []) { @Sendable activated, error in
@@ -34,7 +32,6 @@ final class SystemAudioSessionBackend: AudioSessionBackend {
             }
             return
         }
-        #endif
         do {
             try AVAudioSession.sharedInstance().setActive(true)
             completion(nil)
