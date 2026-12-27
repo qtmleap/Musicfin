@@ -69,7 +69,9 @@ final class FakeStreamResolver: PlaybackStreamResolving {
         onRequest?(itemID)
         if gated.contains(itemID) { await withCheckedContinuation { waiters.append($0) } }
         if failing.contains(itemID) { throw URLError(.notConnectedToInternet) }
-        return URL(filePath: "/\(itemID)")
+        // 端末に保存済みの曲と見なされないよう、サーバーの URL を返す。
+        guard let url = URL(string: "https://example.com/\(itemID)") else { throw URLError(.badURL) }
+        return url
     }
 
     func open() {

@@ -14,6 +14,8 @@ nonisolated protocol PlaybackReportingClient: Sendable {
 @MainActor
 final class PlaybackReporter {
     static let defaultPlayMethod = "DirectStream"
+    /// 端末に保存済みのファイルの再生。
+    static let localPlayMethod = "DirectPlay"
 
     private let queue: ReportQueue
 
@@ -40,7 +42,8 @@ final class PlaybackReporter {
     /// 解決済みのストリーム URL から、サーバーが変換して配信しているかを見分ける。
     /// Jellyfin への要求では変換時の配信に HLS を指定しているので、プレイリストなら変換中とみなせる。
     static func playMethod(for url: URL) -> String {
-        url.pathExtension.lowercased() == "m3u8" ? "Transcode" : defaultPlayMethod
+        if url.isFileURL { return localPlayMethod }
+        return url.pathExtension.lowercased() == "m3u8" ? "Transcode" : defaultPlayMethod
     }
 
     /// `playSessionID` を省くと、この再生のための ID をここで発番する。

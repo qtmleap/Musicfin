@@ -8,6 +8,7 @@ extension PlaybackEngine {
         let handle: UUID
         let entryID: UUID
         let position: TimeInterval
+        let isLocalFile: Bool
     }
 
     /// 回線の途切れで止まった曲を、つながり直したときに自動で鳴らし直すための控え。
@@ -51,14 +52,56 @@ extension PlaybackEngine {
 
     // MARK: - 失敗
 
+    func handleItemFailed(_ handle: UUID, message: String, isTransientNetworkError: Bool = false) {
+        if handle == activeHandle {
+            handlePlaybackFailure(message: message, isTransientNetworkError: isTransientNetworkError)
+        } else if let next = lookahead, handle == next.handle {
+            let canStream = rejectLocalFile(of: next.trackID, isLocalFile: next.isLocalFile)
+            discardLookahead()
+            // 曲末で昇格を待っていた、または既に進んでいた場合は、ここで読み込み直す。
+            reconcileTrackTransition()
+            // 曲末までに積み直せば、サーバーの配信でも継ぎ目なく続く。
+            if canStream { refillLookahead() }
+        } else if handle == departedItem?.handle {
+            handleDepartedItemFailure(message: message, isTransientNetworkError: isTransientNetworkError)
+        }
+    }
+
+    func handleDriverFailure(_ handle: UUID, message: String) {
+        handleItemFailed(
+            handle, message: message, isTransientNetworkError: driver.isTransientNetworkError(for: handle))
+    }
+
     /// 報告する位置が画面の位置と違うときだけ `position` を渡す。
     func handlePlaybackFailure(
         message: String, isTransientNetworkError: Bool = false, stoppedAt position: TimeInterval? = nil
     ) {
         let trackID = activeTrackID
+        let canStream = rejectLocalFile(of: trackID, isLocalFile: activeIsLocalFile)
         finishCurrentTrackSession(at: position)
+        if canStream {
+            // 次はサーバーから取るので、同じ失敗を繰り返すことはない。止めて再試行を待つより、そのまま続ける。
+            loadCurrentTrack(shouldPlay: wantsToPlay, initialPosition: currentTime)
+            return
+        }
         enterFailedState(trackID: trackID, message: message, isNetworkFailure: isTransientNetworkError)
         if isTransientNetworkError { retryWhileConnected() }
+    }
+
+    /// 端末のファイルで失敗した曲を覚え、次からサーバーの配信を使わせる。
+    ///
+    /// 圏外では代わりが無いので覚えない。つながった後にもう一度失敗すれば、そのとき切り替わる。
+    /// - Returns: サーバーから聴き直せるか。
+    private func rejectLocalFile(of trackID: String?, isLocalFile: Bool) -> Bool {
+        guard isLocalFile, let trackID, networkRecovery.isConnected else { return false }
+        logger.error("Unplayable local file: \(trackID, privacy: .public)")
+        unplayableLocalTrackIDs.insert(trackID)
+        return true
+    }
+
+    /// 圏外ではサーバーに頼れないので、一度失敗したファイルでも試す。再生器の一時的な不調だったこともある。
+    func skipsLocalFile(for trackID: String) -> Bool {
+        networkRecovery.isConnected && unplayableLocalTrackIDs.contains(trackID)
     }
 
     func handleLoadFailure(message: String, isNetworkFailure: Bool = false) {
@@ -197,7 +240,8 @@ extension PlaybackEngine {
     /// 曲末の通知を受けずに離れた曲は、完奏か失敗かがまだ分からない。通知で確かめられた曲なら `nil`。
     func unconfirmedDeparture(of handle: UUID) -> DepartedItem? {
         guard endedHandle != handle, driver.currentItemHandle != handle, let entry = currentEntry else { return nil }
-        return DepartedItem(handle: handle, entryID: entry.entryID, position: currentTime)
+        return DepartedItem(
+            handle: handle, entryID: entry.entryID, position: currentTime, isLocalFile: activeIsLocalFile)
     }
 
     /// 離れた曲の停止として報告する位置。曲末の通知で確認できたときだけ完奏として報告する。
@@ -237,6 +281,8 @@ extension PlaybackEngine {
             forgetDepartedItem()
             return
         }
+        // 別の曲へ進んだ後なので勝手には鳴らし直さず、再試行の行き先だけを変えておく。
+        _ = rejectLocalFile(of: queueEntries[index].item.id, isLocalFile: departed.isLocalFile)
         finishCurrentTrackSession()
         setCurrentIndex(index)
         setCurrentTime(departed.position)

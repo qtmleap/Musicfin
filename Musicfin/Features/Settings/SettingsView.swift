@@ -4,6 +4,7 @@ import SwiftUI
 struct AccountView: View {
     @Environment(AuthStore.self) private var auth
     @Environment(PlaybackSettings.self) private var settings
+    @Environment(DownloadStore.self) private var downloads: DownloadStore?
     @Environment(\.dismiss) private var dismiss
     #if DEBUG
     /// フルプレイヤーの開き方。**実機比較のための一時的な切り替え**なので、再生の設定とは器を分ける。
@@ -33,6 +34,8 @@ struct AccountView: View {
                     #if DEBUG
                     playerSurface
                     #endif
+                    DownloadSettingsSection()
+                    StorageSettingsSection()
                     aboutSurface
                     signOutSurface
                 }
@@ -50,7 +53,12 @@ struct AccountView: View {
                 auth.signOut()
             }
         } message: {
-            Text("\(userName) としてのセッションを終了します。")
+            // 保存した曲はログアウトで消えるので、ある場合はそのことまで伝えてから決めてもらう。
+            if downloads?.hasDownloadedTracks == true {
+                Text("\(userName) としてのセッションを終了します。ダウンロードした曲もこの端末から削除されます。")
+            } else {
+                Text("\(userName) としてのセッションを終了します。")
+            }
         }
         .sheet(isPresented: $showsLicenses) { LicensesView() }
         .presentationDragIndicator(.visible)
@@ -224,35 +232,6 @@ struct AccountView: View {
     }
 }
 
-private struct QualityPicker: View {
-    let title: LocalizedStringResource
-    let systemImage: String
-    @Binding var selection: StreamQuality
-
-    var body: some View {
-        Menu {
-            Picker(title, selection: $selection) {
-                ForEach(StreamQuality.allCases) { quality in
-                    Text(quality.title).tag(quality)
-                }
-            }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: systemImage).foregroundStyle(.tint).frame(width: 24)
-                Text(title)
-                Spacer()
-                Text(selection.title).foregroundStyle(.secondary)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(selection.title)
-    }
-}
-
 private enum AppLinks {
     static let privacyPolicy = URL(string: "https://github.com/qtmleap/Musicfin/blob/master/PRIVACY.md")!
     static let support = URL(string: "https://github.com/qtmleap/Musicfin/issues")!
@@ -265,65 +244,6 @@ private enum AppLinks {
         return "\(short) (\(build))"
     }
 }
-
-#if DEBUG
-/// 行送りの動き方の 4 択。行の形は `PlayerStylePicker` に合わせる（同じ画面に並ぶので形を変えない）。
-private struct LyricsAnimationPicker: View {
-    @Binding var selection: LyricsScrollAnimation
-
-    var body: some View {
-        Menu {
-            Picker("歌詞の行送り", selection: $selection) {
-                ForEach(LyricsScrollAnimation.allCases) { animation in
-                    Text(animation.title).tag(animation)
-                }
-            }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "quote.bubble").foregroundStyle(.tint).frame(width: 24)
-                Text("歌詞の行送り")
-                Spacer()
-                Text(selection.title).foregroundStyle(.secondary)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(selection.title)
-    }
-}
-
-/// 開き方の 2 択。行の形は `QualityPicker` に合わせる（同じ画面に並ぶので形を変えない）。
-private struct PlayerStylePicker: View {
-    @Binding var selection: PlayerPresentationStyle
-
-    var body: some View {
-        Menu {
-            Picker("開き方", selection: $selection) {
-                ForEach(PlayerPresentationStyle.allCases) { style in
-                    Text(style.title).tag(style)
-                }
-            }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "rectangle.expand.vertical").foregroundStyle(.tint).frame(width: 24)
-                Text("開き方")
-                Spacer()
-                Text(selection.title).foregroundStyle(.secondary)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(selection.title)
-    }
-}
-
-#endif
 
 /// 配布物に組み込んでいる依存の著作権表示。増やすのは依存を足したときだけなので、手で持つ。
 /// 足し忘れは `LocalizationParityTests` が解決結果との突き合わせで見つける。

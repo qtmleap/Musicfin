@@ -10,7 +10,7 @@ actor ArtworkDataStore {
         directory: URL.cachesDirectory.appendingPathComponent("MusicfinArtwork", isDirectory: true))
 
     private let directory: URL
-    private let byteLimit: Int
+    private var byteLimit: Int
     private let transport: Transport
     /// 枠が空かず待ち行列に残った要求ごとに呼ばれる。待ちに入った後の取り消しを、時間待ちなしで検証するために使う。
     private let onWaiting: (@Sendable () -> Void)?
@@ -26,6 +26,8 @@ actor ArtworkDataStore {
     private(set) var evictionSorts = 0
     /// 全消去した回数。消す前に始まった取得が、後から前の利用者の画像を書き戻すのを防ぐ。
     private var clearGeneration = 0
+    /// ダウンロード済みの画像の引き当て。キャッシュを消した後や圏外でも、保存した曲の画像を出すために使う。
+    private var offlineArtworkResolver: (@Sendable (String) -> Data?)?
 
     private nonisolated struct Entry {
         let bytes: Int
@@ -71,6 +73,10 @@ actor ArtworkDataStore {
         guard !Task.isCancelled else { return .failure(.transport(URLError.cancelled.rawValue)) }
         let key = request.storageKey
         if let bytes = read(key: key) { return .success(bytes) }
+        // 端末にある画像をキャッシュへ写すと二重に場所を取るので、そのまま返す。
+        if let itemID = request.offlineItemID, let bytes = offlineArtworkResolver?(itemID), Self.isImage(bytes) {
+            return .success(bytes)
+        }
         let consumer = Consumer()
         let flight: Flight
         if var existing = inFlight[key] {
@@ -145,11 +151,10 @@ actor ArtworkDataStore {
     /// 1 つだけで、過去のトークンで保存した画像も二度と読まれないため、範囲を絞らずに消す。
     func clearAll() {
         clearGeneration += 1
+        // 外で増減したファイルも残さず消すため、覚えている一覧に頼らず読み直す。
+        entries = nil
         loadIndex()
-        for key in Array((entries ?? [:]).keys) {
-            try? FileManager.default.removeItem(at: file(for: key))
-            setEntry(nil, for: key)
-        }
+        for key in Array((entries ?? [:]).keys) { removeEntry(key) }
     }
 
     private func download(
@@ -303,9 +308,15 @@ actor ArtworkDataStore {
         evictionSorts += 1
         for (key, _) in entries.sorted(by: { $0.value.touched < $1.value.touched }) {
             guard trackedBytes > byteLimit else { break }
-            try? FileManager.default.removeItem(at: file(for: key))
-            setEntry(nil, for: key)
+            removeEntry(key)
         }
+    }
+
+    /// 消せなかったファイルを忘れると、使用量の表示が実際より小さくなり、上限も守れなくなる。
+    private func removeEntry(_ key: String) {
+        let path = file(for: key)
+        try? FileManager.default.removeItem(at: path)
+        if !FileManager.default.fileExists(atPath: path.path) { setEntry(nil, for: key) }
     }
 
     private nonisolated static func isImage(_ data: Data) -> Bool {
@@ -324,5 +335,27 @@ actor ArtworkDataStore {
 
     private nonisolated static func fetch(_ request: URLRequest) async throws -> (Data, URLResponse) {
         try await session.data(for: request)
+    }
+}
+
+// MARK: - 容量の管理
+
+extension ArtworkDataStore {
+    func setByteLimit(_ newLimit: Int) {
+        byteLimit = max(0, newLimit)
+        loadIndex()
+        // 読み込み済みなら `loadIndex()` は何もしないので、縮めた分をここで収める。
+        trim()
+    }
+
+    /// 実際のファイルから数え直す。システムが容量不足で消した分は、覚えている合計に現れない。
+    func recalculateDiskBytes() -> Int64 {
+        entries = nil
+        loadIndex()
+        return Int64(trackedBytes)
+    }
+
+    func setOfflineArtworkResolver(_ resolver: (@Sendable (String) -> Data?)?) {
+        offlineArtworkResolver = resolver
     }
 }

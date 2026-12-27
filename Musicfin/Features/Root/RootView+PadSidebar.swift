@@ -25,6 +25,9 @@ extension RootView {
                         accentsIcon: true)
                     padSidebarRow("曲", systemImage: "music.note", destination: .songs, accentsIcon: true)
                     padSidebarRow("ジャンル", systemImage: "guitars", destination: .genres, accentsIcon: true)
+                    padSidebarRow(
+                        "ダウンロード済み", systemImage: "arrow.down.circle", destination: .downloaded,
+                        accentsIcon: true)
                 } header: {
                     padSidebarSectionHeader("ライブラリ")
                 }
@@ -61,6 +64,18 @@ extension RootView {
             ) { padSidebarFooter }
             .padding(.top, PadShell.sidebarHeaderHeight)
             .task { await library.loadPlaylists() }
+            .onChange(of: library.playlists) { old, new in followSelectedPlaylist(from: old, to: new) }
+        }
+    }
+
+    /// 行の選択は項目の値そのもので照合するので、名前や曲数が変わったら選択も新しい値へ差し替える。
+    /// 消えたプレイリストを選んだままにすると、detail に削除済みの画面が残る。
+    private func followSelectedPlaylist(from old: [MediaItem], to new: [MediaItem]) {
+        guard case .playlist(let selected) = padSelection else { return }
+        if let current = new.first(where: { $0.id == selected.id }) {
+            if current != selected { padSelection = .playlist(current) }
+        } else if old.contains(where: { $0.id == selected.id }) {
+            padSelection = .playlists
         }
     }
 

@@ -10,6 +10,7 @@ struct LibraryCollectionView: View {
     @Environment(LibraryStore.self) private var library
     @State private var isLoading = true
     @State private var query = ""
+    @State private var showsCreate = false
 
     private var source: [MediaItem] { kind == .artists ? library.artists : library.playlists }
     private var loadError: String? {
@@ -68,6 +69,21 @@ struct LibraryCollectionView: View {
         // 一覧の画面名は左寄せの大見出し（仕様 1.1 章）。中央インラインにはしない。
         .libraryChildNavigationTitle(Text(title))
         .librarySearchable(text: $query, prompt: "検索", horizontalMargin: horizontalMargin)
+        .toolbar {
+            if kind == .playlists {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showsCreate = true
+                    } label: {
+                        // ツールバーの記号はアクセント色にしない（仕様 1.1 章）。
+                        Image(systemName: "plus").foregroundStyle(Color.primary)
+                    }
+                    .accessibilityLabel("新規プレイリスト")
+                    .accessibilityIdentifier("playlists.create")
+                }
+            }
+        }
+        .sheet(isPresented: $showsCreate) { CreatePlaylistSheet() }
         .overlay {
             if isLoading, source.isEmpty {
                 ProgressView()

@@ -50,3 +50,14 @@ nonisolated struct FavoriteMutation {
     /// 最後に積んだ送信。次の操作はこれが終わるのを待つ。
     var request: Task<Void, Never>
 }
+
+/// プレイリストの編集の状態。`LibraryStore` の拡張は値を保存できないので、まとめてここに置く。
+nonisolated struct PlaylistEditingState {
+    var errorMessage: String?
+    /// サーバーが編集を拒んだプレイリスト。押しても必ず失敗する操作を、画面が出し続けないようにする。
+    var nonEditableIDs: Set<String> = []
+    /// 送信待ちを含む編集の数。残っている間に収録曲を取り直すと、画面の並びが途中の状態へ巻き戻って見える。
+    var pendingCounts: [String: Int] = [:]
+    /// 最後に積んだ編集。位置の指定は前の編集の結果に依存するので、次の編集はこれが終わるのを待つ。
+    var tail: Task<Void, Never>?
+}

@@ -10,13 +10,19 @@ struct AlbumDetailView: View {
     @Environment(LibraryStore.self) var library
     @Environment(PlaybackEngine.self) var player
     @Environment(\.appNavigate) var appNavigate
-    @Environment(AppToastCenter.self) private var toastCenter: AppToastCenter?
+    @Environment(AppToastCenter.self) var toastCenter: AppToastCenter?
+    @Environment(DownloadStore.self) var downloads: DownloadStore?
+    @Environment(PlaylistPickerCoordinator.self) var picker: PlaylistPickerCoordinator?
+    @Environment(\.dismiss) var dismiss
     @State var tracks: [MediaItem] = []
     /// 見出しの再生・シャッフルを押した回数。手応えを返すきっかけにだけ使う。
     @State var playFeedback = 0
     @State private var hydrated: MediaItem?
     @State private var isLoading = true
     @State private var loadError: String?
+    /// 通信できず、保存済みの曲だけを出しているか。
+    @State var showsDownloadedFallback = false
+    @State var editing = PlaylistDetailEditing()
     /// 罫線の左端は `TrackRow` の番号列と同じ基準で拡大させ、文字拡大時も曲名の左端に揃える。
     @ScaledMetric(relativeTo: .body) private var numberWidth: CGFloat = TrackRow.numberColumnWidth
     /// 再生カプセルの基準寸法。通常サイズでは仕様 7 章の 160×48 pt になる。
@@ -79,10 +85,13 @@ struct AlbumDetailView: View {
                 LoadErrorView(message: loadError) { await load() }
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
+            } else if editing.isEditing {
+                editableTrackList(foreground: colors.foreground, separator: colors.separator, margin: horizontalMargin)
             } else {
                 trackList(colors: colors)
             }
         }
+        .environment(\.editMode, .constant(editing.isEditing ? .active : .inactive))
         .listStyle(.plain)
         // 行の地を透明にしないと `List` の黒が残って背景が見えない（仕様 1.2 章）。
         .scrollContentBackground(.hidden)
@@ -97,14 +106,25 @@ struct AlbumDetailView: View {
             usesWideLayout ? nil : (palette.prefersDarkForeground ? .light : .dark), for: .navigationBar
         )
         .sensoryFeedback(.impact(flexibility: .soft), trigger: playFeedback)
+        .playlistEditingDialogs($editing, onRename: renamePlaylist, onDelete: deletePlaylist)
+        // 途中で書き換えを断られたら、編集を続けさせない。
+        .onChange(of: library.isPlaylistNonEditable(album.id)) { _, isDenied in
+            if isDenied { editing.isEditing = false }
+        }
         // サーバー側で曲目が変わっても、取得済みの一覧は自分からは取り直さない。
-        .refreshable { await load(force: true) }
+        .refreshable {
+            // 名前の変更は一覧の側にしか現れない。
+            if isPlaylist { await library.loadPlaylists(force: true) }
+            await load(force: true)
+        }
         // iPad のサイドバーは同じ画面のまま対象だけが替わるので、前の曲を消してから読み直す。
         .task(id: album.id) {
             tracks = []
             hydrated = nil
             isLoading = true
             loadError = nil
+            showsDownloadedFallback = false
+            editing = PlaylistDetailEditing()
             await load()
             await hydrateHeader()
         }
@@ -185,6 +205,8 @@ struct AlbumDetailView: View {
                 isPlaylist ? "playlist.track.\(track.id)" : "album.track.\(track.id)"
             )
 
+            rowDownloadState(track, foreground: colors.foreground)
+
             // 再生ボタンの外へ出し、「…」だけを押したときに曲を再生しない。
             // アルバムの中の曲には、今いる画面へ移る項目を出さない。
             RowMenu { TrackMenuItems(track: track, showsAlbumNavigation: isPlaylist) }
@@ -228,52 +250,17 @@ struct AlbumDetailView: View {
         }
     }
 
-    @ToolbarContentBuilder
-    private func toolbarContent(foreground: Color) -> some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button {
-                    player.appendToQueue(tracks)
-                    toastCenter?.showSuccess(
-                        String(localized: "最後に追加しました"), systemImage: "text.line.last.and.arrowtriangle.forward")
-                } label: {
-                    Label("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward")
-                }
-                Button {
-                    playNext(tracks)
-                } label: {
-                    Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
-                }
-                Button {
-                    Task { await library.toggleFavorite(detail) }
-                } label: {
-                    Label(
-                        library.isFavorite(for: detail) ? "お気に入りから削除" : "お気に入りに追加",
-                        systemImage: library.isFavorite(for: detail) ? "heart.slash" : "heart"
-                    )
-                }
-            } label: {
-                if #available(iOS 26, *) {
-                    // 指定しないと全体の tint のピンクを継ぎ、戻るボタンより大幅に読みにくくなる。
-                    Image(systemName: "ellipsis")
-                        .foregroundStyle(Color.primary)
-                } else {
-                    // ツールバーの記号はアクセント色にしない（仕様 1.1 章）。
-                    // ガラスが無い旧 OS は地の上に直接描くので、前景色を渡す（仕様 1.2 章）。
-                    Image(systemName: "ellipsis")
-                        .foregroundStyle(foreground)
-                }
-            }
-            .tint(.primary)
-            .accessibilityLabel(
-                isPlaylist ? String(localized: "プレイリストの操作") : String(localized: "アルバムの操作")
-            )
-            .disabled(tracks.isEmpty)
+    /// 行末は「…」だけが基本なので、取得の途中と失敗のときだけ状態を出す（仕様 10 章）。
+    @ViewBuilder
+    private func rowDownloadState(_ track: MediaItem, foreground: Color) -> some View {
+        if let downloads, downloads.taskState(for: track.id) != nil, !downloads.isDownloaded(trackID: track.id) {
+            DownloadStatusButton(target: .track(track), diameter: 32, symbolSize: 13, foreground: foreground)
+                .accessibilityIdentifier("track.download.state.\(track.id)")
         }
     }
 
     /// 操作しても画面が変わらないので、待ち行列へ入ったことを知らせる。
-    private func playNext(_ items: [MediaItem]) {
+    func playNext(_ items: [MediaItem]) {
         player.playNext(items)
         toastCenter?.showSuccess(
             String(localized: "次に再生に追加"), systemImage: "text.line.first.and.arrowtriangle.forward")
@@ -288,7 +275,7 @@ struct AlbumDetailView: View {
         hydrated = fetched
     }
 
-    private func load(force: Bool = false) async {
+    func load(force: Bool = false) async {
         loadError = nil
         isLoading = tracks.isEmpty
         do {
@@ -296,12 +283,20 @@ struct AlbumDetailView: View {
             // 切り替え前の一覧の応答が後から届いても、次の一覧へ混ぜない。
             guard !Task.isCancelled else { return }
             tracks = fetched
+            showsDownloadedFallback = false
         } catch {
             // 画面を離れた取消は失敗ではない。次に現れたときに取り直す。
             guard !Task.isCancelled, !(error is CancellationError) else { return }
-            loadError = error.localizedDescription
-            // 曲が出ている間は全面の失敗表示が出ないので、更新できなかったことを浮き表示で知らせる。
-            if !tracks.isEmpty { library.favoriteErrorMessage = error.localizedDescription }
+            let stored = downloads?.downloadedTracks(forContainerID: album.id) ?? []
+            if tracks.isEmpty, !stored.isEmpty {
+                // 保存してある曲は通信できなくても聴けるので、失敗の画面で隠さない。
+                tracks = stored
+                showsDownloadedFallback = true
+            } else {
+                loadError = error.localizedDescription
+                // 曲が出ている間は全面の失敗表示が出ないので、更新できなかったことを浮き表示で知らせる。
+                if !tracks.isEmpty { library.favoriteErrorMessage = error.localizedDescription }
+            }
         }
         isLoading = false
     }

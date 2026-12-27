@@ -35,7 +35,7 @@ nonisolated enum TransientNetworkError {
 }
 
 /// キュー上の 1 要素。同じ曲が複数回並ぶと `MediaItem.id` では位置を区別できないため、位置ごとの ID を持たせる。
-nonisolated struct PlaybackQueueEntry: Equatable, Sendable {
+nonisolated struct PlaybackQueueEntry: Codable, Equatable, Sendable {
     let entryID: UUID
     let item: MediaItem
 
@@ -46,7 +46,7 @@ nonisolated struct PlaybackQueueEntry: Equatable, Sendable {
 }
 
 /// 再生を続けたまま接続先を差し替えてよいかの判断材料。トークンは同じ利用者でも変わるので含めない。
-nonisolated struct PlaybackAccount: Equatable, Sendable {
+nonisolated struct PlaybackAccount: Codable, Equatable, Sendable {
     let serverURL: URL
     let userID: String
 }
@@ -123,6 +123,20 @@ protocol PlaybackNowPlayingSink: AnyObject {
 
 nonisolated protocol PlaybackStreamResolving: Sendable {
     func resolvedAudioStreamURL(itemID: String, quality: StreamQuality) async throws -> URL
+    /// 端末のファイルが鳴らせないと分かった曲のために、サーバーのストリームだけを返す。
+    func remoteAudioStreamURL(itemID: String, quality: StreamQuality) async throws -> URL
+}
+
+nonisolated extension PlaybackStreamResolving {
+    /// 端末のファイルを使わない解決では、どちらも同じ。
+    func remoteAudioStreamURL(itemID: String, quality: StreamQuality) async throws -> URL {
+        try await resolvedAudioStreamURL(itemID: itemID, quality: quality)
+    }
+}
+
+/// 端末に保存済みの音声の在りか。ダウンロードの管理に依存せずに、エンジンだけで組み立てられるようにする。
+nonisolated protocol LocalAudioProviding: Sendable {
+    func localAudioURL(forTrackID trackID: String) async -> URL?
 }
 
 @MainActor

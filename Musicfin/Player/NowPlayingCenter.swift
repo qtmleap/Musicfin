@@ -19,6 +19,8 @@ protocol RemoteCommandRegistering: AnyObject {
 nonisolated struct ArtworkReference: Hashable, Sendable {
     let url: URL
     var authorization: String?
+    /// 画面側と保存済みの画像を分け合うための、トークンに左右されない利用者の印。
+    var cacheScope: String?
 }
 
 /// ロック画面・コントロールセンター・AirPods のリモコン操作との橋渡し。

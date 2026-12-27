@@ -5,18 +5,19 @@ import Network
 ///
 /// iOS 専用の型への依存をここに閉じ込め、エンジン本体を macOS の単体テストで動かせるようにする。
 extension PlaybackEngine {
-    convenience init() {
+    convenience init(queuePersistence: (any PlaybackQueuePersisting)? = FilePlaybackQueueStore.shared) {
         let networkMonitor = SystemNetworkPathMonitor()
         self.init(
             driver: AVQueuePlayerDriver(),
             audioSession: AudioSessionManager(),
-            networkMonitor: networkMonitor
+            networkMonitor: networkMonitor,
+            queuePersistence: queuePersistence
         )
         networkMonitor.onConnectivityChange = { [weak self] in self?.handleConnectivityChange($0) }
     }
 
-    /// ログイン状態が変わったときに呼ぶ。未ログインなら再生を止める。
-    func configure(client: JellyfinClient?) {
+    /// ログイン状態が変わったときに呼ぶ。未ログインなら再生を止める。`localAudio` にある曲は通信せずに再生する。
+    func configure(client: JellyfinClient?, localAudio: (any LocalAudioProviding)? = nil) {
         guard let client, client.isAuthenticated, let userID = client.userID else {
             configureDependencies(streamResolver: nil, reportingClient: nil, nowPlaying: nil)
             return
@@ -24,9 +25,11 @@ extension PlaybackEngine {
         // 作り直すとロック画面の表示とリモートコマンドの登録が途切れるため、既にあるものを使い回す。
         let center = (nowPlaying as? NowPlayingCenter) ?? makeNowPlayingCenter()
         center.updateClient(client)
+        let resolver: any PlaybackStreamResolving =
+            if let localAudio { LocalFirstStreamResolver(local: localAudio, remote: client) } else { client }
         configureDependencies(
             account: PlaybackAccount(serverURL: client.serverURL, userID: userID),
-            streamResolver: client, reportingClient: client, nowPlaying: center)
+            streamResolver: resolver, reportingClient: client, nowPlaying: center)
     }
 
     private func makeNowPlayingCenter() -> NowPlayingCenter {
@@ -82,7 +85,8 @@ extension NowPlayingCenter {
             infoStore: SystemNowPlayingInfoStore(),
             commandRegistrar: SystemRemoteCommandRegistrar(),
             artworkLoader: { reference in
-                let request = ArtworkRequest(url: reference.url, authorization: reference.authorization)
+                let request = ArtworkRequest(
+                    url: reference.url, authorization: reference.authorization, cacheScope: reference.cacheScope)
                 return try? await ArtworkLoader.shared.image(for: request).get()
             }
         )
@@ -90,9 +94,11 @@ extension NowPlayingCenter {
 
     func updateClient(_ client: JellyfinClient) {
         // 画面側と同じ認証と寸法の段に揃え、大きなアートワークの保存済み画像と進行中の取得を分け合う。
+        // 利用者の印は `ArtworkRequest(item:client:size:)` と同じ形にしないと、同じ画像を二重に取得して保存する。
+        let scope = client.userID.map { "\(client.serverURL.absoluteString)|\($0)" }
         updateArtworkProvider { item in
             ArtworkRequest(item: item, client: client, size: 600)
-                .map { ArtworkReference(url: $0.url, authorization: $0.authorization) }
+                .map { ArtworkReference(url: $0.url, authorization: $0.authorization, cacheScope: scope) }
         }
     }
 }

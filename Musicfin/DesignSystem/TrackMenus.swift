@@ -57,6 +57,7 @@ struct TrackMenuItems: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlaybackEngine.self) private var player
     @Environment(AppToastCenter.self) private var toastCenter: AppToastCenter?
+    @Environment(PlaylistPickerCoordinator.self) private var picker: PlaylistPickerCoordinator?
     @Environment(\.appNavigate) private var appNavigate
 
     var body: some View {
@@ -79,6 +80,15 @@ struct TrackMenuItems: View {
         } label: {
             Label("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward")
         }
+        if let picker {
+            Button {
+                picker.add(tracks: [track])
+            } label: {
+                Label("プレイリストに追加…", systemImage: "text.badge.plus")
+            }
+            .accessibilityIdentifier("track.addToPlaylist.\(track.id)")
+        }
+        TrackDownloadMenuItems(track: track)
         if showsAlbumNavigation, let target = track.parentAlbumTarget {
             Button {
                 appNavigate(target)
@@ -105,6 +115,8 @@ struct AlbumContextMenuItems: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlaybackEngine.self) private var player
     @Environment(AppToastCenter.self) private var toastCenter: AppToastCenter?
+    @Environment(PlaylistPickerCoordinator.self) private var picker: PlaylistPickerCoordinator?
+    @Environment(DownloadStore.self) private var downloads: DownloadStore?
     @Environment(\.appNavigate) private var appNavigate
 
     var body: some View {
@@ -132,6 +144,14 @@ struct AlbumContextMenuItems: View {
         } label: {
             Label("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward")
         }
+        if let picker {
+            Button {
+                picker.add(container: album)
+            } label: {
+                Label("プレイリストに追加…", systemImage: "text.badge.plus")
+            }
+        }
+        downloadItem
         // プレイリストはアーティストの持ち物ではないので、行き先を出さない。
         if showsArtistNavigation, album.type != .playlist, let target = library.artistTarget(for: album) {
             Button {
@@ -143,6 +163,23 @@ struct AlbumContextMenuItems: View {
         FavoriteMenuItem(item: album)
     }
 
+    @ViewBuilder
+    private var downloadItem: some View {
+        if let downloads {
+            if downloads.containersByID[album.id] != nil {
+                Button("ダウンロードを削除", systemImage: "trash", role: .destructive) {
+                    picker?.removal = .container(album)
+                }
+            } else {
+                Button("ダウンロード", systemImage: "arrow.down.circle") {
+                    enqueue(message: String(localized: "ダウンロードを開始しました"), systemImage: "arrow.down.circle") {
+                        downloads.download(container: album, tracks: $0)
+                    }
+                }
+            }
+        }
+    }
+
     private func enqueue(message: String, systemImage: String, add: @escaping ([MediaItem]) -> Void) {
         Task {
             let tracks = await library.tracks(for: album)
@@ -150,6 +187,52 @@ struct AlbumContextMenuItems: View {
             guard !tracks.isEmpty else { return }
             add(tracks)
             toastCenter?.showSuccess(message, systemImage: systemImage)
+        }
+    }
+}
+
+/// 1 曲のダウンロード操作。状態に合わせて次にできることだけを出す。
+private struct TrackDownloadMenuItems: View {
+    let track: MediaItem
+
+    @Environment(DownloadStore.self) private var downloads: DownloadStore?
+    @Environment(PlaylistPickerCoordinator.self) private var picker: PlaylistPickerCoordinator?
+    @Environment(AppToastCenter.self) private var toastCenter: AppToastCenter?
+
+    var body: some View {
+        if let downloads {
+            switch downloads.buttonState(forTrackID: track.id) {
+            case .notDownloaded:
+                item("ダウンロード", systemImage: "arrow.down.circle") {
+                    downloads.download(track: track)
+                    toastCenter?.showSuccess(
+                        String(localized: "ダウンロードを開始しました"), systemImage: "arrow.down.circle")
+                }
+            case .waiting, .downloading:
+                item("ダウンロードを一時停止", systemImage: "pause.circle") { downloads.pauseDownload(trackID: track.id) }
+                cancelItem(downloads)
+            case .paused:
+                item("ダウンロードを再開", systemImage: "play.circle") { downloads.resumeDownload(trackID: track.id) }
+                cancelItem(downloads)
+            case .failed:
+                item("ダウンロードを再試行", systemImage: "arrow.clockwise") { downloads.retryDownload(trackID: track.id) }
+                cancelItem(downloads)
+            case .downloaded:
+                Button("ダウンロードを削除", systemImage: "trash", role: .destructive) {
+                    picker?.removal = .track(track)
+                }
+            }
+        }
+    }
+
+    private func item(_ title: LocalizedStringKey, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(title, systemImage: systemImage, action: action)
+            .accessibilityIdentifier("track.download.\(track.id)")
+    }
+
+    private func cancelItem(_ downloads: DownloadStore) -> some View {
+        Button("ダウンロードをキャンセル", systemImage: "xmark", role: .destructive) {
+            downloads.cancelDownload(trackID: track.id)
         }
     }
 }

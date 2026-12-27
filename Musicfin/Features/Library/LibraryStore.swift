@@ -45,6 +45,7 @@ final class LibraryStore {
     /// 上限で切れたことを知らせ済みの再生方法。再生のたびに同じ案内を繰り返さない。
     @ObservationIgnored var notifiedTruncations: Set<TrackTruncation.Kind> = []
     var lastTruncation: TrackTruncation?
+    var playlistEditing = PlaylistEditingState()
 
     /// この起動中に切り替えたお気に入りの今の値。画面が持つ曲の写しは古くなるので、表示はこちらを優先する。
     private var favoriteOverrides: [String: Bool] = [:]
@@ -54,8 +55,8 @@ final class LibraryStore {
     @ObservationIgnored private var favoriteSettledAt: [String: Int] = [:]
 
     /// アカウントを切り替えた回数。待っている間に変わっていたら、その応答は前のアカウントのもの。
-    private var generation = 0
-    private var dataSource: (any LibraryDataSource)?
+    private(set) var generation = 0
+    private(set) var dataSource: (any LibraryDataSource)?
     private var accountKey: LibraryAccountKey?
     private let logger = Logger(subsystem: "jp.qleap.musicfin", category: "LibraryStore")
     /// 束の子タスクを積み終え、まだ一つも動き出していない時点で呼ばれる。
@@ -76,13 +77,13 @@ final class LibraryStore {
         lastPlayedAlbum = nil
         artists = []
         playlists = []
-        artistsLoadError = nil
-        playlistsLoadError = nil
+        (artistsLoadError, playlistsLoadError) = (nil, nil)
         favoriteErrorMessage = nil
         tracksByContainer = [:]
         trackRequests.removeAll()
         notifiedTruncations = []
         lastTruncation = nil
+        playlistEditing = PlaylistEditingState()
         favoriteOverrides = [:]
         favoriteMutations = [:]
         favoriteSettledAt = [:]
@@ -171,6 +172,12 @@ final class LibraryStore {
             guard generation == currentGeneration, !Task.isCancelled else { return }
             playlistsLoadError = error.localizedDescription
         }
+    }
+
+    /// 消した直後の一覧の取り直しに失敗しても、消えたプレイリストを開かせない。
+    func forgetPlaylist(_ id: String) {
+        playlists.removeAll { $0.id == id }
+        tracksByContainer[id] = nil
     }
 
     // MARK: - トラック

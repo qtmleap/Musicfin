@@ -85,6 +85,23 @@ final class IPadSmokeUITests: StubUITestCase {
         require(element("queue.upcoming.\(next.id)"), "次の曲がキューに無い")
     }
 
+    @MainActor
+    func testDownloadedRowAndPlaylistSheetDismiss() throws {
+        try launchPadApp()
+        signInToStub()
+        select("sidebar.downloaded")
+        require(element("downloaded.empty"), "ダウンロード済みが開かなかった")
+
+        select("sidebar.playlists")
+        let create = element("playlists.create")
+        require(create, "作成の操作が無い")
+        create.tap()
+        let field = element("playlist.create.name")
+        require(field, "作成のシートが出なかった")
+        element("playlist.create.cancel").tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: Self.timeout), "シートを閉じられなかった")
+    }
+
     // MARK: - 操作
 
     @MainActor

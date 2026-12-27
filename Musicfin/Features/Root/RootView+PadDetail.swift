@@ -32,7 +32,9 @@ extension RootView {
         }
         // 選択が変わったら detail に残った深い path を捨て、常に選択先の root から見せる。
         // 行が `Button` だったときは押した側でやっていた片付けで、選択へ移したぶんをここへ寄せる。
-        .onChange(of: padSelection) { _, destination in
+        .onChange(of: padSelection) { previous, destination in
+            // 同じプレイリストの値が新しくなっただけなら、開いている経路は残す。
+            guard previous?.identifier != destination?.identifier else { return }
             homePath = NavigationPath()
             libraryPath = NavigationPath()
             searchPath = NavigationPath()
@@ -99,6 +101,8 @@ extension RootView {
             NavigationStack(path: $libraryPath) { RadioView().appNavigationDestinations() }
         case .favorites:
             NavigationStack(path: $libraryPath) { FavoriteTracksView().appNavigationDestinations() }
+        case .downloaded:
+            NavigationStack(path: $libraryPath) { DownloadedLibraryView().appNavigationDestinations() }
         case .recentlyAdded:
             NavigationStack(path: $libraryPath) {
                 AlbumGridView(title: String(localized: "最近追加した項目"), feed: .recentlyAdded)

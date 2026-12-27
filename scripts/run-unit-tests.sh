@@ -104,6 +104,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
   Musicfin/Core/Settings/PlaybackSettings.swift \
   Tests/PlaybackSettingsTests.swift -o "$test_dir/playback-settings-tests"
 "$test_dir/playback-settings-tests"
@@ -133,6 +134,24 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Features/Library/LibraryStore+Jellyfin.swift \
   Tests/LibraryRefreshTests.swift -o "$test_dir/library-refresh-tests"
 "$test_dir/library-refresh-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Playlists.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Features/Library/LibraryFeed.swift \
+  Musicfin/Features/Library/MediaPageCollection.swift \
+  Musicfin/Features/Library/LibraryDataSource.swift \
+  Musicfin/Features/Library/LibraryRequestLedger.swift \
+  Musicfin/Features/Library/LibraryStore.swift \
+  Musicfin/Features/Library/LibraryStore+Playlists.swift \
+  Musicfin/Features/Library/LibraryStore+Jellyfin.swift \
+  Tests/PlaylistCRUDTests.swift -o "$test_dir/playlist-crud-tests"
+"$test_dir/playlist-crud-tests"
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
@@ -192,12 +211,15 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
   Musicfin/Core/Settings/PlaybackSettings.swift \
   Musicfin/Player/PlaybackQueueOrder.swift \
   Musicfin/Player/PlaybackAbstractions.swift \
+  Musicfin/Player/PlaybackQueuePersistence.swift \
   Musicfin/Player/PlaybackReporter.swift \
   Musicfin/Player/PlaybackEngine.swift \
   Musicfin/Player/PlaybackEngine+Activation.swift \
+  Musicfin/Player/PlaybackEngine+Persistence.swift \
   Musicfin/Player/PlaybackEngine+Queue.swift \
   Musicfin/Player/PlaybackEngine+QueueEditing.swift \
   Musicfin/Player/PlaybackEngine+Transitions.swift \
@@ -207,6 +229,31 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Tests/PlaybackEngineRecordingFakes.swift \
   Tests/PlaybackQueueBoundaryTests.swift -o "$test_dir/playback-queue-boundary-tests"
 "$test_dir/playback-queue-boundary-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
+  Musicfin/Core/Settings/PlaybackSettings.swift \
+  Musicfin/Player/PlaybackQueueOrder.swift \
+  Musicfin/Player/PlaybackAbstractions.swift \
+  Musicfin/Player/PlaybackQueuePersistence.swift \
+  Musicfin/Player/LocalFirstStreamResolver.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Player/PlaybackEngine.swift \
+  Musicfin/Player/PlaybackEngine+Activation.swift \
+  Musicfin/Player/PlaybackEngine+Persistence.swift \
+  Musicfin/Player/PlaybackEngine+Queue.swift \
+  Musicfin/Player/PlaybackEngine+QueueEditing.swift \
+  Musicfin/Player/PlaybackEngine+Transitions.swift \
+  Musicfin/Player/PlaybackEngine+Recovery.swift \
+  Tests/PlaybackEngineTestRig.swift \
+  Tests/PlaybackEngineFakes.swift \
+  Tests/PlaybackEngineRecordingFakes.swift \
+  Tests/PlaybackLocalFileDeletionTests.swift \
+  Tests/PlaybackLocalFailureTests.swift \
+  Tests/PlaybackLocalFirstAndPersistenceTests.swift -o "$test_dir/playback-persistence-tests"
+"$test_dir/playback-persistence-tests"
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
@@ -233,12 +280,15 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
   Musicfin/Core/Settings/PlaybackSettings.swift \
   Musicfin/Player/PlaybackQueueOrder.swift \
   Musicfin/Player/PlaybackAbstractions.swift \
+  Musicfin/Player/PlaybackQueuePersistence.swift \
   Musicfin/Player/PlaybackReporter.swift \
   Musicfin/Player/PlaybackEngine.swift \
   Musicfin/Player/PlaybackEngine+Activation.swift \
+  Musicfin/Player/PlaybackEngine+Persistence.swift \
   Musicfin/Player/PlaybackEngine+Queue.swift \
   Musicfin/Player/PlaybackEngine+QueueEditing.swift \
   Musicfin/Player/PlaybackEngine+Transitions.swift \
@@ -266,6 +316,92 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Player/AVQueuePlayerDriver.swift \
   Tests/AVQueuePlayerDriverTests.swift -o "$test_dir/av-queue-player-driver-tests"
 "$test_dir/av-queue-player-driver-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
+  Musicfin/Core/Settings/PlaybackSettings.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+URLs.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Core/Downloads/DownloadModels.swift \
+  Musicfin/Core/Downloads/DownloadFileTransfer.swift \
+  Musicfin/DesignSystem/ArtworkRequest.swift \
+  Tests/DownloadURLAndSettingsTests.swift -o "$test_dir/download-url-and-settings-tests"
+"$test_dir/download-url-and-settings-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
+  Musicfin/Core/Settings/PlaybackSettings.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+URLs.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Core/Downloads/DownloadModels.swift \
+  Musicfin/Core/Downloads/DownloadFileTransfer.swift \
+  Musicfin/Core/Downloads/DownloadDiskStorage.swift \
+  Tests/DownloadFileTransferTests.swift -o "$test_dir/download-file-transfer-tests"
+"$test_dir/download-file-transfer-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
+  Musicfin/Core/Settings/PlaybackSettings.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+URLs.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Core/Downloads/DownloadModels.swift \
+  Musicfin/Core/Downloads/DownloadFileTransfer.swift \
+  Musicfin/Core/Downloads/DownloadDiskStorage.swift \
+  Tests/DownloadDiskStorageTests.swift -o "$test_dir/download-disk-storage-tests"
+"$test_dir/download-disk-storage-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
+  Musicfin/Core/Settings/PlaybackSettings.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+URLs.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Core/Downloads/*.swift \
+  Musicfin/DesignSystem/ArtworkRequest.swift \
+  Musicfin/DesignSystem/ArtworkDataStore.swift \
+  Tests/DownloadStoreTestRig.swift \
+  Tests/DownloadStoreTests.swift -o "$test_dir/download-store-tests"
+"$test_dir/download-store-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
+  Musicfin/Core/Settings/PlaybackSettings.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+URLs.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Core/Downloads/*.swift \
+  Musicfin/DesignSystem/ArtworkRequest.swift \
+  Musicfin/DesignSystem/ArtworkDataStore.swift \
+  Tests/StorageUsageManagerTests.swift -o "$test_dir/storage-usage-manager-tests"
+"$test_dir/storage-usage-manager-tests"
 
 # AVAudioSession・MediaPlayer は macOS にないため、Simulator を起動せずに動かせる Mac Catalyst 向けに組み立てる。
 sdk=$(xcrun --sdk macosx --show-sdk-path)
@@ -312,6 +448,7 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation 
   Musicfin/Core/Jellyfin/JellyfinCoding.swift \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
   Musicfin/Core/Settings/PlaybackSettings.swift \
   Musicfin/Core/Auth/Keychain.swift \
   Musicfin/Core/Jellyfin/JellyfinClient.swift \
@@ -328,10 +465,16 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation 
   Musicfin/DesignSystem/ArtworkDataStore.swift \
   Musicfin/DesignSystem/ArtworkPrefetch.swift \
   Musicfin/Features/Library/LibraryStore+Jellyfin.swift \
+  Musicfin/Features/Library/LibraryStore+Playlists.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Playlists.swift \
+  Musicfin/Core/Downloads/*.swift \
   Musicfin/Player/*.swift \
   Musicfin/AppSessionCoordinator.swift \
   Tests/AuthStoreTestSupport.swift \
   Tests/SessionCoordinatorStubs.swift \
+  Tests/SessionCoordinatorRig.swift \
+  Tests/SessionCoordinatorMediaTests.swift \
   Tests/SessionCoordinatorTests.swift -o "$test_dir/session-coordinator-tests"
 "$test_dir/session-coordinator-tests"
 
@@ -358,6 +501,7 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation 
   Musicfin/Core/Jellyfin/JellyfinCoding.swift \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
   Musicfin/Core/Settings/PlaybackSettings.swift \
   Musicfin/Core/Jellyfin/JellyfinClient.swift \
   Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
