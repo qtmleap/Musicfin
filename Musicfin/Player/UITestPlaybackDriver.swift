@@ -163,7 +163,17 @@ final class UITestPlaybackDriver: PlaybackQueueDriver {
 
     private func startLoading(_ handle: UUID) {
         guard let index = entries.firstIndex(where: { $0.handle == handle }) else { return }
-        var request = URLRequest(url: entries[index].url)
+        let url = entries[index].url
+        // ファイルの応答は HTTP ではなく状態コードを持たないので、通信せずに実体の有無だけで決める。
+        guard !url.isFileURL else {
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            // 実物と同じく、積んだ後から結果が届くようにする。
+            Task { [weak self] in
+                self?.finishLoading(handle, result: size > 0 ? .ready : .failed("Missing local file"))
+            }
+            return
+        }
+        var request = URLRequest(url: url)
         request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
         let task = session.dataTask(with: request) { [weak self] _, response, error in
             let result: LoadResult

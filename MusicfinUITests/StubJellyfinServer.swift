@@ -51,6 +51,11 @@ nonisolated final class StubJellyfinServer: Sendable {
         var isQuickConnectApproved = false
         var quickConnectAttempts = 0
         var requests: [RequestRecord] = []
+        /// 圏外を模して、すべての要求を失敗させる。
+        var isOffline = false
+        var playlists: [StubPlaylist] = []
+        /// 編集を 403 で断るプレイリスト。
+        var readOnlyPlaylistIDs: Set<String> = []
     }
 
     struct Request {
@@ -163,7 +168,7 @@ nonisolated final class StubJellyfinServer: Sendable {
     init(preset: DatasetPreset = .compact) throws {
         let library = preset.library
         self.library = library
-        state = Mutex(State(favoriteIDs: library.initialFavorites))
+        state = Mutex(State(favoriteIDs: library.initialFavorites, playlists: library.initialPlaylists))
         // 初回だけ掛かる生成を、待ち受けを始める前に済ませる。
         _ = StubMedia.silentWAV
         let parameters = NWParameters.tcp

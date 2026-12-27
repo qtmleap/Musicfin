@@ -49,7 +49,7 @@ struct RootView: View {
     }
     enum PadDestination: Hashable {
         case home, search, new, radio
-        case recentlyAdded, albums, artists, songs, genres, playlists, favorites
+        case recentlyAdded, albums, artists, songs, genres, playlists, favorites, downloaded
         case playlist(MediaItem)
 
         /// 撮影テストが引く識別子。連想値をそのまま文字列にすると型名まで混ざるので、行ごとに短い名前を与える。
@@ -66,6 +66,7 @@ struct RootView: View {
             case .genres: "genres"
             case .playlists: "playlists"
             case .favorites: "favorites"
+            case .downloaded: "downloaded"
             case .playlist(let playlist): "playlist.\(playlist.id)"
             }
         }
@@ -74,6 +75,7 @@ struct RootView: View {
     @Environment(AuthStore.self) var auth
     @Environment(LibraryStore.self) var library
     @Environment(PlaybackEngine.self) var player
+    @Environment(DownloadStore.self) private var downloads: DownloadStore?
     @Environment(\.colorScheme) var colorScheme
     /// shell をどちらにするかは端末名ではなく利用可能幅で決める（仕様 6 章）。板 + detail の 2 列は
     /// 窓が狭くなると成り立たないので、幅の級を見て 1 列へ落とす。
@@ -94,6 +96,7 @@ struct RootView: View {
     @State var radioPath = NavigationPath()
     /// どの画面の操作も同じ場所で知らせるので、器は入口で 1 つだけ持つ。
     @State private var toastCenter = AppToastCenter()
+    @State private var playlistPicker = PlaylistPickerCoordinator()
     @State var searchQuery = ""
     @State var showsPlayer = RootView.opensPlayerAtLaunch
     /// フルプレイヤーを最初にどの面で開くか。iPad の帯は歌詞とキューへ直接入れる。
@@ -128,6 +131,7 @@ struct RootView: View {
         // フルプレイヤーは全面を覆うので、開いている間の表示はそちらに任せる。
         // 再生の失敗も、一覧やミニプレイヤーから始めた再生が黙って止まらないようここで受ける。
         .modifier(AppToastModifier(isActive: !showsPlayer) { RootPlaybackErrorBanner(isActive: !showsPlayer) })
+        .modifier(LibraryActionPresentation(isActive: !showsPlayer))
         // iPad は参照どおり sidebar を含む全窓を覆う。fitted sheet へ戻すと左右の構成が残ってしまう。
         // capture list で読まないと、開く直前に書いた面が cover の中へ古い値のまま届くことがある。
         .fullScreenCover(isPresented: padPlayerPresented) { [playerInitialMode] in
@@ -140,6 +144,7 @@ struct RootView: View {
         ) { customPlayerContent }
         // 提示の修飾子より外側で渡し、シェルもカバーも同じ器と移動先を見るようにする。
         .environment(toastCenter)
+        .environment(playlistPicker)
         .environment(\.appNavigate, navigateAction)
         // 幅が変わって shell が入れ替わるとき、2 つの shell が共有している path を持ち越すと、
         // 別の root の上へ積まれたままの経路が復元されてしまう。入口へ戻してから渡す。
@@ -299,6 +304,8 @@ struct RootView: View {
 
     private func playerContent(initialMode: NowPlayingView.DisplayMode) -> some View {
         NowPlayingView(isScrubbing: $isScrubbing, initialMode: initialMode) { showsPlayer = false }
+            // プレイヤーは全面を覆うので、中のメニューからの依頼はこの中で受ける。
+            .modifier(LibraryActionPresentation())
     }
 
     /// UIKit のカスタム提示は SwiftUI の環境を継がないので、本文が読む分を明示的に渡す。
@@ -308,6 +315,8 @@ struct RootView: View {
             .environment(auth)
             .environment(library)
             .environment(player)
+            .environment(downloads)
+            .environment(playlistPicker)
             .environment(toastCenter)
             .environment(\.appNavigate, navigateAction)
     }

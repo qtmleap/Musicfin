@@ -108,19 +108,19 @@ nonisolated extension CrossTypeSearchPage {
 
 // MARK: - アイテム
 
-nonisolated struct NameIdPair: Decodable, Sendable, Hashable, Identifiable {
+nonisolated struct NameIdPair: Codable, Sendable, Hashable, Identifiable {
     var id: String
     var name: String?
 }
 
-nonisolated struct ImageTags: Decodable, Sendable, Hashable {
+nonisolated struct ImageTags: Codable, Sendable, Hashable {
     var primary: String?
     var backdrop: String?
     var logo: String?
     var banner: String?
 }
 
-nonisolated struct UserItemData: Decodable, Sendable, Hashable {
+nonisolated struct UserItemData: Codable, Sendable, Hashable {
     var isFavorite: Bool?
     var played: Bool?
     var playCount: Int?
@@ -128,7 +128,8 @@ nonisolated struct UserItemData: Decodable, Sendable, Hashable {
 }
 
 /// Jellyfin の BaseItemDto のうち、音楽再生に必要なフィールドだけを持つ縮小版。
-nonisolated struct MediaItem: Decodable, Sendable, Identifiable, Hashable {
+/// 圏外でも一覧とキューを出せるよう、端末にもこの形のまま保存する。
+nonisolated struct MediaItem: Codable, Sendable, Identifiable, Hashable {
     var id: String
     var name: String?
     var type: ItemKind?
@@ -154,6 +155,8 @@ nonisolated struct MediaItem: Decodable, Sendable, Identifiable, Hashable {
     var backdropImageTags: [String]?
     var parentBackdropImageTags: [String]?
     var userData: UserItemData?
+    /// プレイリスト内の 1 要素を指す ID。同じ曲が何度も入るので、削除と移動は曲の ID では指せない。
+    var playlistItemId: String? = nil
 
     // MARK: 表示用の派生プロパティ
 
@@ -180,7 +183,7 @@ nonisolated struct MediaItem: Decodable, Sendable, Identifiable, Hashable {
     }
 }
 
-nonisolated enum ItemKind: String, Decodable, Sendable, Hashable {
+nonisolated enum ItemKind: String, Codable, Sendable, Hashable {
     case audio = "Audio"
     case musicAlbum = "MusicAlbum"
     case musicArtist = "MusicArtist"
@@ -224,7 +227,7 @@ nonisolated struct LyricResponse: Decodable, Sendable {
     var lyrics: [LyricLine]?
 }
 
-nonisolated struct LyricLine: Decodable, Sendable, Hashable, Identifiable {
+nonisolated struct LyricLine: Codable, Sendable, Hashable, Identifiable {
     var start: Int64?
     var text: String
 

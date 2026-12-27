@@ -38,6 +38,11 @@ final class AppToastCenter {
         current = Toast(message: message, systemImage: systemImage, style: .success)
     }
 
+    /// 画面の配置を変えずに知らせられる、取り返しのつく失敗に使う。
+    func showError(_ message: String, systemImage: String = "exclamationmark.circle.fill") {
+        current = Toast(message: message, systemImage: systemImage, style: .error)
+    }
+
     func dismiss() {
         current = nil
     }

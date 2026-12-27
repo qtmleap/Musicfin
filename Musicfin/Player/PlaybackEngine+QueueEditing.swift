@@ -21,6 +21,8 @@ extension PlaybackEngine {
 
         guard !queueEntries.isEmpty else {
             stop()
+            // 停止は接続先の変更でも起きるので控えを消さない。利用者が空にしたキューだけを、次の起動で戻さない。
+            clearPersistedState(for: nil)
             return
         }
         guard index == currentIndex else {

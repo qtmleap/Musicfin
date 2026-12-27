@@ -21,10 +21,10 @@ final class Rig {
     let client = RecordingReportingClient()
     let engine: PlaybackEngine
 
-    init(account: PlaybackAccount? = nil) {
+    init(account: PlaybackAccount? = nil, queuePersistence: (any PlaybackQueuePersisting)? = nil) {
         engine = PlaybackEngine(
-            driver: driver, audioSession: session, networkMonitor: network, now: { [clock] in clock.now },
-            shuffle: { $0.reversed() })
+            driver: driver, audioSession: session, networkMonitor: network, queuePersistence: queuePersistence,
+            now: { [clock] in clock.now }, shuffle: { $0.reversed() })
         engine.configureDependencies(
             account: account, streamResolver: resolver, reportingClient: client, nowPlaying: sink)
     }

@@ -4,7 +4,11 @@ nonisolated extension ArtworkRequest {
     /// 認証情報は送信ヘッダーだけへ置き、URL・ファイル名・ログには含めない。
     init?(item: MediaItem?, client: JellyfinClient?, size: CGFloat) {
         guard let item, let client, let url = client.artworkURL(for: item, maxSize: Int(size)) else { return nil }
-        self.init(url: url, authorization: client.authorizationHeader)
+        // トークンは再ログインで変わるが、画像は利用者とサーバーが同じなら使い回せる。
+        let scope = client.userID.map { "\(client.serverURL.absoluteString)|\($0)" }
+        self.init(
+            url: url, authorization: client.authorizationHeader, cacheScope: scope,
+            offlineItemID: item.artworkSource?.itemID)
     }
 }
 

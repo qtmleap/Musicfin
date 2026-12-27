@@ -36,6 +36,10 @@ final class AuthStore {
         #endif
     }
 
+    /// 利用者が自分でログアウトしたときだけ、認証情報を捨てる前に呼ぶ。
+    /// 失効では呼ばない。同じ利用者がログインし直せば、保存した曲と再生位置をそのまま使えるようにする。
+    @ObservationIgnored var onExplicitSignOut: (@MainActor () -> Void)?
+
     private let defaults: UserDefaults
     private let secrets: any JellyfinSecretStore
     private let credentials: JellyfinCredentialStore
@@ -128,6 +132,7 @@ final class AuthStore {
     // MARK: - ログアウト
 
     func signOut() {
+        onExplicitSignOut?()
         if let client, client.isAuthenticated {
             // 圏外でもログアウトできるよう、サーバー側の無効化は待たず、失敗しても端末の状態は戻さない。
             Task { try? await client.logout() }

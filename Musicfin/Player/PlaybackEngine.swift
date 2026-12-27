@@ -67,15 +67,24 @@ final class PlaybackEngine {
     /// ロック画面が補間している位置を見積もるための時計。時間待ちなしで検証できるよう差し替えられる。
     @ObservationIgnored let now: () -> ContinuousClock.Instant
     @ObservationIgnored private let networkMonitor: (any NetworkPathMonitoring)?
+    @ObservationIgnored let queuePersistence: (any PlaybackQueuePersisting)?
     @ObservationIgnored private(set) var settings: PlaybackSettings?
     @ObservationIgnored private(set) var streamResolver: (any PlaybackStreamResolving)?
     @ObservationIgnored private(set) var nowPlaying: (any PlaybackNowPlayingSink)?
     @ObservationIgnored private(set) var reporter: PlaybackReporter?
-    @ObservationIgnored private var account: PlaybackAccount?
+    @ObservationIgnored private(set) var account: PlaybackAccount?
 
     /// 経路がモバイル回線かどうか。音質の選択にだけ使い、変化しても再生中の曲は差し替えない。
     @ObservationIgnored private var isOnCellular = false {
-        didSet { refreshLookaheadQuality() }
+        didSet {
+            refreshLookaheadQuality()
+            onCellularChange?(isOnCellular)
+        }
+    }
+
+    /// 回線の種別を使う他の機能へ伝える。経路の監視を二重に持たずに済み、登録した時点の値もその場で届ける。
+    @ObservationIgnored var onCellularChange: ((Bool) -> Void)? {
+        didSet { onCellularChange?(isOnCellular) }
     }
 
     // MARK: - 内部状態（extension 群と共有する）
@@ -88,6 +97,7 @@ final class PlaybackEngine {
     @ObservationIgnored var activeHandle: UUID?
     @ObservationIgnored var activeTrackID: String?
     @ObservationIgnored var activePlayMethod = PlaybackReporter.defaultPlayMethod
+    var activeIsLocalFile: Bool { activeHandle != nil && activePlayMethod == PlaybackReporter.localPlayMethod }
     /// サーバーが 1 回の再生を識別するための ID。同じ曲の繰り返しも別の再生なので、停止のたびに作り直す。
     @ObservationIgnored var playSessionID = UUID().uuidString
     /// 曲末に達したが、再生器がまだ次の曲へ進んでいない曲。
@@ -97,7 +107,10 @@ final class PlaybackEngine {
     @ObservationIgnored var lookaheadQuality: StreamQuality?
     /// 溜め込まないよう直前の 1 曲だけを持つ。
     @ObservationIgnored var departedItem: DepartedItem?
+    /// 端末のファイルでは鳴らせなかった曲。覚えておかないと、再試行のたびに同じファイルを開いて失敗する。
+    @ObservationIgnored var unplayableLocalTrackIDs: Set<String> = []
     @ObservationIgnored var networkRecovery = NetworkRecovery()
+    @ObservationIgnored var persistence = PersistenceState()
 
     /// ストリーム URL の解決は非同期なので、解決中に曲が切り替わった古い結果を捨てるための世代番号。
     @ObservationIgnored var loadGeneration = 0
@@ -141,12 +154,14 @@ final class PlaybackEngine {
         driver: any PlaybackQueueDriver,
         audioSession: any PlaybackAudioSession,
         networkMonitor: (any NetworkPathMonitoring)? = nil,
+        queuePersistence: (any PlaybackQueuePersisting)? = nil,
         now: @escaping () -> ContinuousClock.Instant = { .now },
         shuffle: @escaping ([PlaybackQueueEntry]) -> [PlaybackQueueEntry] = { $0.shuffled() }
     ) {
         self.driver = driver
         self.audioSession = audioSession
         self.networkMonitor = networkMonitor
+        self.queuePersistence = queuePersistence
         self.now = now
         entryShuffler = shuffle
 
@@ -198,15 +213,19 @@ final class PlaybackEngine {
             }
             return
         }
+        // 失効からの再ログインで続きへ戻れるよう、空にする前の位置を残す。
+        persistStateNow()
         // 停止は曲の取得中の再生要求も無効にするので、旧アカウントの曲が後から鳴り出すこともない。
         // 閉じた後は報告できないので、旧サーバーに残る再生セッションを先に終わらせる。
         stop()
         reporter?.close()
 
+        unplayableLocalTrackIDs = []
         self.account = streamResolver == nil ? nil : account
         self.streamResolver = streamResolver
         self.nowPlaying = streamResolver == nil ? nil : nowPlaying
         reporter = streamResolver == nil ? nil : reportingClient.map { PlaybackReporter(client: $0) }
+        restorePersistedState()
     }
 
     func makeRemoteCommands() -> PlaybackRemoteCommands {
@@ -341,6 +360,7 @@ final class PlaybackEngine {
         queue = queueEntries.map(\.item)
         self.currentIndex = currentIndex
         self.isShuffled = isShuffled
+        persistStateNow()
     }
 
     /// キューを丸ごと差し替えるか空にするときだけ呼ぶ。
@@ -353,13 +373,18 @@ final class PlaybackEngine {
 
     func setCurrentTime(_ time: TimeInterval) { currentTime = time }
 
-    func setRepeatMode(_ mode: RepeatMode) { repeatMode = mode }
+    func setRepeatMode(_ mode: RepeatMode) {
+        repeatMode = mode
+        persistStateNow()
+    }
 
     func setPlaybackError(_ error: PlaybackError?) {
         if playbackError != error { playbackError = error }
     }
 
+    /// 再生・停止・シーク・曲送りは必ずここを通るので、保存も合わせて頼む。同じ操作の中の重複は 1 回にまとまる。
     func updateNowPlaying() {
+        persistStateNow()
         publishedElapsed = (currentTime, now())
         nowPlaying?.update(item: currentItem, isPlaying: isAdvancing, position: currentTime, duration: duration)
     }

@@ -14,6 +14,15 @@ nonisolated protocol LibraryDataSource: LibraryBrowsing {
     /// 上限で切れたかを呼び出し側が見分けられるよう、切る前の件数も返す。
     func fetchAllTracksPage(favoriteOnly: Bool, sortBy: String, limit: Int) async throws -> QueryResult<MediaItem>
     func fetchRandomTracksPage(limit: Int, favoriteOnly: Bool) async throws -> QueryResult<MediaItem>
+
+    // MARK: プレイリストの編集
+
+    func createPlaylist(name: String, itemIDs: [String]) async throws -> String
+    func addItems(_ itemIDs: [String], toPlaylist playlistID: String) async throws
+    func removePlaylistItems(entryIDs: [String], fromPlaylist playlistID: String) async throws
+    func movePlaylistItem(playlistID: String, entryID: String, to newIndex: Int) async throws
+    func renamePlaylist(playlistID: String, name: String) async throws
+    func deletePlaylist(playlistID: String) async throws
 }
 
 // 空の結果を既定にすると取り違えが「該当なし」に化けるので、未実装は失敗にする。
@@ -25,6 +34,17 @@ nonisolated extension LibraryDataSource {
     func fetchRandomTracksPage(limit: Int, favoriteOnly: Bool) async throws -> QueryResult<MediaItem> {
         throw LibraryRequestUnsupported()
     }
+
+    func createPlaylist(name: String, itemIDs: [String]) async throws -> String { throw LibraryRequestUnsupported() }
+    func addItems(_ itemIDs: [String], toPlaylist playlistID: String) async throws { throw LibraryRequestUnsupported() }
+    func removePlaylistItems(entryIDs: [String], fromPlaylist playlistID: String) async throws {
+        throw LibraryRequestUnsupported()
+    }
+    func movePlaylistItem(playlistID: String, entryID: String, to newIndex: Int) async throws {
+        throw LibraryRequestUnsupported()
+    }
+    func renamePlaylist(playlistID: String, name: String) async throws { throw LibraryRequestUnsupported() }
+    func deletePlaylist(playlistID: String) async throws { throw LibraryRequestUnsupported() }
 }
 
 /// まとめて再生する曲が上限で切れたこと。残りの曲が黙って欠けないよう、画面へ伝えるために持つ。

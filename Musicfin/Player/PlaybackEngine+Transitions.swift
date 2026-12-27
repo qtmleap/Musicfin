@@ -32,9 +32,13 @@ extension PlaybackEngine {
         }
         let generation = loadGeneration
         let quality = streamQuality
+        let skipsLocalFile = skipsLocalFile(for: entry.item.id)
         loadTask = Task { [weak self] in
             do {
-                let url = try await streamResolver.resolvedAudioStreamURL(itemID: entry.item.id, quality: quality)
+                let url =
+                    skipsLocalFile
+                    ? try await streamResolver.remoteAudioStreamURL(itemID: entry.item.id, quality: quality)
+                    : try await streamResolver.resolvedAudioStreamURL(itemID: entry.item.id, quality: quality)
                 self?.finishLoading(entry, url: url, generation: generation)
             } catch {
                 // 解決中に別の曲へ切り替わっていたら、その失敗は今の曲とは関係がない。
@@ -290,23 +294,6 @@ extension PlaybackEngine {
         reconcileTrackTransition()
     }
 
-    func handleItemFailed(_ handle: UUID, message: String, isTransientNetworkError: Bool = false) {
-        if handle == activeHandle {
-            handlePlaybackFailure(message: message, isTransientNetworkError: isTransientNetworkError)
-        } else if handle == lookahead?.handle {
-            discardLookahead()
-            // 曲末で昇格を待っていた、または既に進んでいた場合は、ここで読み込み直す。
-            reconcileTrackTransition()
-        } else if handle == departedItem?.handle {
-            handleDepartedItemFailure(message: message, isTransientNetworkError: isTransientNetworkError)
-        }
-    }
-
-    func handleDriverFailure(_ handle: UUID, message: String) {
-        handleItemFailed(
-            handle, message: message, isTransientNetworkError: driver.isTransientNetworkError(for: handle))
-    }
-
     func handleTimeUpdate(_ handle: UUID, seconds: TimeInterval) {
         // 切り替え前の曲やシーク前の時刻が遅れて届くと、表示が巻き戻ってしまう。
         guard handle == activeHandle, pendingSeekGeneration == nil,
@@ -315,6 +302,7 @@ extension PlaybackEngine {
         forgetDepartedItem(afterPlaying: seconds)
         setCurrentTime(seconds)
         correctElapsedDrift()
+        noteTimeProgressForPersistence()
         // 実際に音が進んだので、次に途切れたら新しい失敗として数え直す。
         if actualState == .playing { networkRecovery.noteProgress(at: now()) }
         reporter?.progressIfNeeded(

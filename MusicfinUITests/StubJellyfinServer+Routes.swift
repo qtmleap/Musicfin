@@ -9,6 +9,11 @@ nonisolated extension StubJellyfinServer {
         let isRead = request.method == "GET" || request.method == "HEAD"
         let isWrite = request.method == "POST" || request.method == "DELETE"
 
+        if isOffline { return .empty(503) }
+        if let response = respondToPlaylists(request) { return response }
+        if isRead, path.count == 3, path[0] == "Items", path[2] == "Download" {
+            return download(path[1])
+        }
         if isRead, path == ["System", "Info", "Public"] {
             return .json([
                 "ServerName": "Stub Jellyfin", "Version": "10.10.0", "Id": "stub-server-1",
@@ -33,12 +38,10 @@ nonisolated extension StubJellyfinServer {
         if isRead, path == ["Artists", "AlbumArtists"] {
             return page(library.artists, query: request.query)
         }
-        if isRead, path.count == 3, path[0] == "Playlists", path[2] == "Items" {
-            guard library.itemsByID[path[1]]?.kind == .playlist else { return .empty(404) }
-            return page(library.tracksByContainer[path[1]] ?? [], query: request.query)
-        }
         if isRead, path.count == 2, path[0] == "Items" {
-            guard let item = library.itemsByID[path[1]] else { return .empty(404) }
+            guard let item = playlistItems.first(where: { $0.id == path[1] }) ?? library.itemsByID[path[1]] else {
+                return .empty(404)
+            }
             return .json(item.json(isFavorite: favoriteIDs.contains(item.id)))
         }
         if isRead, path.count == 4, path[0] == "Items", path[2] == "Images", path[3] == "Primary" {
@@ -127,11 +130,11 @@ nonisolated extension StubJellyfinServer {
             (query["includeitemtypes"] ?? "").split(separator: ",").compactMap { StubItem.Kind(rawValue: String($0)) })
         if let term = query["searchterm"] {
             if shouldFailSearch { return .empty(500) }
-            let candidates = library.tracksByName + library.albumsByName + library.artists + library.playlists
+            let candidates = library.tracksByName + library.albumsByName + library.artists + playlistItems
             return page(candidates.filter { kinds.contains($0.kind) && matches($0, term: term) }, query: query)
         }
         if let parent = query["parentid"] {
-            return page(library.tracksByContainer[parent] ?? [], query: query)
+            return page(playlistTracks(parent) ?? library.tracksByContainer[parent] ?? [], query: query)
         }
         if let artistID = query["albumartistids"] {
             return page(library.albumsByName.filter { $0.artistID == artistID }, query: query)
@@ -157,7 +160,7 @@ nonisolated extension StubJellyfinServer {
             let isNewestFirst = query["sortby"] == "DateCreated" && query["sortorder"] == "Descending"
             return page(isNewestFirst ? library.albums.reversed() : library.albumsByName, query: query)
         }
-        return page(kinds == [.playlist] ? library.playlists : [], query: query)
+        return page(kinds == [.playlist] ? playlistItems : [], query: query)
     }
 
     /// アルバムだけは演者の名前でも見つかる。他の種別まで広げると、演者の名前で全曲が並んでしまう。
@@ -206,7 +209,7 @@ nonisolated extension StubJellyfinServer {
     }
 
     /// 総数は切り出す前の件数で返す。アプリは続きの有無をこの値で決める。
-    private func page(_ items: [StubItem], query: [String: String]) -> Response {
+    func page(_ items: [StubItem], query: [String: String]) -> Response {
         let start = max(0, Int(query["startindex"] ?? "") ?? 0)
         let limit = max(0, Int(query["limit"] ?? "") ?? items.count)
         let favorites = favoriteIDs
@@ -267,6 +270,14 @@ nonisolated extension StubJellyfinServer {
     }
 
     // MARK: - 音声
+
+    /// ダウンロードは拡張子をヘッダーから決めるので、ファイル名と種別を添える。
+    private func download(_ itemID: String) -> Response {
+        if shouldFailAudio { return .empty(500) }
+        guard library.itemsByID[itemID]?.kind == .audio else { return .empty(404) }
+        let headers = ["Content-Type": "audio/wav", "Content-Disposition": "attachment; filename=\"\(itemID).wav\""]
+        return Response(headers: headers, body: StubMedia.silentWAV)
+    }
 
     /// AVPlayer は先頭 2 byte を試し読みしてから分割して取りに来るので、範囲指定に応える必要がある。
     /// 範囲を無視して 200 で全体を返すと、実物の再生器は「Operation Stopped」で曲を読めずに終わる。

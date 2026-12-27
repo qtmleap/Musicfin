@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum LibraryRoute: Hashable {
-    case albums, artists, playlists, songs, favorites, genres
+    case albums, artists, playlists, songs, favorites, genres, downloaded
     /// 横スクロールの見出しから開く全件。題名は見出しと揃えるので呼び出し側が渡す。
     case albumFeed(LibraryFeed, title: String)
     case trackFeed(LibraryFeed)
@@ -20,6 +20,7 @@ struct LibraryRouteView: View {
         case .songs: SongsView()
         case .favorites: FavoriteTracksView()
         case .genres: GenreListView()
+        case .downloaded: DownloadedLibraryView()
         case .albumFeed(let feed, let title): AlbumGridView(title: title, feed: feed)
         case .trackFeed(let feed): FavoriteTracksView(feed: feed)
         case .genre(let name, let id): GenreAlbumsView(genre: GenreEntry(name: name, genreID: id))
@@ -98,6 +99,7 @@ struct LibraryView: View {
         (.songs, "曲", "music.note"),
         (.favorites, "お気に入りの曲", "star"),
         (.genres, "ジャンル", "guitars"),
+        (.downloaded, "ダウンロード済み", "arrow.down.circle"),
     ]
 
     var body: some View {

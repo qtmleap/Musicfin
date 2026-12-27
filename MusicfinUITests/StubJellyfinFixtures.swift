@@ -24,6 +24,8 @@ nonisolated struct StubItem: Sendable {
     var genre = ""
     var childCount = 0
     var imageTag = ""
+    /// プレイリストの中の行の ID。収録曲として返すときだけ入れる。
+    var playlistItemID = ""
 
     /// お気に入りはテスト中に変わるので、固定データには持たせず呼び出し側から受け取る。
     func json(isFavorite: Bool) -> [String: Any] {
@@ -47,6 +49,7 @@ nonisolated struct StubItem: Sendable {
         case .artist:
             break
         }
+        if !playlistItemID.isEmpty { object["PlaylistItemId"] = playlistItemID }
         // アプリはこの ID でアーティスト詳細へ移る。名前だけの応答では、その導線が画面に出ない。
         if !artistID.isEmpty {
             let pair = [["Id": artistID, "Name": artist]]
@@ -54,6 +57,31 @@ nonisolated struct StubItem: Sendable {
             object["ArtistItems"] = pair
         }
         return object
+    }
+}
+
+/// テスト中に作り替えられるプレイリスト。蔵書は不変なので、曲の ID と並びだけを別に持つ。
+nonisolated struct StubPlaylist: Sendable {
+    struct Entry: Sendable {
+        var entryID: String
+        var trackID: String
+    }
+
+    var id: String
+    var name: String
+    var entries: [Entry]
+
+    init(id: String, name: String, trackIDs: [String]) {
+        self.id = id
+        self.name = name
+        entries = trackIDs.map { Entry(entryID: UUID().uuidString, trackID: $0) }
+    }
+
+    var item: StubItem { StubItem(id: id, name: name, kind: .playlist, childCount: entries.count) }
+
+    /// 行の ID を振り直す。並べ替えの後に古い ID を使い回すアプリを見逃さないため。
+    mutating func renumber() {
+        entries = entries.map { Entry(entryID: UUID().uuidString, trackID: $0.trackID) }
     }
 }
 

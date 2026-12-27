@@ -15,6 +15,7 @@ struct LyricsView: View {
     var onControlsVisibilityChange: (Bool) -> Void = { _ in }
 
     @Environment(AuthStore.self) private var auth
+    @Environment(DownloadStore.self) private var downloads: DownloadStore?
     @Environment(PlaybackEngine.self) var player
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     /// ぼかしは読みやすさを落とす飾りなので、「透明度を下げる」設定では外す（仕様 5.2 章）。
@@ -277,6 +278,11 @@ struct LyricsView: View {
         }
     }
 
+    /// 空行だけの応答は「歌詞なし」として扱う。
+    private static func meaningful(_ lines: [LyricLine]) -> [LyricLine] {
+        lines.contains { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ? lines : []
+    }
+
     private func load() async {
         cancelRoll()
         directAlignmentUntil = 0
@@ -299,6 +305,14 @@ struct LyricsView: View {
         errorMessage = nil
         lines = []
         defer { if !Task.isCancelled { isLoading = false } }
+        // 保存済みの曲は通信せずに出す。空の配列は「歌詞が無いと確認済み」、nil は未取得。
+        if let downloads, downloads.isDownloaded(trackID: track.id),
+            let stored = await downloads.localLyrics(forTrackID: track.id)
+        {
+            guard !Task.isCancelled else { return }
+            lines = Self.meaningful(stored)
+            return
+        }
         guard let client = auth.client else {
             errorMessage = String(localized: "サーバーに接続してから、もう一度お試しください。")
             return
@@ -306,7 +320,7 @@ struct LyricsView: View {
         do {
             let fetched = try await client.fetchLyrics(itemID: track.id) ?? []
             try Task.checkCancellation()
-            lines = fetched.contains { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ? fetched : []
+            lines = Self.meaningful(fetched)
         } catch {
             if !Task.isCancelled { errorMessage = error.localizedDescription }
         }

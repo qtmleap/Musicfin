@@ -32,7 +32,7 @@ extension AlbumDetailView {
             VStack(alignment: .leading, spacing: 0) {
                 Spacer()
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(detail.displayName)
+                    Text(displayTitle)
                         .font(.largeTitle.bold())
                         // 長い題名は切らずに折り返し、列を縦に伸ばす。
                         .fixedSize(horizontal: false, vertical: true)
@@ -79,6 +79,7 @@ extension AlbumDetailView {
             }
             // 再生側と同じく識別子を持たせ、UI テストから 2 つのカプセルを対で掴めるようにする。
             .accessibilityIdentifier("album.shuffle")
+            downloadButton(foreground: .accentColor, fill: Color(.secondarySystemFill))
         }
         .font(.headline)
         .foregroundStyle(.tint)
@@ -94,7 +95,7 @@ extension AlbumDetailView {
                 .padding(.bottom, 9)
 
             VStack(spacing: 4) {
-                Text(detail.displayName)
+                Text(displayTitle)
                     .font(.title2.bold())
                     .multilineTextAlignment(.center)
                     // 撮影テストが詳細へ着いたことを、一覧にも在る再生ボタンではなくここで判定する。
@@ -173,17 +174,21 @@ extension AlbumDetailView {
     /// 訳語が長いだけで収まらない場合も同じ判定で拾うため。
     private func playbackButtons(palette: ArtworkPalette) -> some View {
         ViewThatFits(in: .horizontal) {
-            // 48 + 14 + 160 = 222 pt。残り幅いっぱいには伸ばさず、親の中央に置く（仕様 7 章）。
+            // 48 + 14 + 160 + 14 + 48 = 284 pt。残り幅いっぱいには伸ばさず、親の中央に置く（仕様 7 章）。
             HStack(spacing: Self.buttonSpacing) {
                 shuffleButton(palette: palette)
                 playButton(fillsWidth: false, palette: palette)
+                downloadButton(foreground: palette.foreground, fill: palette.circleFill)
             }
 
             VStack(spacing: Self.buttonSpacing) {
                 // 上の行のカプセルだけは左右 16 pt の内側いっぱいまで使ってよい（仕様 7.1 章）。
                 playButton(fillsWidth: true, palette: palette)
                 // 円は 48 pt のまま。記号だけのボタンは文字量が増えないので拡大する理由がない（仕様 7.1 章）。
-                shuffleButton(palette: palette)
+                HStack(spacing: Self.buttonSpacing) {
+                    shuffleButton(palette: palette)
+                    downloadButton(foreground: palette.foreground, fill: palette.circleFill)
+                }
             }
         }
         .buttonStyle(.plain)
@@ -192,6 +197,15 @@ extension AlbumDetailView {
         // 1 行が収まらない幅でも左右 16 pt は空ける（仕様 7 章）。
         .padding(.horizontal, 16)
         .padding(.top, 4)
+    }
+
+    private func downloadButton(foreground: Color, fill: Color) -> some View {
+        DownloadStatusButton(
+            target: .container(detail, tracks: tracks), diameter: Self.circleSize, symbolSize: Self.symbolSize,
+            foreground: foreground, fill: fill
+        )
+        .disabled(tracks.isEmpty)
+        .accessibilityIdentifier("album.download")
     }
 
     private func shuffleButton(palette: ArtworkPalette) -> some View {

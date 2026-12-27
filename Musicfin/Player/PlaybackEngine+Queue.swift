@@ -3,7 +3,8 @@ import os
 
 /// キューの構築・編集と、利用者による曲の切り替え、キューに追従する先読み。
 extension PlaybackEngine {
-    enum RepeatMode: CaseIterable {
+    /// 保存する値なので、名前を変えると以前の控えのリピートが失われる。
+    nonisolated enum RepeatMode: String, CaseIterable, Codable, Sendable {
         case off
         case all
         case one
@@ -40,6 +41,7 @@ extension PlaybackEngine {
         let trackID: String
         let queueIndex: Int
         let playMethod: String
+        var isLocalFile: Bool { playMethod == PlaybackReporter.localPlayMethod }
     }
 
     // MARK: - 再生開始
@@ -249,12 +251,16 @@ extension PlaybackEngine {
         else { return }
         let next = queueEntries[nextIndex]
         let quality = streamQuality
+        let skipsLocalFile = skipsLocalFile(for: next.item.id)
         lookaheadQuality = quality
 
         lookaheadTask?.cancel()
         lookaheadTask = Task { [weak self] in
             do {
-                let url = try await streamResolver.resolvedAudioStreamURL(itemID: next.item.id, quality: quality)
+                let url =
+                    skipsLocalFile
+                    ? try await streamResolver.remoteAudioStreamURL(itemID: next.item.id, quality: quality)
+                    : try await streamResolver.resolvedAudioStreamURL(itemID: next.item.id, quality: quality)
                 guard !Task.isCancelled else { return }
                 self?.insertLookahead(next, url: url, after: activeHandle)
             } catch {
