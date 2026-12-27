@@ -10,6 +10,7 @@ struct AVQueuePlayerDriverTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
+        explainsFailures()
         // 再生の完了を待つ時間が大半なので、独立した再生器ごとに同時に進める。
         async let gapless: Void = advancesThroughQueue(in: directory)
         async let insertion: Void = rejectsUnknownPredecessor(in: directory)
@@ -21,6 +22,27 @@ struct AVQueuePlayerDriverTests {
         async let late: Void = deliversLateFailure(in: directory)
         _ = try await (gapless, insertion, seeking, missing, corrupt, late)
         print("AVQueuePlayerDriver: advance, late failure, release, insertion guard, seeking and cleanup passed")
+    }
+
+    /// AVFoundation の説明をそのまま出すと「Operation Stopped」のように対処が分からない。
+    private static func explainsFailures() {
+        func wrapped(_ underlying: any Error, code: AVError.Code = .unknown) -> NSError {
+            NSError(domain: AVFoundationErrorDomain, code: code.rawValue, userInfo: [NSUnderlyingErrorKey: underlying])
+        }
+        let stopped = NSError(
+            domain: AVFoundationErrorDomain, code: AVError.Code.operationNotSupportedForAsset.rawValue,
+            userInfo: [NSLocalizedDescriptionKey: "Operation Stopped"])
+        let cases: [(name: String, error: (any Error)?, expected: String)] = [
+            ("stopped", stopped, "再生を続けられませんでした"), ("missing error", nil, "再生を続けられませんでした"),
+            ("offline", wrapped(URLError(.networkConnectionLost)), "通信が途切れた"),
+            ("deleted", wrapped(URLError(.fileDoesNotExist)), "サーバーから曲を読み込めませんでした"),
+            ("format", AVError(.fileFormatNotRecognized), "この曲の形式を再生できませんでした"),
+            ("nested format", wrapped(AVError(.decoderNotFound)), "この曲の形式を再生できませんでした"),
+        ]
+        for (name, error, expected) in cases {
+            let text = PlaybackFailureMessage.text(for: error)
+            expect(text.hasPrefix(expected), "\(name): \(text)")
+        }
     }
 
     private static func advancesThroughQueue(in directory: URL) async throws {
@@ -157,7 +179,7 @@ struct AVQueuePlayerDriverTests {
         var failures: [UUID] = []
         var endCount = 0
         driver.onItemFailed = { [weak driver] handle, message in
-            expect(!message.isEmpty, "\(name): a failure must carry a message")
+            expect(message.contains("ませんでした"), "\(name): a failure must be explained: \(message)")
             expect(driver?.itemStatus(for: handle) == .failed(message), "\(name): the status must match the failure")
             failures.append(handle)
         }

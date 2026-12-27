@@ -388,7 +388,7 @@ private final class FakeAudioSession: PlaybackAudioSession {
     var onInterruptionBegan: (() -> Void)?
     var onInterruptionEnded: ((_ shouldResume: Bool) -> Void)?
     var onRouteUnavailable: (() -> Void)?
-    func activate() {}
+    func activate(completion: @escaping @MainActor ((any Error)?) -> Void) { completion(nil) }
 }
 
 // 最適化ビルドでも検証が消えないよう、`assert` を使わずに終了コードで失敗を伝える。

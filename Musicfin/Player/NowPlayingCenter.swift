@@ -1,4 +1,5 @@
 import MediaPlayer
+import Synchronization
 import UIKit
 
 /// 再生情報の書き込み先。端末全体で共有される実物に触れずに、書き込む内容を検証できるようにする。
@@ -159,7 +160,10 @@ final class SystemNowPlayingInfoStore: NowPlayingInfoStoring {
 nonisolated protocol RemoteCommandSlot: AnyObject {
     var isEnabled: Bool { get set }
     /// 再生位置を持たない操作では `positionTime` が nil になる。戻り値は解除に使う。
-    func addHandler(_ handler: @escaping (_ positionTime: TimeInterval?) -> MPRemoteCommandHandlerStatus) -> Any
+    /// どのスレッドから呼ばれるかは決まっていない。
+    func addHandler(
+        _ handler: @escaping @Sendable (_ positionTime: TimeInterval?) -> MPRemoteCommandHandlerStatus
+    ) -> Any
     func removeTarget(_ target: Any?)
 }
 
@@ -183,7 +187,9 @@ nonisolated protocol RemoteCommandSlots: AnyObject {
 }
 
 nonisolated extension MPRemoteCommand: RemoteCommandSlot {
-    func addHandler(_ handler: @escaping (_ positionTime: TimeInterval?) -> MPRemoteCommandHandlerStatus) -> Any {
+    func addHandler(
+        _ handler: @escaping @Sendable (_ positionTime: TimeInterval?) -> MPRemoteCommandHandlerStatus
+    ) -> Any {
         addTarget { event in handler((event as? MPChangePlaybackPositionCommandEvent)?.positionTime) }
     }
 }
@@ -207,31 +213,17 @@ final class SystemRemoteCommandRegistrar: RemoteCommandRegistering {
         // 同じ実体へ登録し直したときも重ならないよう、箱ごと替えて前の登録を外す。
         cleanup = CleanupBox()
 
+        let registration = RemoteCommandRegistration()
+        cleanup.add { registration.invalidate() }
+
         // 登録先が処理を持ち続けるため、`self` は捕捉しない。捕捉すると解除の機会が来なくなる。
-        add(to: center.playCommand) { _ in
-            MainActor.assumeIsolated { commands.play() }
-            return .success
-        }
-        add(to: center.pauseCommand) { _ in
-            MainActor.assumeIsolated { commands.pause() }
-            return .success
-        }
-        add(to: center.togglePlayPauseCommand) { _ in
-            MainActor.assumeIsolated { commands.toggle() }
-            return .success
-        }
-        add(to: center.nextTrackCommand) { _ in
-            MainActor.assumeIsolated { commands.next() }
-            return .success
-        }
-        add(to: center.previousTrackCommand) { _ in
-            MainActor.assumeIsolated { commands.previous() }
-            return .success
-        }
-        add(to: center.changePlaybackPositionCommand) { positionTime in
-            guard let positionTime else { return .commandFailed }
-            MainActor.assumeIsolated { commands.seek(positionTime) }
-            return .success
+        add(to: center.playCommand, registration) { _ in commands.play() }
+        add(to: center.pauseCommand, registration) { _ in commands.pause() }
+        add(to: center.togglePlayPauseCommand, registration) { _ in commands.toggle() }
+        add(to: center.nextTrackCommand, registration) { _ in commands.next() }
+        add(to: center.previousTrackCommand, registration) { _ in commands.previous() }
+        add(to: center.changePlaybackPositionCommand, registration, needsPosition: true) { positionTime in
+            if let positionTime { commands.seek(positionTime) }
         }
 
         // 音楽アプリではスキップ（早送り）よりトラック送りを優先する。
@@ -239,12 +231,29 @@ final class SystemRemoteCommandRegistrar: RemoteCommandRegistering {
         center.skipBackwardCommand.isEnabled = false
     }
 
+    /// 配送スレッドは保証されないので、`MainActor` にいると決めつけず、必ず移ってから操作する。
     private func add(
-        to command: any RemoteCommandSlot,
-        handler: @escaping (_ positionTime: TimeInterval?) -> MPRemoteCommandHandlerStatus
+        to command: any RemoteCommandSlot, _ registration: RemoteCommandRegistration, needsPosition: Bool = false,
+        perform: @escaping @MainActor (_ positionTime: TimeInterval?) -> Void
     ) {
-        let token = command.addHandler(handler)
+        let token = command.addHandler { positionTime in
+            guard registration.isActive, !needsPosition || positionTime != nil else { return .commandFailed }
+            Task { @MainActor in
+                // 移るのを待つ間に解除されていたら、次の利用者の再生を動かしてしまう。
+                guard registration.isActive else { return }
+                perform(positionTime)
+            }
+            return .success
+        }
         cleanup.add { command.removeTarget(token) }
         command.isEnabled = true
     }
+}
+
+/// 登録がまだ有効か。解除は `deinit` から、確認は配送スレッドから行うので、ロックで守る。
+private nonisolated final class RemoteCommandRegistration: Sendable {
+    private let active = Mutex(true)
+
+    var isActive: Bool { active.withLock { $0 } }
+    func invalidate() { active.withLock { $0 = false } }
 }

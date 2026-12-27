@@ -22,7 +22,7 @@ struct RootView: View {
         /// 板の中だけで使う accent。基準画像の記号の純色は実測 RGB(230, 67, 78) で、
         /// 他の画面が使う `Color.pink` より暗く赤寄り。板の外の tint はこれに合わせない。
         /// 基準はダークしかなく、明るい板では選択行の文字が 4.5:1 に届かないので、ライトだけ濃くする。
-        static let sidebarAccent = Color(
+        nonisolated static let sidebarAccent = Color(
             UIColor { @Sendable traits in
                 traits.userInterfaceStyle == .dark
                     ? UIColor(red: 230 / 255, green: 67 / 255, blue: 78 / 255, alpha: 1)
@@ -126,7 +126,8 @@ struct RootView: View {
         .environment(catalog)
         // 失敗すると表示が黙って元へ戻るので、どの画面で切り替えても理由が見える場所で知らせる。
         // フルプレイヤーは全面を覆うので、開いている間の表示はそちらに任せる。
-        .modifier(AppToastModifier(isActive: !showsPlayer) {})
+        // 再生の失敗も、一覧やミニプレイヤーから始めた再生が黙って止まらないようここで受ける。
+        .modifier(AppToastModifier(isActive: !showsPlayer) { RootPlaybackErrorBanner(isActive: !showsPlayer) })
         // iPad は参照どおり sidebar を含む全窓を覆う。fitted sheet へ戻すと左右の構成が残ってしまう。
         // capture list で読まないと、開く直前に書いた面が cover の中へ古い値のまま届くことがある。
         .fullScreenCover(isPresented: padPlayerPresented) { [playerInitialMode] in

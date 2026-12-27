@@ -81,6 +81,7 @@ extension PlaybackEngine {
         lookaheadTask = nil
         lookahead = nil
         forgetDepartedItem()
+        pendingActivation = nil
         invalidatePendingSeek()
     }
 
@@ -222,6 +223,7 @@ extension PlaybackEngine {
     func adoptLookahead(_ next: LookaheadEntry) {
         finishCurrentTrackSession(at: departurePosition)
         forgetDepartedItem()
+        pendingActivation = nil
         invalidatePendingSeek()
         lookahead = nil
         activeHandle = next.handle
@@ -334,6 +336,9 @@ extension PlaybackEngine {
             actualState = .playing
             setPlaybackError(nil)
         case .waiting:
+            actualState = .buffering
+        case .paused where wantsToPlay && pendingActivation != nil:
+            // 有効化を待っているだけなので、止まったとは見せない。
             actualState = .buffering
         case .paused:
             // 中断ではシステムが先に再生器を止める。意図まで落とすと、直後の中断通知で復帰できなくなる。

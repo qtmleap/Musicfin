@@ -13,6 +13,30 @@ extension PlaybackEngineTests {
         await editsDuplicatedTracks()
         await editsAfterUnnotifiedAdvance()
         await ignoresInvalidEdits()
+        await keepsRemovedTracksOutOfTheContinuation()
+    }
+
+    /// 続きの取得は一覧の全曲を返すので、待つ間に外した曲も含まれる。
+    private static func keepsRemovedTracksOutOfTheContinuation() async {
+        let rig = await Rig.playing(["A", "B", "C"])
+        let generation = rig.engine.queueGeneration
+        await rig.engine.appendRemainingTracks(
+            expectedQueueGeneration: generation, onFailure: { expect(false, "must not fail: \($0)") },
+            fetchingAll: {
+                rig.engine.removeFromQueue(at: 1)
+                rig.engine.removeFromQueue(at: 0)
+                return tracks(["A", "B", "C", "D"])
+            })
+        await rig.settle()
+        expectQueue(rig, ["C", "D"], index: 0, queued: ["C", "D"], "removed tracks must stay removed")
+
+        // 外した記録は次のキューへ持ち越さない。
+        rig.engine.play(items: tracks(["C"]))
+        await rig.engine.appendRemainingTracks(
+            expectedQueueGeneration: rig.engine.queueGeneration, onFailure: { _ in },
+            fetchingAll: { tracks(["A", "B", "C"]) })
+        await rig.settle()
+        expectQueue(rig, ["C", "A", "B"], index: 0, queued: ["C", "A"], "a new queue must accept every track")
     }
 
     // MARK: - 削除

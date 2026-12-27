@@ -43,6 +43,8 @@ struct NowPlayingView: View {
     @State var favoriteTrack: MediaItem?
     @State var isUpdatingFavorite = false
     @State var showsTrackInfo = false
+    /// 失敗の帯の実測の高さ。文言と文字の大きさで変わるので、数で持たずに測る。
+    @State private var errorBannerHeight: CGFloat = 0
     /// 曲の情報から選んだ行き先。シートが閉じ切る前にプレイヤーも閉じると、UIKit の提示ではシートだけが
     /// 閉じてプレイヤーが残るので、閉じ終わるまで預かる。
     @State private var pendingNavigation: AppNavigationTarget?
@@ -163,6 +165,11 @@ struct NowPlayingView: View {
                         .frame(maxWidth: 520)
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
+                        .onGeometryChange(for: CGFloat.self) {
+                            $0.size.height
+                        } action: {
+                            errorBannerHeight = $0
+                        }
                     }
                 }
             )
@@ -189,6 +196,14 @@ struct NowPlayingView: View {
         // 閉じるボタンは置かない方針（仕様 4 章）なので、下スワイプの届かない VoiceOver へ
         // エスケープ操作だけは自前で用意する（仕様 4.1 章）。
         .accessibilityAction(.escape) { close() }
+        // 外付けキーボードの Escape も同じ理由で受ける。画面には何も出さない。
+        // `hidden()` はショートカットまで無効にするので、透明にして置く。
+        .background {
+            Button("閉じる", action: close)
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
         // 再生位置が目標へ追いついたら、表示の優先を再生側へ返す。
         .onChange(of: player.currentTime) { _, time in
             guard let pending = pendingSeekTime, abs(time - pending) <= Self.seekSettleTolerance else { return }
@@ -211,6 +226,13 @@ struct NowPlayingView: View {
                 favoriteTrack = item
             }
         }
+    }
+
+    /// 失敗の帯を出している間、歌詞とキューの本文を下げる量。帯が先頭行や再生方式の操作を覆わないようにする。
+    var errorBannerInset: CGFloat {
+        guard player.playbackError != nil else { return 0 }
+        // 帯は `minimumTitleHeight` の下から始まるので、見出しの 72 pt との差も足す。
+        return errorBannerHeight + max(0, minimumTitleHeight - PlayerTopLayout.compactArtworkSide) + 8
     }
 
     /// 失敗の表示を置く上端。閉じる操作や曲の見出しに重なると、何が失敗したかも次の操作も見えなくなる。

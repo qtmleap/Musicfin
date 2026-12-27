@@ -34,4 +34,6 @@ actor ArtworkLoader {
         authorization.withLock { $0 = request.authorization }
         return .failure(.invalidImage)
     }
+
+    func clearAll() async { await ArtworkDataStore.shared.clearAll() }
 }

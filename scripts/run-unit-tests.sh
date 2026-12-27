@@ -112,14 +112,34 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/Features/Library/LibraryFeed.swift \
   Musicfin/Features/Library/MediaPageCollection.swift \
+  Musicfin/Features/Library/LibraryDataSource.swift \
+  Musicfin/Features/Library/LibraryRequestLedger.swift \
   Musicfin/Features/Library/LibraryStore.swift \
   Tests/LibraryStoreTests.swift -o "$test_dir/library-store-tests"
 "$test_dir/library-store-tests"
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Features/Library/LibraryFeed.swift \
+  Musicfin/Features/Library/MediaPageCollection.swift \
+  Musicfin/Features/Library/LibraryDataSource.swift \
+  Musicfin/Features/Library/LibraryRequestLedger.swift \
+  Musicfin/Features/Library/LibraryStore.swift \
+  Musicfin/Features/Library/LibraryStore+Jellyfin.swift \
+  Tests/LibraryRefreshTests.swift -o "$test_dir/library-refresh-tests"
+"$test_dir/library-refresh-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/Features/Library/LibraryFeed.swift \
   Musicfin/Features/Library/MediaPageCollection.swift \
+  Musicfin/Features/Library/LibraryDataSource.swift \
+  Musicfin/Features/Library/LibraryRequestLedger.swift \
   Musicfin/Features/Library/LibraryStore.swift \
   Tests/FavoritesSyncTests.swift -o "$test_dir/favorites-sync-tests"
 "$test_dir/favorites-sync-tests"
@@ -146,6 +166,8 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Features/Library/LibraryFeed.swift \
   Musicfin/Features/Library/MediaPageCollection.swift \
   Musicfin/Features/Library/AlbumCatalog.swift \
+  Musicfin/Features/Library/LibraryDataSource.swift \
+  Musicfin/Features/Library/LibraryRequestLedger.swift \
   Musicfin/Features/Library/LibraryStore.swift \
   Musicfin/Features/Library/LibraryStore+Jellyfin.swift \
   Tests/HomeAndPagingIntegrationTests.swift -o "$test_dir/home-and-paging-tests"
@@ -159,6 +181,11 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
 "$test_dir/artwork-view-state-tests"
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Settings/StorefrontCountry.swift \
+  Tests/StorefrontCountryTests.swift -o "$test_dir/storefront-country-tests"
+"$test_dir/storefront-country-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Tests/LocalizationParityTests.swift -o "$test_dir/localization-parity-tests"
 "$test_dir/localization-parity-tests"
 
@@ -170,6 +197,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Player/PlaybackAbstractions.swift \
   Musicfin/Player/PlaybackReporter.swift \
   Musicfin/Player/PlaybackEngine.swift \
+  Musicfin/Player/PlaybackEngine+Activation.swift \
   Musicfin/Player/PlaybackEngine+Queue.swift \
   Musicfin/Player/PlaybackEngine+QueueEditing.swift \
   Musicfin/Player/PlaybackEngine+Transitions.swift \
@@ -210,6 +238,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Player/PlaybackAbstractions.swift \
   Musicfin/Player/PlaybackReporter.swift \
   Musicfin/Player/PlaybackEngine.swift \
+  Musicfin/Player/PlaybackEngine+Activation.swift \
   Musicfin/Player/PlaybackEngine+Queue.swift \
   Musicfin/Player/PlaybackEngine+QueueEditing.swift \
   Musicfin/Player/PlaybackEngine+Transitions.swift \
@@ -221,6 +250,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Tests/PlaybackEngineTransitionTests.swift \
   Tests/PlaybackEngineQueueAndReportingTests.swift \
   Tests/PlaybackEngineQueueEditingTests.swift \
+  Tests/PlaybackEngineActivationTests.swift \
   Tests/PlaybackEngineRecoveryTests.swift \
   Tests/PlaybackEngineDependencyTests.swift \
   Tests/PlaybackEngineNowPlayingTests.swift \
@@ -232,6 +262,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/Core/Settings/StreamQuality.swift \
   Musicfin/Player/PlaybackAbstractions.swift \
+  Musicfin/Player/PlaybackFailureMessage.swift \
   Musicfin/Player/AVQueuePlayerDriver.swift \
   Tests/AVQueuePlayerDriverTests.swift -o "$test_dir/av-queue-player-driver-tests"
 "$test_dir/av-queue-player-driver-tests"
@@ -255,6 +286,7 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation 
   Musicfin/Core/ObserverBox.swift \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/Player/NowPlayingCenter.swift \
+  Tests/RemoteCommandTests.swift \
   Tests/NowPlayingCenterTests.swift -o "$test_dir/now-playing-center-tests"
 "$test_dir/now-playing-center-tests"
 
@@ -289,6 +321,8 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation 
   Musicfin/Core/Auth/AuthStore.swift \
   Musicfin/Features/Library/LibraryFeed.swift \
   Musicfin/Features/Library/MediaPageCollection.swift \
+  Musicfin/Features/Library/LibraryDataSource.swift \
+  Musicfin/Features/Library/LibraryRequestLedger.swift \
   Musicfin/Features/Library/LibraryStore.swift \
   Musicfin/DesignSystem/ArtworkRequest.swift \
   Musicfin/DesignSystem/ArtworkDataStore.swift \

@@ -1,6 +1,7 @@
 import Foundation
 import JellyfinSDK
 import Observation
+import Synchronization
 import os
 
 /// サーバー接続とログイン状態を保持する。アプリ全体で 1 つだけ存在する。
@@ -19,6 +20,9 @@ final class AuthStore {
     private(set) var serverName: String?
     /// 使用中のセッションが失効してログイン画面へ戻ったときの案内。
     private(set) var sessionExpiredMessage: String?
+    /// ログイン中の接続を iOS が遮断したときの案内。閉じるときは nil を入れる。
+    /// SDK のログイン画面は通信の失敗を自前の文言に置き換え、理由を差し込めないので、画面の外から出す。
+    var connectionAdvice: String?
     /// 失効したアカウント。ログイン画面が同じサーバーへの再認証から始めるために使う。
     private(set) var expiredAccount: JellyfinAccount?
 
@@ -28,7 +32,7 @@ final class AuthStore {
     /// アプリは iOS 専用で、macOS 向けに組み立てるのは画像の保存先を含まない単体テストだけなので、そこでは何もしない。
     @ObservationIgnored var clearArtworkCache: @Sendable () async -> Void = {
         #if os(iOS)
-        await ArtworkDataStore.shared.clearAll()
+        await ArtworkLoader.shared.clearAll()
         #endif
     }
 
@@ -69,8 +73,16 @@ final class AuthStore {
         secrets = tokenStorage.secretStore
         let credentials = JellyfinCredentialStore(configuration: .musicfin, secrets: secrets, defaults: defaults)
         self.credentials = credentials
+        let reportingTransport = BlockedConnectionReportingTransport(base: authTransport)
         authService = JellyfinAuthService(
-            client: JellyfinSDK.JellyfinClient(metadata: metadata), store: credentials, transport: authTransport)
+            client: JellyfinSDK.JellyfinClient(metadata: metadata), store: credentials, transport: reportingTransport)
+        reportingTransport.onBlocked.withLock { handler in
+            handler = { [weak self] in
+                Task { @MainActor in
+                    self?.connectionAdvice = JellyfinError.insecureConnectionBlocked.localizedDescription
+                }
+            }
+        }
     }
 
     /// ログイン画面がサーバーの確認、パスワード認証、Quick Connect に使う。
@@ -100,7 +112,13 @@ final class AuthStore {
 
     /// ログイン画面が認証した結果を保存して使い始める。保存に失敗したら何も変えずに投げる。
     func signIn(with session: AuthenticatedSession) async throws {
+        let previous = account
         try await authService.install(session)
+        // ログアウトを挟まない切り替えでも、前の利用者の画像を端末に残さない。
+        if let previous, previous.serverURL != session.account.serverURL || previous.userId != session.account.userId {
+            Task { [clearArtworkCache] in await clearArtworkCache() }
+        }
+        connectionAdvice = nil
         // 旧版の記録が残ったまま接続先を書き換えると、古いトークンが新しいサーバーのものとして移行される。
         Defaults.legacyLogin.forEach(defaults.removeObject)
         defaults.set(session.account.serverURL.absoluteString, forKey: Defaults.serverURL)
@@ -196,4 +214,26 @@ final class AuthStore {
         }
         return client
     }
+}
+
+/// 遮断された接続を知らせてから、失敗をそのまま SDK へ返す。SDK は原因をエラーコードの文字列に畳むので、その前に見分ける。
+private nonisolated final class BlockedConnectionReportingTransport: JellyfinSDK.JellyfinTransport {
+    /// 知らせる相手はこの型より後に組み上がるので、後から入れる。
+    let onBlocked = Mutex<(@Sendable () -> Void)?>(nil)
+    private let base: any JellyfinSDK.JellyfinTransport
+
+    init(base: any JellyfinSDK.JellyfinTransport) { self.base = base }
+
+    func data(
+        for request: URLRequest, authorizer: JellyfinAuthInterceptor, scope: ServerScope
+    ) async throws -> (Data, HTTPURLResponse) {
+        do {
+            return try await base.data(for: request, authorizer: authorizer, scope: scope)
+        } catch {
+            if JellyfinError.isBlockedByTransportSecurity(error) { onBlocked.withLock { $0 }?() }
+            throw error
+        }
+    }
+
+    func clearCache() { base.clearCache() }
 }

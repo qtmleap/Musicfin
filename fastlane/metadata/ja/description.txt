@@ -1,4 +1,4 @@
-Musicfin は Jellyfin サーバー上の音楽を再生する iPhone / iPad 向けのネイティブ音楽プレイヤーです。自宅の Jellyfin に置いたライブラリを、Apple Music のような操作感でそのまま持ち歩けます。
+Musicfin は Jellyfin サーバー上の音楽を再生する iPhone / iPad 向けのネイティブ音楽プレイヤーです。自宅の Jellyfin に育てたライブラリを、iPhone と iPad になじむ操作感でそのまま持ち歩けます。大きなアートワークと歌詞で、手元の一曲一曲をじっくり楽しめます。
 
 ■ 主要機能
 

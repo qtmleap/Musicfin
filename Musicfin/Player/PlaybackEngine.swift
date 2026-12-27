@@ -108,11 +108,15 @@ final class PlaybackEngine {
     @ObservationIgnored private var playbackRequestGeneration: UInt64 = 0
     /// キューの中身が別物に替わった回数。一時停止や曲送りでは変えず、行から始めた再生の続きを足し損ねないようにする。
     @ObservationIgnored private(set) var queueGeneration: UInt64 = 0
+    /// 今のキューから利用者が外した曲。取得中の続きが後から届いても、外した曲を戻さないために持つ。
+    @ObservationIgnored var removedTrackIDs: Set<String> = []
 
     @ObservationIgnored var seekGeneration = 0
     @ObservationIgnored var pendingSeekGeneration: Int?
     /// シークの完了を待って再生を始めるか。再生中の通常のシークと区別し、余計な再開報告を避ける。
     @ObservationIgnored var startsAfterSeek = false
+    /// 完了を待っているオーディオセッションの有効化。待つ間に選び直された再生へ、古い結果を届けない。
+    @ObservationIgnored var pendingActivation: UUID?
     /// 曲が装填されていない間に指定された位置。次の装填で使う。
     @ObservationIgnored var pendingStartPosition: TimeInterval?
 
@@ -315,40 +319,10 @@ final class PlaybackEngine {
         seekDriver(to: clamped, startingAfterwards: false)
     }
 
-    // MARK: - 再生の開始と停止
-
     /// 再生器が操作できる曲を抱えているか。
     var isTrackLoaded: Bool {
         guard let activeHandle, driver.currentItemHandle == activeHandle else { return false }
         return ![.idle, .loading, .ended, .failed].contains(actualState)
-    }
-
-    /// 再生を始める唯一の入口。どの経路でもオーディオセッションの有効化と報告が漏れないようにする。
-    func startPlaybackIfWanted() {
-        startsAfterSeek = false
-        guard wantsToPlay, activeHandle != nil else {
-            syncPublishedState()
-            return
-        }
-        audioSession.activate()
-        driver.play()
-        actualState = driver.timeControlState == .playing ? .playing : .buffering
-        syncPublishedState()
-        updateNowPlaying()
-        reportPlaying(at: currentTime)
-    }
-
-    /// 利用者の一時停止と中断で共通の停止処理。
-    func suspendPlayback() {
-        wantsToPlay = false
-        startsAfterSeek = false
-        driver.pause()
-        if actualState == .playing || actualState == .buffering { actualState = .paused }
-        syncPublishedState()
-        guard ![.idle, .ended, .failed].contains(actualState) else { return }
-        updateNowPlaying()
-        guard activeHandle != nil else { return }
-        reportProgress(at: currentTime, isPaused: true)
     }
 
     // MARK: - 公開状態の書き込み口
@@ -370,7 +344,10 @@ final class PlaybackEngine {
     }
 
     /// キューを丸ごと差し替えるか空にするときだけ呼ぶ。
-    func advanceQueueGeneration() { queueGeneration &+= 1 }
+    func advanceQueueGeneration() {
+        queueGeneration &+= 1
+        removedTrackIDs = []
+    }
 
     func setCurrentIndex(_ index: Int) { currentIndex = index }
 

@@ -17,6 +17,7 @@ extension PlaybackEngine {
         guard queueEntries.indices.contains(index) else { return }
         let removed = queueEntries.remove(at: index)
         unshuffledEntries.removeAll { $0.entryID == removed.entryID }
+        removedTrackIDs.insert(removed.item.id)
 
         guard !queueEntries.isEmpty else {
             stop()

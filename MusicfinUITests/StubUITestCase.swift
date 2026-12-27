@@ -30,13 +30,15 @@ class StubUITestCase: XCTestCase {
     // MARK: - 操作
 
     @MainActor
-    func launchApp(keepingStorage: Bool = false) throws {
+    func launchApp(keepingStorage: Bool = false, realPlayback: Bool = false) throws {
         // iPad は sidebar の構成が違うので、この手順は iPhone だけを対象にする。
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "iPhone の画面構成を前提にする")
         app = XCUIApplication()
         // 端末に残る実際のログイン状態を読みも消しもしないよう、アプリ側の保存先を丸ごと差し替える。
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-UITestIsolatedSession"]
         if keepingStorage { app.launchArguments.append("-UITestKeepStorage") }
+        // 隔離セッションは時計で進む代役の再生器を使うので、実物で鳴らすテストだけが明示する。
+        if realPlayback { app.launchArguments.append("-UITestRealPlayback") }
         app.launch()
     }
 
@@ -126,21 +128,30 @@ class StubUITestCase: XCTestCase {
     /// ボタンの表示は再生の意図だけで切り替わるので、音が進んでいることは再生位置で確かめる。
     @MainActor
     func requirePlaybackProgress() {
-        let position = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label == %@", "Playback Position")
-        ).firstMatch
-        require(position, "再生位置が無い")
+        require(playbackPosition, "再生位置が無い")
         // 途中の位置で止まっていても 0:00 ではなくなるので、読めた値どうしを比べて進みを確かめる。
         var first: Int?
         waitUntil("再生位置が進まなかった") {
-            // 消えた要素の value を読むとその場で失敗になり、待ち続けられない。
-            guard position.exists, let seconds = Self.elapsedSeconds(position.value as? String) else { return false }
+            guard let seconds = self.playbackSeconds() else { return false }
             guard let start = first else {
                 first = seconds
                 return false
             }
             return seconds > start
         }
+    }
+
+    /// 画面に出ている再生位置の秒数。読めないときは nil。
+    @MainActor
+    func playbackSeconds() -> Int? {
+        let position = playbackPosition
+        // 消えた要素の value を読むとその場で失敗になり、待ち続けられない。
+        guard position.exists else { return nil }
+        return Self.elapsedSeconds(position.value as? String)
+    }
+
+    @MainActor private var playbackPosition: XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Playback Position")).firstMatch
     }
 
     /// `M:SS` か `H:MM:SS` だけを秒に直す。長さが未確定のときの代替表記などは nil にして、進んだと数えない。

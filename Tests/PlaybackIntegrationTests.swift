@@ -30,29 +30,29 @@ struct PlaybackIntegrationTests {
         rig.expectNowPlaying("A", at: 0, isPlaying: true)
         rig.driver.tick(5)
 
-        rig.send(rig.slots.pauseCommand)
+        await rig.send(rig.slots.pauseCommand)
         expect(!rig.engine.isPlaying && rig.driver.rate == 0, "pause must stop the player")
         rig.expectNowPlaying("A", at: 5, isPlaying: false)
-        rig.send(rig.slots.playCommand)
+        await rig.send(rig.slots.playCommand)
         expect(rig.engine.isPlaying && rig.driver.rate == 1, "play must resume the player")
         rig.expectNowPlaying("A", at: 5, isPlaying: true)
 
-        rig.send(rig.slots.changePlaybackPositionCommand, at: 42.5)
+        await rig.send(rig.slots.changePlaybackPositionCommand, at: 42.5)
         expect(rig.driver.position == 42.5 && rig.engine.currentTime == 42.5, "seek must move the player")
         rig.expectNowPlaying("A", at: 42.5, isPlaying: true)
 
-        rig.send(rig.slots.nextTrackCommand)
+        await rig.send(rig.slots.nextTrackCommand)
         await rig.settle()
         expect(rig.driver.ids == ["B@old", "C@old"], "next must load B: \(rig.driver.ids)")
         rig.expectNowPlaying("B", at: 0, isPlaying: true)
         rig.driver.tick(2)
 
-        rig.send(rig.slots.previousTrackCommand)
+        await rig.send(rig.slots.previousTrackCommand)
         await rig.settle()
         expect(rig.driver.ids == ["A@old", "B@old"], "previous must load A: \(rig.driver.ids)")
         rig.expectNowPlaying("A", at: 0, isPlaying: true)
         rig.driver.tick(4)
-        rig.send(rig.slots.previousTrackCommand)
+        await rig.send(rig.slots.previousTrackCommand)
         expect(rig.engine.currentIndex == 0 && rig.driver.position == 0, "after three seconds it must rewind")
         rig.expectNowPlaying("A", at: 0, isPlaying: true)
 
@@ -77,7 +77,7 @@ struct PlaybackIntegrationTests {
         await rig.settle()
         rig.expectNowPlaying("B", at: 0, isPlaying: true)
         rig.driver.tick(3)
-        rig.send(rig.slots.nextTrackCommand)
+        await rig.send(rig.slots.nextTrackCommand)
         await rig.settle()
         rig.driver.tick(10)
         rig.engine.stop()
@@ -104,7 +104,7 @@ struct PlaybackIntegrationTests {
         await waitUntil("the first report must be sent") { rig.server.reports.count == 1 }
         rig.driver.tick(7)
         // 更新の時点で送信待ちの報告が、新しいトークンで送られることを確かめるために積んでおく。
-        rig.send(rig.slots.changePlaybackPositionCommand, at: 8)
+        await rig.send(rig.slots.changePlaybackPositionCommand, at: 8)
         expect(rig.driver.ids == ["A@old", "B@old"], "the old token must be in use: \(rig.driver.ids)")
         let (playing, reporter) = (rig.driver.currentItemHandle, rig.engine.reporter)
         rig.driver.calls = []
@@ -123,13 +123,13 @@ struct PlaybackIntegrationTests {
 
         expect(rig.slots.registrations == [1, 1, 1, 1, 1, 1], "the commands must not be registered again")
         // 二重に届くと切り替えは元へ戻り、曲送りは 1 曲飛ばす。
-        rig.send(rig.slots.togglePlayPauseCommand)
+        await rig.send(rig.slots.togglePlayPauseCommand)
         expect(!rig.engine.isPlaying, "toggle must arrive once")
-        rig.send(rig.slots.togglePlayPauseCommand)
+        await rig.send(rig.slots.togglePlayPauseCommand)
 
         rig.server.openGate()
         await rig.engine.flushReporter()
-        rig.send(rig.slots.nextTrackCommand)
+        await rig.send(rig.slots.nextTrackCommand)
         await rig.settle()
         expect(rig.engine.currentIndex == 1 && rig.driver.ids == ["B@new", "C@new"], "next must arrive once")
         rig.expectNowPlaying("B", at: 0, isPlaying: true)
@@ -215,8 +215,10 @@ private final class Rig {
     }
 
     /// 登録が重なると応答も重なるので、届いた回数まで確かめる。
-    func send(_ slot: FakeRemoteCommandSlot, at position: TimeInterval? = nil, line: UInt = #line) {
+    func send(_ slot: FakeRemoteCommandSlot, at position: TimeInterval? = nil, line: UInt = #line) async {
         expect(slot.isEnabled && slot.send(position) == [.success], "a command must be handled once", line: line)
+        // 操作は届いた順に `MainActor` へ積まれるので、後ろに並べば実行済みになる。
+        await Task { @MainActor in }.value
     }
 
     func expectNowPlaying(_ id: String, at position: TimeInterval, isPlaying: Bool, line: UInt = #line) {
@@ -361,9 +363,9 @@ private final class FakeRemoteCommandSlot: RemoteCommandSlot {
     var isEnabled = false
     /// 外して登録し直しただけでも増える、登録の累計。
     private(set) var registrations = 0
-    private var handlers: [Int: (TimeInterval?) -> MPRemoteCommandHandlerStatus] = [:]
+    private var handlers: [Int: @Sendable (TimeInterval?) -> MPRemoteCommandHandlerStatus] = [:]
 
-    func addHandler(_ handler: @escaping (TimeInterval?) -> MPRemoteCommandHandlerStatus) -> Any {
+    func addHandler(_ handler: @escaping @Sendable (TimeInterval?) -> MPRemoteCommandHandlerStatus) -> Any {
         registrations += 1
         handlers[registrations] = handler
         return registrations
