@@ -20,6 +20,16 @@ final class IPadSmokeUITests: StubUITestCase {
         for identifier in ["sidebar.home", "sidebar.albums", "sidebar.genres"] {
             require(sidebarRow(identifier), "\(identifier) が無い")
         }
+        // 飾りの記号が読み上げに出ると、行が記号名で呼ばれる。
+        for symbol in ["square.stack", "square.grid.3x3"] {
+            XCTAssertFalse(app.cells[symbol].exists, "記号名 \(symbol) が行の名前に出ている")
+        }
+        // 記号名が無いことだけでは、名前ごと落ちた行を見逃す。
+        for (identifier, label) in [("sidebar.albums", "Albums"), ("sidebar.playlists", "All Playlists")] {
+            let row = sidebarRow(identifier)
+            require(row, "\(identifier) が無い")
+            XCTAssertEqual(row.label, label, "\(identifier) の名前が違う")
+        }
 
         select("sidebar.albums")
         require(app.navigationBars["Albums"], "アルバム一覧が開かなかった")
