@@ -15,9 +15,6 @@ struct NowPlayingView: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @ScaledMetric(relativeTo: .title2) var minimumTitleHeight = 76.0
     @ScaledMetric(relativeTo: .caption) var minimumSeekHeight = 64.0
-    /// 歌詞・キューの見出しで曲名とアーティストが占める高さの見積もり。文字を大きくすると
-    /// 見出しが画像の 72 pt より高くなるので、失敗の帯の位置も同じ比で下げる。
-    @ScaledMetric(relativeTo: .headline) private var compactTitleHeight = 44.0
 
     /// シークが成立している間だけシステムの対話的な終了を止める（仕様 4.1 章）。
     /// 抑止を掛けるのは sheet を出している `RootView` 側なので、この状態だけ外に持たせて共有する。
@@ -92,6 +89,21 @@ struct NowPlayingView: View {
     /// 追いつきを待つ上限。回線や HLS の都合でシークが着地しないときの保険で、待ち時間ではなく上限。
     private static let seekSettleTimeout: Duration = .seconds(3)
 
+    /// 本文と失敗の帯が別々に境界を判定すると、片方だけ直したときに帯が見出しへ重なるので一箇所で決める。
+    private enum Arrangement {
+        case wide, padPortrait, compact
+
+        init(size: CGSize) {
+            if size.width >= 900, size.width > size.height {
+                self = .wide
+            } else if size.width >= 600, size.height >= size.width {
+                self = .padPortrait
+            } else {
+                self = .compact
+            }
+        }
+    }
+
     init(isScrubbing: Binding<Bool>, initialMode: DisplayMode = .artwork, close: @escaping () -> Void) {
         _isScrubbing = isScrubbing
         _mode = State(initialValue: initialMode)
@@ -107,11 +119,12 @@ struct NowPlayingView: View {
     var body: some View {
         GeometryReader { geometry in
             ArtworkBackdrop(item: player.currentItem, band: .player, artworkSize: Self.paletteArtworkSize) { palette in
-                if geometry.size.width >= 900, geometry.size.width > geometry.size.height {
+                switch Arrangement(size: geometry.size) {
+                case .wide:
                     wideContent(palette: palette, size: geometry.size)
-                } else if geometry.size.width >= 600, geometry.size.height >= geometry.size.width {
+                case .padPortrait:
                     padPortraitContent(palette: palette, size: geometry.size)
-                } else {
+                case .compact:
                     let artworkSide = geometry.size.width - 48
                     let layout = PlayerLayout(
                         height: geometry.size.height,
@@ -137,25 +150,27 @@ struct NowPlayingView: View {
                     }
                 }
             }
+            // 再生とお気に入りの失敗は開いている画面で伝える。帯の位置は配置で変わるので、寸法の分かる内側に置く。
+            .modifier(
+                AppToastModifier(topPadding: toastTopPadding(for: geometry.size)) {
+                    if let error = player.playbackError {
+                        PlaybackErrorBanner(
+                            message: error.message,
+                            onRetry: { player.retryCurrentTrack() },
+                            onDismiss: { player.clearPlaybackError() }
+                        )
+                        // 広い画面で全幅に伸ばすと、文言と閉じる操作が離れて一つの知らせに読めない。
+                        .frame(maxWidth: 520)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                    }
+                }
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .top) {
             if UIDevice.current.userInterfaceIdiom == .pad { dismissalHeader }
         }
-        // 再生とお気に入りの失敗は開いている画面で伝える。
-        .modifier(
-            AppToastModifier(topPadding: toastTopPadding) {
-                if let error = player.playbackError {
-                    PlaybackErrorBanner(
-                        message: error.message,
-                        onRetry: { player.retryCurrentTrack() },
-                        onDismiss: { player.clearPlaybackError() }
-                    )
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                }
-            }
-        )
         // 地が常に暗い帯になったので、明るい外観の端末でも文字と記号は白のままにする（仕様 1.2 章）。
         // 個々の `.primary` / `.secondary` を白に置き換えて回らないのは、選択中の記号が地の色へ
         // 反転する `modeButton` のように、白の指定だけでは足りない組みがあるため。
@@ -199,13 +214,23 @@ struct NowPlayingView: View {
     }
 
     /// 失敗の表示を置く上端。閉じる操作や曲の見出しに重なると、何が失敗したかも次の操作も見えなくなる。
-    private var toastTopPadding: CGFloat {
-        // iPad は上端の閉じる帯を塞がないように下げる。
-        if UIDevice.current.userInterfaceIdiom == .pad { return 48 }
-        // アートワーク状態で避けるのはグラバーだけ。
-        guard mode != .artwork else { return 20 }
-        // 歌詞・キューでは曲名と右端の操作が上端へ来る。32 は `PlayerTopLayout` の見出しの上端。
-        return 32 + max(PlayerTopLayout.compactArtworkSide, compactTitleHeight)
+    private func toastTopPadding(for size: CGSize) -> CGFloat {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        // 歌詞・キューの見出しの高さ。文字を大きくすると画像より高くなるので、帯も同じだけ下げる。
+        let headerHeight = max(PlayerTopLayout.compactArtworkSide, minimumTitleHeight)
+        switch Arrangement(size: size) {
+        case .wide:
+            // 左右 2 列で上端に見出しが無いので、閉じる帯だけを避ける。
+            return 48
+        case .padPortrait:
+            // 44 は `padPortraitContent` の見出しの上端。
+            return mode == .artwork ? 48 : 44 + headerHeight
+        case .compact:
+            // アートワーク状態で避けるのは上端のグラバー（iPad は閉じる帯）だけ。
+            guard mode != .artwork else { return isPad ? 48 : 20 }
+            // 32 は `PlayerTopLayout` の見出しの上端。iPad の閉じる帯より下になるので加算は要らない。
+            return 32 + headerHeight
+        }
     }
 
     /// 帯と本文は同じ補間値で動くため、ここでは目標だけを切り替える（仕様 5.1 章 第 6 版）。

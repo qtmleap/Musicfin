@@ -16,11 +16,20 @@ struct LoginView: View {
         JellyfinLoginConfiguration(
             appName: "Musicfin",
             subtitle: String(localized: "音楽ライブラリにサインイン"),
-            // SDK の既定色は藍色で、ログイン後の画面の色と食い違うのでアプリの AccentColor を渡す。
-            accentColor: .accentColor,
+            // SDK の既定色は藍色で、ログイン後の画面の色と食い違うのでアプリのピンクを渡す。
+            accentColor: Self.accentColor,
             mode: mode,
             onAuthenticated: { [auth] session in try await auth.signIn(with: session) })
     }
+
+    /// AccentColor はライトの地では WCAG AA の 4.5:1 に届かないので、ライトだけ少し深いピンクにする。
+    /// SDK は設定を最初の 1 回しか読まないため、`colorScheme` で選ばず、色の側で外観の切り替えに追従させる。
+    nonisolated private static let accentColor = Color(
+        uiColor: UIColor { @Sendable traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(named: "AccentColor", in: .main, compatibleWith: traits) ?? .systemPink
+                : UIColor(red: 0.78, green: 0.08, blue: 0.24, alpha: 1)
+        })
 
     /// 401 で戻されたときは、理由を示して同じサーバーへの再認証から始める。
     private var mode: JellyfinLoginConfiguration.Mode {
