@@ -39,10 +39,16 @@ xcodebuild -project Musicfin.xcodeproj -scheme Musicfin -configuration Debug \
 
 ## Release only through develop or master merge CI
 
-All CI jobs use self-hosted runners. Build and Deploy select `[self-hosted, macos, arm64, xcode-27]`. Other macOS jobs select
-`[self-hosted, macos-26]`; Linux jobs select
-`[self-hosted, Linux, X64, ubuntu-latest, docker]`. The macOS runner starts a
-disposable VM per job; host credentials are not inherited.
+This repository is public, so every CI job runs on a GitHub-hosted runner: `ubuntu-latest` for Linux and
+`macos-15` for macOS. Never add self-hosted labels. Jobs select the newest stable Xcode through `DEVELOPER_DIR`
+(`.github/actions/select-xcode`), so the sources must also compile with Xcode 26: guard iOS 27 SDK APIs with
+`#if compiler(>=6.4)`. Do not cache SwiftPM downloads; fork pull requests can read the cache of a public
+repository, and QuantumLeap is private.
+
+`.github/workflows/` holds exactly two workflows. `integration.yaml` runs `Commit Lint`, `Workflow & Policy`
+(actionlint, ShellCheck, Fastlane guards, version, plist, icon and 400-line checks) and `Unit Tests`
+(swift-format, SwiftLint, unit tests and a Debug app build). The UI smoke tests and the Release build run only
+from a manual `workflow_dispatch`. `deployment.yaml` releases.
 
 When a request is finished — built, linted, verified — commit the work and open
 a PR targeting `develop`, or `master` when requested. **Only the Deployment

@@ -1,4 +1,7 @@
 name: Deployment
+
+# One of exactly two workflows; checks live in integration.yaml.
+# Musicfin is public, so every job runs on a GitHub-hosted runner.
 # Environment の deployment branch 規則は pull_request の merge ref を拒否するため、
 # develop / master への push で起動する。push が「新しい PR マージ 1 回分」であることは、
 # 秘密を持たない verify ジョブが確かめ、保護された testflight Environment の deploy へ SHA と PR だけを渡す。
@@ -20,7 +23,7 @@ jobs:
   verify:
     name: Verify merge
     if: github.run_attempt == 1
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest, docker]
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -49,11 +52,10 @@ jobs:
     needs: verify
     # 検証ジョブを再実行しない場合も、配信ジョブ自体で二重配信を止める。
     if: success() && !cancelled() && github.run_attempt == 1
-    # QuantumLeap は swift-tools-version 6.4 なので Xcode 27 が要る。同名の GitHub ホスト版へは署名情報を
-    # 渡さないよう、self-hosted を必ず併記する。
-    runs-on: [self-hosted, macos, arm64, xcode-27]
+    runs-on: macos-15
     environment: testflight
-    timeout-minutes: 45
+    # hosted runner は依存の取得とアーカイブに時間がかかる。
+    timeout-minutes: 90
     env:
       MUSICFIN_VERIFIED_SHA: ${{ needs.verify.outputs.sha }}
       MUSICFIN_VERIFIED_PR: ${{ needs.verify.outputs.pr_number }}
@@ -69,23 +71,20 @@ jobs:
           ref: ${{ needs.verify.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Inspect caller Apple profile
-        id: apple-version
-        shell: bash
-        run: |
-          test "$(uname -s)" = Darwin
-          test "$(uname -m)" = arm64
-          test "$(sw_vers -productVersion | cut -d. -f1)" = 27
-          version=$(DEVELOPER_DIR=/Applications/Xcode_27.app/Contents/Developer xcodebuild -version | /usr/bin/sed -n 's/^Xcode //p')
-          [[ "$version" == 27.* ]]
-          DEVELOPER_DIR=/Applications/Xcode_27.app/Contents/Developer xcrun --sdk iphoneos --show-sdk-version | /usr/bin/grep -E '^27\.'
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-      - name: Require Apple toolchain
-        uses: qtmleap/actions/actions/apple-toolchain@00c36aeda988735333907b407d98f6a4a9478b64
+      # 想定外のツールチェーンでは資格情報に触れる前に止まるよう、秘密を使うステップより先に選ぶ。
+      - name: Select Xcode
+        uses: ./.github/actions/select-xcode
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
-          xcode-version: ${{ steps.apple-version.outputs.version }}
-          developer-dir: /Applications/Xcode_27.app/Contents/Developer
-      - name: Prepare VM Ruby and Fastlane
+          ruby-version: '3.4.10'
+          bundler: none
+      # 共通の setup-ruby は rbenv に入った MRI を探すが、hosted runner には rbenv が無い。
+      - name: Expose the hosted Ruby to the shared setup
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.rbenv/versions"
+          ln -s "$(ruby -e 'print RbConfig::CONFIG.fetch("prefix")')" "$HOME/.rbenv/versions/3.4.10"
+      - name: Install locked Bundler and gems outside source
         uses: qtmleap/actions/actions/setup-ruby@00c36aeda988735333907b407d98f6a4a9478b64
         with:
           ruby-version: '3.4.10'

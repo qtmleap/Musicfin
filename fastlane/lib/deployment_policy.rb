@@ -71,8 +71,8 @@ module DeploymentPolicy
     unless env["GITHUB_ACTIONS"] == "true" && env["GITHUB_EVENT_NAME"] == "push"
       raise Error, "配信は develop または master へのマージ push 時の GitHub CI だけで実行できます。"
     end
-    unless env["RUNNER_ENVIRONMENT"] == "self-hosted"
-      raise Error, "配信は self-hosted runner の CI だけで実行できます。"
+    unless env["RUNNER_ENVIRONMENT"] == "github-hosted"
+      raise Error, "配信は GitHub ホストのランナーの CI だけで実行できます。"
     end
     branch = env["GITHUB_REF"].to_s.delete_prefix("refs/heads/")
     unless env["GITHUB_REPOSITORY"] == REPOSITORY && BRANCHES.include?(branch) &&
