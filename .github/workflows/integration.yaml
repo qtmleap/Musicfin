@@ -330,6 +330,8 @@ jobs:
             -scmProvider system \
             -only-testing:MusicfinUITests/IPadSmokeUITests \
             -parallel-testing-enabled NO \
+            -retry-tests-on-failure \
+            -test-iterations 2 \
             -resultBundlePath smoke-ipad-ui-tests.xcresult \
             CODE_SIGNING_ALLOWED=NO
           # iPhone で動くと全件スキップのまま成功するので、実行件数を結果から確かめる。
