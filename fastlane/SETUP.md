@@ -249,18 +249,17 @@ ruby fastlane/test/testflight_notes_test.rb
 
 ## CI（GitHub Actions）
 
-配信・検証はすべて self-hosted runner を使う。
-Build と Deploy は `[self-hosted, macos, arm64, xcode-27]`（macOS 27 / Xcode 27 / Ruby 3.4.10）、
-その他の macOS ジョブは `[self-hosted, macos-26]`、Linux ジョブは `[self-hosted, Linux, X64, ubuntu-latest, docker]`
-で既存の RTX runner へ送る。配信 lane も `RUNNER_ENVIRONMENT=self-hosted` を検証する。
-VM の Ruby 3.4.10 と Bundler 4.0.16 を使い、Gem はジョブの一時ディレクトリへ置く。
-Linux の Fastlane helper テストは `ruby:3.3-bookworm` コンテナで実行する。`verify` ジョブは固定した Ruby 3.4.10 イメージを使う。
+Musicfin は公開リポジトリなので、CI はすべて GitHub ホストの runner を使う（Linux は `ubuntu-latest`、macOS は `xcode-27`）。
+self-hosted runner は公開リポジトリから使えないうえ、fork の PR のコードを手元の機械で動かさないためにも追加しない。
+配信の `verify` と lane は `RUNNER_ENVIRONMENT=github-hosted` を検証する。
+Xcode は `.github/actions/select-xcode` が最新の安定版を `DEVELOPER_DIR` で選ぶ。`xcode-27` では Xcode 27 になり、
+beta と Release Candidate は実体の名前で除外する。
+配信ジョブは `ruby/setup-ruby` の Ruby 3.4.10 と、`Gemfile.lock` の Bundler を使う。
+Linux の Fastlane helper テストと `verify` ジョブは、固定した Ruby 3.4.10 イメージで実行する。
 
-Mac Studio runner group は、既存 private リポジトリと Musicfin を selected に登録し、
-公開リポジトリは Musicfin だけを許可する。新しい private リポジトリを利用する際も追加登録が必要。
-外部 contributor の fork PR は GitHub 側で毎回承認を必須にする。ワークフローの条件でも fork を除外するが、
-PR で条件自体を変更できるため、`.github/` や `scripts/` を変更する外部 PR の実行は承認しない。
-fork PR の検証は、変更内容を確認して同じリポジトリのブランチへ取り込んだ後に行う。
+ワークフローは `integration.yaml` と `deployment.yaml` の 2 本だけにする。fork の PR では秘密の要らない
+`Commit Lint` と `Workflow & Policy` だけを実行し、非公開パッケージが必要な `Unit Tests` は実行しない。
+UI スモークテストと Release ビルドは、`Integration` の手動実行（`workflow_dispatch`）でだけ走る。
 
 `.github/workflows/deployment.yaml` は `develop` または `master` への push で起動する。
 Environment の deployment branch rule は PR の merge ref を拒否するため、`pull_request` の `closed` は使わない。
@@ -279,7 +278,7 @@ first parent が push の `before` と一致することを確認する。検証
 タグ、直接 push、手動 dispatch、ローカル実行は配信経路にならない。
 `release` による App Store バイナリ配信も無効。
 `fastlane/lib/deployment_policy.rb` が同じ条件を検証するため、lane だけを呼んでも回避できない。
-配信ガードと既存 helper の検証は Integration CI が `fastlane/test/*_test.rb` を実行する。
+配信ガードと既存 helper の検証は Integration CI の `Workflow & Policy` が `fastlane/test/*_test.rb` を実行する。
 
 ビルド番号の採番とアップロードは全 PR で同じ concurrency group を使い、重ならないようにする。
 配信のビルド・アップロード中は、記録だけの PR も含めて別の PR をマージしない。
@@ -332,7 +331,7 @@ SSH 鍵と PAT の Secret は使わない。lane は `https://github.com/qtmleap
 アーカイブ中は ASC・署名リポジトリ・GitHub の資格情報を環境から外し、終了時（例外でも）に元へ戻す。
 
 配信ガードを通過した後だけ `setup_ci` が CI 専用の一時 keychain を用意する。
-ジョブごとに VM を破棄するため、親 Mac のログイン認証や keychain は引き継がない。
+GitHub ホストの runner はジョブごとに破棄されるため、認証や keychain は次のジョブへ引き継がれない。
 署名リポジトリの App token も `testflight` Environment の Secret から発行する。
 署名リポジトリの match は常に `readonly: true` のまま使用する。
 

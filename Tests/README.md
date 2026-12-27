@@ -1,6 +1,6 @@
 # アプリの単体回帰テスト
 
-macOS の Swift コンパイラで実行する。ローカルと CI は同じスクリプトを使う。認証を含むテストは `scripts/build-unit-test-deps.sh` で JellyfinSDK を SwiftPM から取得して組み立てる（Xcode 27 が必要）。
+macOS の Swift コンパイラで実行する。ローカルと CI は同じスクリプトを使う。認証を含むテストは `scripts/build-unit-test-deps.sh` で JellyfinSDK を SwiftPM から取得して組み立てる（Xcode 26 以降が必要）。
 
 ```sh
 ./scripts/run-unit-tests.sh
