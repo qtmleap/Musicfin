@@ -16,7 +16,8 @@ struct LoginView: View {
         JellyfinLoginConfiguration(
             appName: "Musicfin",
             subtitle: String(localized: "音楽ライブラリにサインイン"),
-            accentColor: JellyfinLoginConfiguration.defaultAccentColor,
+            // SDK の既定色は藍色で、ログイン後の画面の色と食い違うのでアプリの AccentColor を渡す。
+            accentColor: .accentColor,
             mode: mode,
             onAuthenticated: { [auth] session in try await auth.signIn(with: session) })
     }

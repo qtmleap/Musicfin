@@ -87,7 +87,10 @@ extension RootView {
                 Image(systemName: systemImage)
                     .foregroundStyle(
                         accentsIcon || padSelection == destination
-                            ? PadShell.sidebarAccent : Color.primary)
+                            ? PadShell.sidebarAccent : Color.primary
+                    )
+                    // 飾りの記号を残すと、行の名前ではなく記号名が読み上げられる。
+                    .accessibilityHidden(true)
             }
         }
     }
@@ -104,6 +107,8 @@ extension RootView {
                         Image(systemName: "star.fill")
                             .font(.system(size: 15))
                             .foregroundStyle(PadShell.sidebarAccent)
+                            // 他の行と同じく、飾りの星は読み上げない。
+                            .accessibilityHidden(true)
                     }
                 Text("お気に入りの曲")
                     .lineLimit(1)

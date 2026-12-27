@@ -53,7 +53,9 @@ struct NowPlayingTrackInfoSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
+                    // 配置の指定だけに頼らず、iPad のキーボードの Escape を確実に結び付ける。
                     Button("閉じる") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                 }
             }
         }

@@ -60,6 +60,18 @@ final class FunctionalSmokeUITests: StubUITestCase {
         play.tap()
         require(banner, "失敗が再び表示されなかった")
 
+        // キューでは曲の見出しが上端へ移るので、帯が曲名と右端の操作を隠さないことを確かめる。
+        let queue = element("nowplaying.mode.queue")
+        queue.tap()
+        waitUntil("キューの面に切り替わらなかった") { queue.isSelected }
+        let title = element("nowplaying.title")
+        let favorite = element("nowplaying.favorite")
+        require(title, "曲名の見出しが無い")
+        require(favorite, "お気に入りの操作が無い")
+        waitUntil("エラーの帯が曲の見出しに重なった") {
+            banner.frame.minY >= max(title.frame.maxY, favorite.frame.maxY) - 1
+        }
+
         server.shouldFailAudio = false
         element("playback.error.retry").tap()
         XCTAssertTrue(banner.waitForNonExistence(timeout: 10), "再試行してもエラーが残った")

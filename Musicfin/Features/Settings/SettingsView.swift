@@ -76,6 +76,8 @@ struct AccountView: View {
                     .background(Color(.secondarySystemBackground), in: .circle)
             }
             .buttonStyle(.plain)
+            // iPad のハードウェアキーボードでは Escape で閉じられるようにする。
+            .keyboardShortcut(.cancelAction)
             .accessibilityLabel("閉じる")
         }
     }
@@ -354,7 +356,9 @@ private struct LicensesView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
+                    // 配置は確定側でも、Escape で閉じられないと iPad のキーボードから抜けられない。
                     Button("閉じる") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                 }
             }
         }

@@ -15,6 +15,9 @@ struct NowPlayingView: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @ScaledMetric(relativeTo: .title2) var minimumTitleHeight = 76.0
     @ScaledMetric(relativeTo: .caption) var minimumSeekHeight = 64.0
+    /// 歌詞・キューの見出しで曲名とアーティストが占める高さの見積もり。文字を大きくすると
+    /// 見出しが画像の 72 pt より高くなるので、失敗の帯の位置も同じ比で下げる。
+    @ScaledMetric(relativeTo: .headline) private var compactTitleHeight = 44.0
 
     /// シークが成立している間だけシステムの対話的な終了を止める（仕様 4.1 章）。
     /// 抑止を掛けるのは sheet を出している `RootView` 側なので、この状態だけ外に持たせて共有する。
@@ -139,9 +142,9 @@ struct NowPlayingView: View {
         .overlay(alignment: .top) {
             if UIDevice.current.userInterfaceIdiom == .pad { dismissalHeader }
         }
-        // 再生とお気に入りの失敗は開いている画面で伝える。iPad は上端の閉じる帯を塞がないように下げる。
+        // 再生とお気に入りの失敗は開いている画面で伝える。
         .modifier(
-            AppToastModifier(topPadding: UIDevice.current.userInterfaceIdiom == .pad ? 48 : 8) {
+            AppToastModifier(topPadding: toastTopPadding) {
                 if let error = player.playbackError {
                     PlaybackErrorBanner(
                         message: error.message,
@@ -193,6 +196,16 @@ struct NowPlayingView: View {
                 favoriteTrack = item
             }
         }
+    }
+
+    /// 失敗の表示を置く上端。閉じる操作や曲の見出しに重なると、何が失敗したかも次の操作も見えなくなる。
+    private var toastTopPadding: CGFloat {
+        // iPad は上端の閉じる帯を塞がないように下げる。
+        if UIDevice.current.userInterfaceIdiom == .pad { return 48 }
+        // アートワーク状態で避けるのはグラバーだけ。
+        guard mode != .artwork else { return 20 }
+        // 歌詞・キューでは曲名と右端の操作が上端へ来る。32 は `PlayerTopLayout` の見出しの上端。
+        return 32 + max(PlayerTopLayout.compactArtworkSide, compactTitleHeight)
     }
 
     /// 帯と本文は同じ補間値で動くため、ここでは目標だけを切り替える（仕様 5.1 章 第 6 版）。
