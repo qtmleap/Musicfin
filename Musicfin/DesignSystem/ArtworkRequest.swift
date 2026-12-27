@@ -5,12 +5,21 @@ import Foundation
 nonisolated struct ArtworkRequest: Hashable, Sendable {
     let url: URL
     let authorization: String?
+    /// ダウンロード済みの画像を探すための ID。圏外では、保存した曲の画像をこれで引き当てる。
+    let offlineItemID: String?
     private let authorizationScope: String
 
-    init(url: URL, authorization: String? = nil) {
+    /// - Parameters:
+    ///   - cacheScope: 利用者を表す値。トークンの更新で保存済みの画像が無駄にならないよう、認証の代わりに使う。
+    ///   - offlineItemID: 省くと、認証付きの要求に限って URL から読み取る。ロック画面のように URL しか持たない
+    ///     経路でも、圏外で画像を出せるようにする。
+    init(url: URL, authorization: String? = nil, cacheScope: String? = nil, offlineItemID: String? = nil) {
         self.url = Self.canonicalURL(url)
         self.authorization = authorization
-        authorizationScope = authorization.map { Self.digest("authorized:" + $0) } ?? "anonymous"
+        self.offlineItemID = offlineItemID ?? (authorization == nil ? nil : Self.primaryImageItemID(in: url))
+        authorizationScope =
+            cacheScope.map { Self.digest("account:" + $0) }
+            ?? authorization.map { Self.digest("authorized:" + $0) } ?? "anonymous"
     }
 
     /// 認証が切り替わったときに古い画像も共有要求も渡さず、保存名には資格情報を残さない。
@@ -29,6 +38,15 @@ nonisolated struct ArtworkRequest: Hashable, Sendable {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
         return request
+    }
+
+    /// `/Items/<ID>/Images/Primary` の ID。背景画像などは保存していないので対象にしない。
+    private static func primaryImageItemID(in url: URL) -> String? {
+        let segments = url.pathComponents.suffix(4)
+        guard segments.count == 4, segments.first == "Items", segments.suffix(2) == ["Images", "Primary"] else {
+            return nil
+        }
+        return segments.dropFirst().first
     }
 
     private static func digest(_ value: String) -> String {

@@ -250,8 +250,8 @@ ruby fastlane/test/testflight_notes_test.rb
 ## CI（GitHub Actions）
 
 配信・検証はすべて self-hosted runner を使う。
-macOS ジョブは `[self-hosted, macOS, ARM64, macos-26]` で Mac Studio のオンデマンド VM
-（macOS 26 / Xcode 26.5）へ、Linux ジョブは `[self-hosted, Linux, X64, ubuntu-latest, docker]`
+Build と Deploy は `[self-hosted, macos, arm64, xcode-27]`（macOS 27 / Xcode 27 / Ruby 3.4.10）、
+その他の macOS ジョブは `[self-hosted, macos-26]`、Linux ジョブは `[self-hosted, Linux, X64, ubuntu-latest, docker]`
 で既存の RTX runner へ送る。配信 lane も `RUNNER_ENVIRONMENT=self-hosted` を検証する。
 VM の Ruby 3.4.10 と Bundler 4.0.16 を使い、Gem はジョブの一時ディレクトリへ置く。
 Linux の Fastlane helper テストは `ruby:3.3-bookworm` コンテナで実行する。`verify` ジョブは固定した Ruby 3.4.10 イメージを使う。
@@ -338,13 +338,13 @@ SSH 鍵と PAT の Secret は使わない。lane は `https://github.com/qtmleap
 
 ## 審査に出す前に必要なもの
 
-ローカルの `release` lane は無効。App Store の準備では、`develop` / `master` への PR マージ後の
-Deployment CI がアップロードしたビルドを App Store Connect で選択し、以下を揃える。
+App Store 配信は現在無効。将来 CI の配信方針を変更して審査提出を扱う場合は、
+App Store Connect 側で以下を埋める必要がある。
 
 - 輸出コンプライアンス（`ITSAppUsesNonExemptEncryption = false` を Info.plist に入れてある）
 - 年齢制限
-- プライバシーポリシー URL（`https://qleap.jp/term/privacy_policy`。`fastlane/metadata/*/privacy_url.txt` に設定済み）
-- サポート URL（`https://qleap.jp/support`。`fastlane/metadata/*/support_url.txt` に設定済み）
+- プライバシーポリシー URL（`fastlane/metadata/*/privacy_url.txt` は空。決まったら埋めて `upload_metadata`）
+- サポート URL（同上 `support_url.txt`）
 - スクリーンショット（`upload_screenshots` で別送）
 
 ## 設計メモ
@@ -363,40 +363,3 @@ xcargs で渡し、生成される Info.plist に反映させる方式にして�
 **lane 内の `match` は常に `readonly: true`。**
 証明書の再発行は他アプリの署名を巻き添えに壊すため、lane からは起きないようにしてある。
 書き込みは `setup_profiles` だけ。
-
-**Crashlytics の dSYM は beta lane が TestFlight の前に同期アップロードする。**
-`build_for_appstore(telemetry: true)` は beta だけが指定し、`MUSICFIN_TELEMETRY_ENABLED=YES` を渡す。
-アーカイブ後、`lib/crashlytics_symbols.rb` が Firebase app ID・bundle ID・バイナリと dSYM の UUID を
-検証してから `.build/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/upload-symbols` を直接実行する。
-どれか一つでも食い違うか uploader が失敗すれば lane は TestFlight に進まず失敗する。
-ローカルや手動 lane からのアップロードは無い。
-
-### Firebase の収集内容と公開前の確認
-
-配信 CI の `beta` で作った Release でも、利用者が「利用状況と不具合情報を共有」を許可するまで
-Firebase を起動しない。新規インストールとビルド 68 からの更新では初期状態を OFF にする。
-ログイン前のプライバシー画面とアカウント設定から選択を変更でき、拒否しても再生機能を制限しない。
-撤回時は Analytics の収集を無効にする。Crashlytics の停止は次回起動から反映され、
-送信中の報告は完了する場合があり、送信済みデータの削除は行わない。
-通常の Debug、UI テスト、ローカル Release は保存済みの同意にかかわらず収集しない。
-`FirebaseAnalyticsCore` を使い、IDFA 関連の製品をリンクしない。
-IDFV、広告目的の保存・利用・パーソナライズも無効にする。
-独自イベント、Jellyfin のユーザー ID、サーバー URL、トークン、曲名、`NSError.userInfo` を追加しない。
-SDK の標準レポートはアプリのインスタンス ID、セッション、端末・OS 情報、クラッシュ時の状態を含むため、
-完全な匿名収集とは扱わない。
-
-Google Analytics は IP アドレスから概略の地域を導く。アプリの `PrivacyInfo.xcprivacy` には
-インスタンス識別子、利用状況、概略位置、クラッシュ、パフォーマンス・その他の診断を記載する。
-インスタンス・セッションに結び付く項目は linked とし、tracking は行わない。
-SDK 自体の privacy manifest もアーカイブに含まれる。公開前に Xcode の privacy report と
-[Firebase のデータ収集説明](https://firebase.google.com/docs/ios/app-store-data-collection)、
-[Analytics の説明](https://support.google.com/analytics/answer/10285841)を照合する。
-
-収集が任意でも App Store Connect の「データ収集なし」は実態と一致しない。
-上記カテゴリを申告し、SDK の合算に合わせて「その他の診断データ」に分析の目的も含める。
-提出前に申告と公開プライバシーポリシー `https://qleap.jp/term/privacy_policy` を更新し、
-アプリ内の説明、配信ビルドの設定、実際に公開された回答を照合する。
-Firebase Console の `musicfin` プロジェクトで Analytics の連携と Crashlytics を確認し、
-最初の配信後にイベント受信・クラッシュのシンボル解決を確認する。
-`GoogleService-Info.plist` の `IS_ANALYTICS_ENABLED` は SDK が読まない項目であり、
-この値だけで連携や受信の成否を判定しない。

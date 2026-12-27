@@ -12,7 +12,7 @@ require "tmpdir"
 require_relative "lib/testflight_notes"
 require_relative "lib/tester_notification"
 require_relative "lib/deployment_policy"
-require_relative "lib/crashlytics_symbols"
+require_relative "lib/altool_upload_result"
 
 opt_out_usage
 
@@ -85,16 +85,15 @@ def next_build_number(api_key)
   latest + 1
 end
 
-# Manual 署名は app target だけに一時適用する。Firebase など SPM 依存があるので、
-# xcargs のグローバル指定だと依存側が「署名不要」と
-# ARCHIVE FAILED になるので、target 限定にしている。
+# Manual 署名は app target だけに一時適用する。今は SPM 依存が無いが、
+# 将来足したときに xcargs のグローバル指定だと依存側が「署名不要」と
+# ARCHIVE FAILED になるので、最初から target 限定にしておく。
 #
 # pbxproj は build 前に丸ごとバックアップして ensure で復元する。
 # update_code_signing_settings は CODE_SIGN_STYLE を戻せても
 # PROVISIONING_PROFILE_SPECIFIER 等の残留を綺麗にしないので、ファイル単位で
 # 巻き戻すのが確実 (build がクラッシュしても pbxproj が汚れない)。
-# telemetry は配信ビルド（CI の beta）だけ true にする。verify など他の経路では常に無効。
-def build_for_appstore(api_key:, build_number:, telemetry: false)
+def build_for_appstore(api_key:, build_number:)
   unlock_login_keychain
   match(
     api_key: api_key,
@@ -132,16 +131,11 @@ def build_for_appstore(api_key:, build_number:, telemetry: false)
         configuration: "Release",
         destination: "generic/platform=iOS",
         export_method: "app-store",
-        # 解決済みバージョン以外を取りに行かせず、upload-symbols の checkout 場所も固定する。
         xcargs: [
           "CURRENT_PROJECT_VERSION=#{build_number}",
-          *(telemetry ? ["MUSICFIN_TELEMETRY_ENABLED=YES"] : []),
           "-skipMacroValidation",
-          "-disableAutomaticPackageResolution",
           "-onlyUsePackageVersionsFromResolvedFile"
         ].join(" "),
-        derived_data_path: ".build/release",
-        cloned_source_packages_path: ".build/SourcePackages",
         export_options: {
           signingStyle: "manual",
           provisioningProfiles: { APP_IDENTIFIER => profile_name }
@@ -154,6 +148,19 @@ def build_for_appstore(api_key:, build_number:, telemetry: false)
     FileUtils.cp(pbxproj_backup, pbxproj_path)
     FileUtils.rm_f(pbxproj_backup)
   end
+
+  verify_signed_ipa(lane_context[SharedValues::IPA_OUTPUT_PATH], build_number)
+end
+
+# アップロード前に、署名済み IPA の bundle ID・版・最低 OS・プラットフォーム・チーム・
+# プロファイルを確かめる。版は pbxproj から読む。
+def verify_signed_ipa(ipa, build_number)
+  version = get_version_number(xcodeproj: XCODEPROJ, target: SCHEME)
+  sh(
+    "python3", File.join(REPO_ROOT, "scripts", "verify-ipa.py"), ipa,
+    "--bundle-id", APP_IDENTIFIER, "--version", version, "--build", build_number.to_s,
+    "--min-os", "18.0", "--platform", "ios", "--families", "1,2", "--team", TEAM_ID
+  )
 end
 
 desc "Bundle ID 登録 + App Store Connect アプリレコード作成 + iOS プロファイル生成。初回のみ手動で叩く"
@@ -236,22 +243,6 @@ rescue DeploymentPolicy::Error => error
   UI.user_error!(error.message)
 end
 
-# TestFlight より前に、今アーカイブした dSYM を同期的に送る。失敗したら lane ごと止める。
-# アップローダに ASC・署名の資格情報は不要なので外す。
-def upload_crashlytics_symbols
-  uploader = File.join(REPO_ROOT, ".build/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/upload-symbols")
-  message = DeploymentPolicy.without_credentials do
-    CrashlyticsSymbols.upload!(
-      archive: lane_context[SharedValues::XCODEBUILD_ARCHIVE],
-      uploader: uploader,
-      scheme: SCHEME
-    )
-  end
-  UI.success(message)
-rescue CrashlyticsSymbols::Error => error
-  UI.user_error!(error.message)
-end
-
 def prepare_ci_signing
   # CI の beta は短命の App token だけを使い、SSH 鍵にはフォールバックしない。
   DeploymentPolicy.signing_environment!(env: ENV, ssh: false)
@@ -282,11 +273,11 @@ lane :beta do
   notes = whats_new_notes
   UI.message("テスト内容:\n#{notes}")
 
-  build_for_appstore(api_key: api_key, build_number: build, telemetry: true)
+  build_for_appstore(api_key: api_key, build_number: build)
   verify_deployment_target(shipped_sha)
-  upload_crashlytics_symbols
-  # シンボル送信の通信中にブランチが進んだ場合も、古いアーカイブを配信しない。
-  verify_deployment_target(shipped_sha)
+
+  # 成功したアップロードを失敗と数えると、下の配信の記録まで届かない。
+  AltoolUploadResult.install!(FastlaneCore::AltoolTransporterExecutor) if defined?(FastlaneCore::AltoolTransporterExecutor)
 
   # localized_build_info は ASC の処理が終わらないと書き込めないので、ここだけ待つ。
   # skip_submission は維持したままなので、外部テスターへの配信は始まらない。

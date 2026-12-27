@@ -19,7 +19,7 @@
 "読み込めませんでした" = "Couldn’t Load";
 "再試行" = "Try Again";
 "%@をすべて表示" = "See All %@";
-"%lld年" = "%lld";
+"%@年" = "%@";
 "ホーム" = "Home";
 "アカウント" = "Account";
 "最近追加したアルバム" = "Recently Added Albums";
@@ -64,10 +64,11 @@
 "アルバムの操作" = "Album Actions";
 "プレイリストの操作" = "Playlist Actions";
 "アーティストの操作" = "Artist Actions";
-"あなたの音楽を、いつでも。" = "Your music, anytime.";
-"音楽ライブラリに接続" = "Connect to Your Music Library";
-"Jellyfin サーバーの URL を入力してください。" = "Enter the URL of your Jellyfin server.";
 "サーバー URL" = "Server URL";
+"あなたの音楽を、いつでも。" = "Your music, always.";
+"音楽ライブラリに接続" = "Connect to Your Music Library";
+"Jellyfin サーバーの URL を入力してください。" = "Enter your Jellyfin server URL.";
+"Quick Connect を使う" = "Use Quick Connect";
 "接続" = "Connect";
 "接続中…" = "Connecting…";
 "Jellyfin サーバー" = "Jellyfin Server";
@@ -81,8 +82,6 @@
 "コードを取得中…" = "Getting Code…";
 "承認を待っています…" = "Waiting for Approval…";
 "キャンセル" = "Cancel";
-"パスワードを入力せずにログイン" = "Sign in without entering a password";
-"Quick Connect を使う" = "Use Quick Connect";
 "歌詞を読み込み中…" = "Loading Lyrics…";
 "歌詞がありません" = "Lyrics Not Available";
 "この曲には歌詞が登録されていません。" = "No lyrics are available for this song.";
@@ -103,7 +102,6 @@
 "オフ" = "Off";
 "すべての曲" = "All Songs";
 "1 曲" = "One Song";
-"アーティスト、曲、歌詞など" = "Artists, Songs, Lyrics, and More";
 "検索中…" = "Searching…";
 "ユーザー" = "User";
 "ログアウトしますか？" = "Sign Out?";
@@ -116,18 +114,19 @@
 "ログアウトしてもサーバーの URL は保持されます。" = "Your server URL will be kept after signing out.";
 /* iPad の sidebar。参照の項目名をそのまま英語で出す（仕様 6 章）。 */
 "新着" = "New";
-"ミックス" = "Mixes";
+"ラジオ" = "Radio";
 "ピン" = "Pins";
 "ダウンロード済み" = "Downloaded";
 "購入した音楽" = "Purchased Music";
 "新規プレイリスト" = "New Playlist";
 "すべてのプレイリスト" = "All Playlists";
+"編集" = "Edit";
 "この項目は Jellyfin では扱えません。" = "This item isn’t available on Jellyfin.";
 
-/* ミックス */
-"ミックスを作成中…" = "Creating Mix…";
-"再生できるミックスがありません" = "No Mixes Available";
-"ライブラリに音楽を追加すると、ミックスを作成できます。" = "Add music to your library to create a mix.";
+/* ラジオ */
+"ステーションを作成中…" = "Creating Station…";
+"再生できるステーションがありません" = "No Stations Available";
+"ライブラリに音楽を追加すると、ステーションを作成できます。" = "Add music to your library to create a station.";
 
 /* 一覧・プレイヤーの補助 */
 "利用できる項目がありません" = "Nothing Available";
@@ -146,28 +145,133 @@
 
 "最近再生した曲がありません" = "No Recently Played Songs";
 
-/* アカウント画面の一時的な比較設定も、端末の言語に揃える。 */
+/* 再生エラーと、実機比較用の切り替え */
+"ログイン情報を保存できませんでした。もう一度お試しください。" = "Couldn’t save your sign-in information. Please try again.";
+"再生できませんでした" = "Couldn’t Play";
+"エラーを閉じる" = "Dismiss Error";
 "プレイヤー" = "Player";
-"開き方" = "Opening Style";
-"歌詞の行送り" = "Lyrics Scrolling";
-"実機比較用の一時的な切り替えです。" = "Temporary options for comparing behavior on a device.";
+"実機比較用の一時的な切り替えです。" = "Temporary toggle for on-device comparison.";
+"開き方" = "Presentation Style";
 "せり上がり" = "Slide Up";
 "ミニプレイヤーから展開" = "Expand from Mini Player";
 "システムZoom" = "System Zoom";
-"加減速" = "Ease In and Out";
+"歌詞の行送り" = "Lyrics Scroll";
+"加減速" = "Ease In-Out";
 "弾まないばね" = "Smooth Spring";
 "小さく弾むばね" = "Snappy Spring";
 "大きく弾むばね" = "Bouncy Spring";
 
-"前奏" = "Intro";
-"日付として解釈できません: %@" = "Could not parse a date: %@";
-"artist.separator" = ", ";
-
-"再生待ち一覧" = "Up Next";
-
-"プライバシー" = "Privacy";
-"利用状況と不具合情報を共有" = "Share Usage and Crash Data";
-"使いやすさと安定性の改善のため、オンにすると、Google の Firebase を使って、アプリの利用状況、インストールごとの識別子、おおよその地域や端末の情報、クラッシュ・動作速度・診断情報を開発者が受け取ります。Jellyfin の認証情報や再生内容を独自の計測情報として送信しません。オフのままでもすべての機能を使えます。" = "To improve usability and stability, when on, the developer receives, through Google Firebase, app usage, a per-installation identifier, approximate region and device information, and crash, performance and diagnostic data. We do not send Jellyfin credentials or playback content as custom telemetry. Every feature works with this off.";
-"このビルドでは開発用のため、設定にかかわらず情報を収集しません。" = "This is a development build, so no data is collected regardless of this setting.";
+/* アプリの情報と iPad の帯 */
+"このアプリについて" = "About";
 "プライバシーポリシー" = "Privacy Policy";
-"オフにすると、解析の収集を無効にします。クラッシュ情報の停止は次回の起動から完全に反映されます。送信中の情報は届く場合があり、送信済みの情報は削除されません。" = "Turning this off disables analytics collection. Crash reporting stops completely from the next launch. Uploads already in progress may finish, and data already sent is not deleted.";
+"サポート" = "Support";
+"オープンソースライセンス" = "Open Source Licenses";
+"バージョン" = "Version";
+"キュー" = "Queue";
+"最近追加した順" = "Recently Added";
+
+/* 画面間の移動・操作の通知・キューと歌詞の補助 */
+"曲、アルバム、アーティスト" = "Songs, Albums, Artists";
+"最近再生" = "Recently Played";
+"よく聴く" = "Frequently Played";
+"最近追加" = "Recently Added";
+"最近追加した曲" = "Recently Added Songs";
+"ミックス" = "Mix";
+"ステーション" = "Station";
+"別のミックス" = "Another Mix";
+"ライブラリから自動生成" = "Generated from your library";
+"次に再生に追加" = "Playing Next";
+"最後に追加しました" = "Added to Queue";
+"アルバムを表示" = "Go to Album";
+"アーティストを表示" = "Go to Artist";
+"曲の情報" = "Song Info";
+"再生時間" = "Duration";
+"トラック番号" = "Track Number";
+"現在行へ戻る" = "Back to Current Line";
+"削除" = "Remove";
+"キューから削除" = "Remove from Queue";
+"音楽ライブラリにサインイン" = "Sign in to your music library";
+"入力を消去" = "Clear Text";
+"https:// は省略できます。" = "You can omit https://.";
+"接続先: %@" = "Connects to %@";
+"変更" = "Change";
+"パスワードを表示" = "Show Password";
+"パスワードを隠す" = "Hide Password";
+"Quick Connect でサインイン" = "Sign in with Quick Connect";
+"新しいコードを取得" = "Request New Code";
+"コードの有効期限が切れました" = "This code has expired";
+"タップしてコピー" = "Tap to Copy";
+"コードをコピーしました" = "Code copied";
+"暗号化されていない接続は iOS によって遮断されました。https:// のアドレス、.local のホスト名、またはローカル IP アドレスで接続してください。" = "iOS blocked the unencrypted connection. Use an https:// address, a .local hostname, or a local IP address.";
+"曲数が多いため、先頭の%lld曲だけを再生します。" = "There are too many songs, so only the first %lld will play.";
+"曲数が多いため、ランダムに選んだ%lld曲を再生します。" = "There are too many songs, so %lld randomly chosen songs will play.";
+"オーディオを開始できませんでした。通話やほかのアプリの再生を終了してから、もう一度お試しください。" = "Couldn’t start audio. End any call or playback in other apps, then try again.";
+"通信が途切れたため再生できませんでした。接続を確認して、もう一度お試しください。" = "Playback stopped because the connection was lost. Check your connection and try again.";
+"サーバーから曲を読み込めませんでした。曲が削除されていないか、サーバーの状態を確認してください。" = "Couldn’t load the song from the server. Check that the song still exists and the server is running.";
+"この曲の形式を再生できませんでした。設定で音質を変えて、もう一度お試しください。" = "This song’s format couldn’t be played. Change the audio quality in Settings and try again.";
+"再生を続けられませんでした。もう一度お試しください。" = "Playback couldn’t continue. Please try again.";
+
+/* ダウンロード（オフライン再生） */
+"ダウンロード" = "Download";
+"ダウンロードを一時停止" = "Pause Download";
+"ダウンロードを再開" = "Resume Download";
+"ダウンロードを再試行" = "Retry Download";
+"ダウンロードを削除" = "Remove Download";
+"ダウンロードをキャンセル" = "Cancel Download";
+"ダウンロードを削除しますか？" = "Remove Download?";
+"ダウンロードを開始しました" = "Download Started";
+"未ダウンロード" = "Not Downloaded";
+"待機中" = "Waiting";
+"ダウンロード中 %@" = "Downloading %@";
+"一時停止中" = "Paused";
+"ダウンロードに失敗" = "Download Failed";
+"ダウンロードした音楽はありません" = "No Downloaded Music";
+"表示" = "Show";
+"%lld曲をダウンロード中" = "Songs downloading: %lld";
+"サーバーでダウンロードが許可されていません。" = "The server doesn’t allow downloads.";
+"この端末で再生できる形式で受け取れませんでした。ダウンロードの音質を変えてお試しください。" = "The server didn’t send a format this device can play. Try a different download quality.";
+"空き容量が不足しているためダウンロードできませんでした。" = "The download failed because there isn’t enough storage.";
+"Wi-Fi に接続するとダウンロードを開始します。" = "Downloads will start when you’re connected to Wi-Fi.";
+"通信が途切れたためダウンロードできませんでした。" = "The download failed because the connection was lost.";
+"ダウンロードできませんでした。もう一度お試しください。" = "Couldn’t download. Please try again.";
+"ダウンロードを削除できませんでした。もう一度お試しください。" = "Couldn’t remove the download. Please try again.";
+
+/* プレイリストの作成と編集 */
+"プレイリストに追加…" = "Add to a Playlist…";
+"プレイリストに追加" = "Add to Playlist";
+"プレイリストに追加しました" = "Added to Playlist";
+"プレイリストに追加できませんでした" = "Couldn’t Add to Playlist";
+"プレイリスト名" = "Playlist Name";
+"プレイリスト名を変更" = "Rename Playlist";
+"作成" = "Create";
+"プレイリストを作成しました" = "Playlist Created";
+"プレイリストを作成できませんでした" = "Couldn’t Create Playlist";
+"完了" = "Done";
+"保存" = "Save";
+"プレイリストを削除" = "Delete Playlist";
+"このプレイリストを削除しますか？" = "Delete This Playlist?";
+"サーバーからも削除され、元に戻せません。" = "It will also be deleted from the server. This can’t be undone.";
+"プレイリストを削除しました" = "Playlist Deleted";
+"プレイリストを編集する権限がありません。" = "You don’t have permission to edit this playlist.";
+"プレイリストを更新できませんでした。もう一度お試しください。" = "Couldn’t update the playlist. Please try again.";
+
+/* ダウンロードの設定と保存容量 */
+"ダウンロード品質" = "Download Quality";
+"Wi-Fi接続時のみダウンロード" = "Download on Wi-Fi Only";
+"オリジナル" = "Original";
+"標準" = "Standard";
+"サーバーのファイルをそのまま保存" = "Saves the server file as is";
+"ストレージ" = "Storage";
+"ダウンロードした曲" = "Downloaded Songs";
+"すべてのダウンロードを削除" = "Remove All Downloads";
+"すべてのダウンロードを削除しますか？" = "Remove All Downloads?";
+"アートワークキャッシュ" = "Artwork Cache";
+"アートワークキャッシュを消去" = "Clear Artwork Cache";
+"通信キャッシュ" = "Network Cache";
+"通信キャッシュを消去" = "Clear Network Cache";
+"キャッシュの上限" = "Cache Limit";
+"キャッシュを消去しますか？" = "Clear Cache?";
+"ダウンロードした曲は残ります。" = "Downloaded songs are kept.";
+"消去" = "Clear";
+"合計" = "Total";
+"%@ としてのセッションを終了します。ダウンロードした曲もこの端末から削除されます。" = "This will end your session as %@. Downloaded songs will also be removed from this device.";
