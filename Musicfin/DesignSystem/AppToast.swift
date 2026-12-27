@@ -38,10 +38,6 @@ final class AppToastCenter {
         current = Toast(message: message, systemImage: systemImage, style: .success)
     }
 
-    func showError(_ message: String, systemImage: String = "exclamationmark.circle.fill") {
-        current = Toast(message: message, systemImage: systemImage, style: .error)
-    }
-
     func dismiss() {
         current = nil
     }

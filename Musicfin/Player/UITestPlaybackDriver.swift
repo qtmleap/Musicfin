@@ -24,7 +24,8 @@ final class UITestPlaybackDriver: PlaybackQueueDriver {
     var onTimeUpdate: ((UUID, TimeInterval) -> Void)?
     var onTimeControlStateChange: ((PlaybackTimeControlState) -> Void)?
 
-    private let duration: TimeInterval = 120
+    // 遅い CI VM で操作に数分かかっても再生中に意図せず曲送りされないよう、十分長い曲尺にしておく。
+    private let duration: TimeInterval = 3600
     private let session: URLSession = .shared
     private var entries: [Entry] = []
     private var currentHandle: UUID?

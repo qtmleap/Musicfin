@@ -39,7 +39,8 @@ nonisolated enum PlayerGestureMath {
     static let dismissDirectionSlop: CGFloat = 10
     /// 先頭判定の許容。`adjustedContentInset` は小数になり、弾みの戻りも残るので厳密な等号では取り落とす。
     static let topEpsilon: CGFloat = 0.5
-    /// 閉じると決める引きの割合と速さ。`.large` の sheet に合わせた操作上の決定値。
+    /// 閉じると決める引きの割合と速さ。`.large` の sheet に合わせた操作上の決定値で、
+    /// Apple Music の実測値ではない。実機で触ってから見直す。
     static let dismissProgress: CGFloat = 0.33
     static let dismissVelocity: CGFloat = 800
 

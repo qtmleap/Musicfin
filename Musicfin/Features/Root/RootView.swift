@@ -6,15 +6,10 @@ import UIKit
 struct RootView: View {
     enum RootTab: Hashable { case home, new, radio, library, search }
     /// iPad の外枠寸法。基準画像 `docs/app/iPad/home.webp`（2732 × 2048 px、2 倍）の実測を pt に直した値。
-    /// 板の左端 20 px・上端 65 px・下端 2017 px、角の半径 48 px、幅 539 px がそれぞれここに対応する。
+    /// 板の角の半径 48 px、幅 539 px がそれぞれここに対応する。
     enum PadShell {
         static let sidebarWidth: CGFloat = 269.5
-        static let sidebarLeading: CGFloat = 10
-        static let sidebarTop: CGFloat = 32
-        static let sidebarBottom: CGFloat = 10
         static let sidebarCornerRadius: CGFloat = 24
-        /// detail の左端は板の右端に接する。参照の黒い隙間 34.5 pt は detail 本文が持つ左右余白そのもの。
-        static let detailOrigin: CGFloat = sidebarLeading + sidebarWidth
         /// sidebar の行の高さ。参照の選択背景 473 × 88 px（236.5 × 44 pt）に合わせる。
         /// `List` 既定のままだと 52 pt になり、行を下るほど参照との差が積み上がる。
         static let sidebarRowHeight: CGFloat = 44

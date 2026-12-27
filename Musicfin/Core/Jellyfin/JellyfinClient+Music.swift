@@ -4,54 +4,6 @@ import os
 // MARK: - 認証
 
 nonisolated extension JellyfinClient {
-    private struct AuthenticateByNameBody: Encodable, Sendable {
-        var username: String
-        var pw: String
-
-        // Jellyfin は "Username" / "Pw" を要求する。
-        private enum CodingKeys: String, CodingKey {
-            case username = "Username"
-            case pw = "Pw"
-        }
-    }
-
-    private struct QuickConnectBody: Encodable, Sendable {
-        var secret: String
-
-        private enum CodingKeys: String, CodingKey {
-            case secret = "Secret"
-        }
-    }
-
-    func fetchPublicSystemInfo() async throws -> PublicSystemInfo {
-        try await get("/System/Info/Public")
-    }
-
-    func authenticate(username: String, password: String) async throws -> AuthenticationResult {
-        try await post(
-            "/Users/AuthenticateByName",
-            body: AuthenticateByNameBody(username: username, pw: password),
-            as: AuthenticationResult.self
-        )
-    }
-
-    func initiateQuickConnect() async throws -> QuickConnectResult {
-        // Jellyfin 10.9 以降は GET を受け付けず 405 を返す。
-        try await post("/QuickConnect/Initiate")
-    }
-
-    func pollQuickConnect(secret: String) async throws -> QuickConnectResult {
-        try await get("/QuickConnect/Connect", query: ["secret": secret])
-    }
-
-    func authenticateWithQuickConnect(secret: String) async throws -> AuthenticationResult {
-        try await post(
-            "/Users/AuthenticateWithQuickConnect",
-            body: QuickConnectBody(secret: secret),
-            as: AuthenticationResult.self
-        )
-    }
-
     /// サーバー側のトークンを無効にする。端末から消すだけでは、漏れたトークンが使え続けてしまう。
     func logout() async throws {
         try await post("/Sessions/Logout")

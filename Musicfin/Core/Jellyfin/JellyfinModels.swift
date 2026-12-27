@@ -106,35 +106,6 @@ nonisolated extension CrossTypeSearchPage {
     }
 }
 
-// MARK: - サーバー情報
-
-nonisolated struct PublicSystemInfo: Decodable, Sendable {
-    var serverName: String?
-    var version: String?
-    var id: String?
-    var startupWizardCompleted: Bool?
-}
-
-// MARK: - 認証
-
-nonisolated struct AuthenticationResult: Decodable, Sendable {
-    var user: UserDto?
-    var accessToken: String?
-    var serverId: String?
-}
-
-nonisolated struct UserDto: Decodable, Sendable, Identifiable {
-    var id: String
-    var name: String?
-    var primaryImageTag: String?
-}
-
-nonisolated struct QuickConnectResult: Decodable, Sendable {
-    var authenticated: Bool?
-    var secret: String?
-    var code: String?
-}
-
 // MARK: - アイテム
 
 nonisolated struct NameIdPair: Decodable, Sendable, Hashable, Identifiable {
