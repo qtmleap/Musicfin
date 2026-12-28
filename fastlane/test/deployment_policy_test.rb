@@ -120,7 +120,7 @@ def allowed_fixture(branch = "develop")
     lane: :beta,
     env: {
       "GITHUB_ACTIONS" => "true",
-      "RUNNER_ENVIRONMENT" => "self-hosted",
+      "RUNNER_ENVIRONMENT" => "github-hosted",
       "GITHUB_EVENT_NAME" => "push",
       "GITHUB_REPOSITORY" => "qtmleap/Musicfin",
       "GITHUB_REF" => "refs/heads/#{branch}",
@@ -154,7 +154,7 @@ end
 end
 
 cases = {
-  "hosted runner" => ->(f) { f[:env]["RUNNER_ENVIRONMENT"] = "github-hosted" },
+  "self-hosted runner" => ->(f) { f[:env]["RUNNER_ENVIRONMENT"] = "self-hosted" },
   "unknown runner" => ->(f) { f[:env]["RUNNER_ENVIRONMENT"] = nil },
   "local execution" => ->(f) { f[:env]["GITHUB_ACTIONS"] = nil },
   "manual dispatch" => ->(f) { f[:env]["GITHUB_EVENT_NAME"] = "workflow_dispatch" },

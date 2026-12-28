@@ -1,0 +1,31 @@
+name: Select Xcode
+description: >-
+  Writes DEVELOPER_DIR for the newest stable Xcode on the runner, preferring Xcode 27 and falling
+  back to whatever stable version is installed. The host-wide selection is never changed.
+runs:
+  using: composite
+  steps:
+    - name: Select the newest stable Xcode
+      shell: bash
+      run: |
+        set -euo pipefail
+        shopt -s nullglob nocasematch
+        candidates=()
+        for pattern in '/Applications/Xcode-27*.app' '/Applications/Xcode_27*.app' '/Applications/Xcode-*.app' '/Applications/Xcode_*.app' '/Applications/Xcode.app'; do
+          # shellcheck disable=SC2086 # the pattern is expanded on purpose
+          for app in $pattern; do
+            [[ -d "$app" ]] || continue
+            # Xcode_27.3.app のような名前が beta / RC への symlink のことがあるので、実体の名前で除外する。
+            resolved=$(cd "$app" && pwd -P)
+            if [[ "$resolved" != *beta* && "$resolved" != *candidate* ]]; then candidates+=("$app"); fi
+          done
+          if [[ "${#candidates[@]}" -gt 0 ]]; then break; fi
+        done
+        if [[ "${#candidates[@]}" -eq 0 ]]; then
+          echo "::error::No stable Xcode found under /Applications" >&2
+          exit 1
+        fi
+        xcode=$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1)
+        echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+        DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
+        DEVELOPER_DIR="$xcode/Contents/Developer" swift --version
