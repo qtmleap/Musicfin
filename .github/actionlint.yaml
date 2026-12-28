@@ -1,4 +1,4 @@
-# 実際に登録されている Docker 対応 runner のラベルだけを lint に認識させる。
+# actionlint 1.7.12 が知らない GitHub-hosted runner のラベルを認識させる。self-hosted runner は使わない。
 self-hosted-runner:
   labels:
-    - docker
+    - xcode-27

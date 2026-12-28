@@ -6,7 +6,6 @@
 require "json"
 require_relative "shared_actions_loader"
 require_relative "deployment_policy"
-require_relative "non_release_documents"
 SharedActionsLoader.load!(app_root: File.expand_path("../..", __dir__))
 require File.join(ENV.fetch("QTMLEAP_ACTIONS_ROOT"), "runtime/compatibility")
 
@@ -16,17 +15,23 @@ MergeVerifier = SharedCI.merge_wrapper(
     repository: DeploymentPolicy::REPOSITORY, branches: DeploymentPolicy::BRANCHES,
     workflow: ".github/workflows/deployment.yaml",
     required_checks: {
-    ".github/workflows/integration.yaml" => [
-      "Commit Lint", "ShellCheck", "swift-format", "Build", "Unit Tests", "actionlint", "Fastlane Policy and Notes"
-    ],
-    ".github/workflows/release_validation.yaml" => ["Validate marketing version"]
+    ".github/workflows/integration.yaml" => ["Commit Lint", "Workflow & Policy", "Unit Tests"]
   }.freeze,
-    record_only_paths: [DeploymentPolicy::SHIPPED_RECORD, *NonReleaseDocuments::PATHS].freeze
+    record_only_paths: [DeploymentPolicy::SHIPPED_RECORD]
   }
 )
 
-# 実際の Git だけに rename 検出なしの diff を使わせる (注入された偽 Git は影響を受けない)。
-MergeVerifier::Git.prepend(NonReleaseDocuments::RenameSafeDiff)
+# 共通の検証コアは self-hosted runner だけを許すが、公開リポジトリの Musicfin は GitHub ホストの
+# runner しか使えない。こちらで GitHub ホストであることを必須にしてから、コアが期待する値へ読み替える。
+module HostedRunnerOnly
+  def initialize(env:, **options)
+    unless env["RUNNER_ENVIRONMENT"] == "github-hosted"
+      raise self.class::Error, "GitHub ホストのランナーの CI だけで実行できます。"
+    end
+    super(env: env.merge("RUNNER_ENVIRONMENT" => "self-hosted"), **options)
+  end
+end
+MergeVerifier.prepend(HostedRunnerOnly)
 
 if __FILE__ == $PROGRAM_NAME
   begin

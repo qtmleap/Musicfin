@@ -99,7 +99,7 @@ extension CaptureScreensUITests {
             "デモサーバーの音声が再生されなかった")
         try captureReleaseScreen("04-now-playing")
 
-        let queueButton = app.buttons["nowplaying.mode.queue"]
+        let queueButton = app.buttons[configuration.label("次に再生", "Play Next")].firstMatch
         try tapReleaseElement(queueButton, message: "再生中画面のキューを開けなかった")
         let upcoming = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "queue.upcoming.")
@@ -176,7 +176,7 @@ extension CaptureScreensUITests {
     }
 
     @MainActor
-    func configureReleaseIPadFullScreen() throws {
+    private func configureReleaseIPadFullScreen() throws {
         // マルチタスクのウインドウ枠を提出画像へ含めないため、新規 iPad の全画面設定を揃える。
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         settings.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -222,12 +222,14 @@ extension CaptureScreensUITests {
 
     @MainActor
     private func signInToReleaseDemo(_ configuration: ReleaseCaptureConfiguration) throws {
-        let connect = app.buttons[configuration.label("接続", "Connect")]
+        let connect = app.buttons["jellyfin.login.continue"]
         // 保存済みセッションへ進むと別サーバーの内容を公開し得るので、新規ログインだけを許す。
         try requireReleaseState(
             connect.waitForExistence(timeout: 20),
             "指定言語の新規サーバー入力画面が必要: \(configuration.locale)\n\(app.debugDescription)")
-        let server = app.textFields.firstMatch
+        // 識別子は言語に依らないので、撮影する言語で起動できたことは文言で確かめる。
+        try requireReleaseState(connect.label == configuration.label("続ける", "Continue"), "指定した言語で表示されていない")
+        let server = app.textFields["jellyfin.login.server-url"]
         try requireReleaseState(server.waitForExistence(timeout: 5), "サーバーURLの入力欄が現れなかった")
         try requireReleaseState(enteredText(of: server).isEmpty, "新しいSimulatorの空のサーバー入力欄が必要")
         try tapReleaseElement(server, message: "サーバーURLを入力できなかった")
@@ -235,13 +237,13 @@ extension CaptureScreensUITests {
         server.typeText(configuration.serverURL)
         try tapReleaseElement(connect, message: "公式デモへの接続を開始できなかった")
 
-        let changeServer = app.buttons[configuration.label("サーバーを変更", "Change Server")]
+        let changeServer = app.buttons["jellyfin.login.change-server"]
         try requireReleaseState(changeServer.waitForExistence(timeout: 30), "公式デモへの接続が完了しなかった")
-        let username = app.textFields[configuration.label("ユーザー名", "Username")]
+        let username = app.textFields["jellyfin.login.username"]
         try tapReleaseElement(username, message: "ユーザー名の入力欄が現れなかった")
         dismissReleaseKeyboardTutorial()
         username.typeText("demo")
-        let signIn = app.buttons[configuration.label("ログイン", "Sign In")]
+        let signIn = app.buttons["jellyfin.login.sign-in"]
         try tapReleaseElement(signIn, scrollIfNeeded: true, message: "空パスワードでのログインを開始できなかった")
         let account = app.buttons[configuration.label("アカウント", "Account")].firstMatch
         try requireReleaseState(account.waitForExistence(timeout: 40), "公式デモへのログインが完了しなかった")
@@ -297,8 +299,7 @@ extension CaptureScreensUITests {
 
     @MainActor
     private func dismissReleaseKeyboardTutorial() {
-        let tutorial = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "Continue", "続ける"))
-            .firstMatch
+        let tutorial = app.keyboardTutorialButton
         if tutorial.waitForExistence(timeout: 1) { tutorial.tap() }
     }
 

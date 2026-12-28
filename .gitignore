@@ -16,6 +16,7 @@ xcuserdata/
 .swiftpm/
 Packages/
 Package.resolved
+# 依存の固定は再現ビルドに必要なので、プロジェクト内のこの 1 ファイルだけ追跡する。
 !Musicfin.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
 ## 署名情報・秘密情報
@@ -39,6 +40,12 @@ node_modules/
 
 ## macOS
 .DS_Store
+
+## 作業中に出るレポートと検証の出力。手元で読めば足りるので追跡しない
+/docs/reports/
+/docs/superpowers/
+*.xcresult
+/build-release.log
 
 ## Claude Code のローカル設定・worktree
 .claude/settings.local.json

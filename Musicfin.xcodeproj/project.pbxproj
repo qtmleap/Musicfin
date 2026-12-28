@@ -7,9 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		1A00000000000000000000F1 /* FirebaseCore in Frameworks */ = {isa = PBXBuildFile; productRef = 1A00000000000000000000F4 /* FirebaseCore */; };
-		1A00000000000000000000F2 /* FirebaseCrashlytics in Frameworks */ = {isa = PBXBuildFile; productRef = 1A00000000000000000000F5 /* FirebaseCrashlytics */; };
-		1A00000000000000000000F3 /* FirebaseAnalyticsCore in Frameworks */ = {isa = PBXBuildFile; productRef = 1A00000000000000000000F6 /* FirebaseAnalyticsCore */; };
+		BF3B152A04E0FF9C7C3556DA /* QuantumLeapUpdates in Frameworks */ = {isa = PBXBuildFile; productRef = FC253AB22113327258E247C0 /* QuantumLeapUpdates */; };
+		7A1F0C3E5B9D4E2A8C6F1B01 /* JellyfinSDK in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1F0C3E5B9D4E2A8C6F1B02 /* JellyfinSDK */; };
+		7A1F0C3E5B9D4E2A8C6F1B03 /* JellyfinSDKUI in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1F0C3E5B9D4E2A8C6F1B04 /* JellyfinSDKUI */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -28,9 +28,9 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				1A00000000000000000000F1 /* FirebaseCore in Frameworks */,
-				1A00000000000000000000F2 /* FirebaseCrashlytics in Frameworks */,
-				1A00000000000000000000F3 /* FirebaseAnalyticsCore in Frameworks */,
+				BF3B152A04E0FF9C7C3556DA /* QuantumLeapUpdates in Frameworks */,
+				7A1F0C3E5B9D4E2A8C6F1B01 /* JellyfinSDK in Frameworks */,
+				7A1F0C3E5B9D4E2A8C6F1B03 /* JellyfinSDKUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -91,9 +91,9 @@
 			);
 			name = Musicfin;
 			packageProductDependencies = (
-				1A00000000000000000000F4 /* FirebaseCore */,
-				1A00000000000000000000F5 /* FirebaseCrashlytics */,
-				1A00000000000000000000F6 /* FirebaseAnalyticsCore */,
+				FC253AB22113327258E247C0 /* QuantumLeapUpdates */,
+				7A1F0C3E5B9D4E2A8C6F1B02 /* JellyfinSDK */,
+				7A1F0C3E5B9D4E2A8C6F1B04 /* JellyfinSDKUI */,
 			);
 			productName = Musicfin;
 			productReference = 1A00000000000000000000A3 /* Musicfin.app */;
@@ -168,7 +168,8 @@
 			mainGroup = 1A00000000000000000000A4;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				1A00000000000000000000F7 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
+				1DCC22D3EDB93FBD467EEFAC /* XCRemoteSwiftPackageReference "QuantumLeap" */,
+				7A1F0C3E5B9D4E2A8C6F1B05 /* XCRemoteSwiftPackageReference "JellyfinSDK" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 1A00000000000000000000A5 /* Products */;
@@ -237,7 +238,7 @@
 					"DEBUG=1",
 					"$(inherited)",
 				);
-				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -268,7 +269,7 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				GCC_NO_COMMON_BLOCKS = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
@@ -301,8 +302,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
-				MUSICFIN_TELEMETRY_ENABLED = NO;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = jp.qleap.musicfin;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -330,8 +330,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
-				MUSICFIN_TELEMETRY_ENABLED = NO;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = jp.qleap.musicfin;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -348,8 +347,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				LM_SKIP_METADATA_EXTRACTION = YES;
-				MARKETING_VERSION = 0.1.0;
-				MUSICFIN_TELEMETRY_ENABLED = NO;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = jp.qleap.musicfinUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -368,8 +366,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				LM_SKIP_METADATA_EXTRACTION = YES;
-				MARKETING_VERSION = 0.1.0;
-				MUSICFIN_TELEMETRY_ENABLED = NO;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = jp.qleap.musicfinUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -412,35 +409,43 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
 /* Begin XCRemoteSwiftPackageReference section */
-		1A00000000000000000000F7 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */ = {
+		1DCC22D3EDB93FBD467EEFAC /* XCRemoteSwiftPackageReference "QuantumLeap" */ = {
 			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/firebase/firebase-ios-sdk.git";
+			repositoryURL = "https://github.com/qtmleap/QuantumLeap.git";
 			requirement = {
-				kind = exactVersion;
-				version = 13.0.1;
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.3.0;
+			};
+		};
+		7A1F0C3E5B9D4E2A8C6F1B05 /* XCRemoteSwiftPackageReference "JellyfinSDK" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/qtmleap/JellyfinSDK.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.2.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		1A00000000000000000000F4 /* FirebaseCore */ = {
+		FC253AB22113327258E247C0 /* QuantumLeapUpdates */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 1A00000000000000000000F7 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
-			productName = FirebaseCore;
+			package = 1DCC22D3EDB93FBD467EEFAC /* XCRemoteSwiftPackageReference "QuantumLeap" */;
+			productName = QuantumLeapUpdates;
 		};
-		1A00000000000000000000F5 /* FirebaseCrashlytics */ = {
+		7A1F0C3E5B9D4E2A8C6F1B02 /* JellyfinSDK */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 1A00000000000000000000F7 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
-			productName = FirebaseCrashlytics;
+			package = 7A1F0C3E5B9D4E2A8C6F1B05 /* XCRemoteSwiftPackageReference "JellyfinSDK" */;
+			productName = JellyfinSDK;
 		};
-		1A00000000000000000000F6 /* FirebaseAnalyticsCore */ = {
+		7A1F0C3E5B9D4E2A8C6F1B04 /* JellyfinSDKUI */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 1A00000000000000000000F7 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
-			productName = FirebaseAnalyticsCore;
+			package = 7A1F0C3E5B9D4E2A8C6F1B05 /* XCRemoteSwiftPackageReference "JellyfinSDK" */;
+			productName = JellyfinSDKUI;
 		};
 /* End XCSwiftPackageProductDependency section */
-
 	};
 	rootObject = 1A00000000000000000000A1 /* Project object */;
 }

@@ -23,8 +23,7 @@ BEFORE = "c" * 40
 HEAD = "b" * 40
 OTHER = "d" * 40
 INTEGRATION = ".github/workflows/integration.yaml"
-VALIDATION = ".github/workflows/release_validation.yaml"
-INTEGRATION_CHECKS = ["Commit Lint", "ShellCheck", "swift-format", "Build", "Unit Tests", "actionlint", "Fastlane Policy and Notes"].freeze
+INTEGRATION_CHECKS = ["Commit Lint", "Workflow & Policy", "Unit Tests"].freeze
 
 class FakeApi
   attr_reader :requests
@@ -81,11 +80,9 @@ end
 
 def scenario(branch: "develop")
   runs = [
-    run_record(path: INTEGRATION, id: 100, suite: 1000, number: 5),
-    run_record(path: VALIDATION, id: 101, suite: 1001, number: 3)
+    run_record(path: INTEGRATION, id: 100, suite: 1000, number: 5)
   ]
-  checks = INTEGRATION_CHECKS.each_with_index.map { |name, i| check_record(name, suite: 1000, id: 200 + i) } +
-    [check_record("Validate marketing version", suite: 1001, id: 300)]
+  checks = INTEGRATION_CHECKS.each_with_index.map { |name, i| check_record(name, suite: 1000, id: 200 + i) }
   pull = {
     "number" => 7, "merged" => true, "merge_commit_sha" => MERGE, "state" => "closed",
     "base" => { "ref" => branch, "repo" => { "full_name" => REPO } },
@@ -95,7 +92,7 @@ def scenario(branch: "develop")
     branch: branch, runs: runs, checks: checks, pull: pull, pulls: [{ "number" => 7 }], tip: MERGE,
     parents: "#{MERGE} #{BEFORE}\n", changed: "Musicfin/App/RootView.swift\0",
     env: {
-      "GITHUB_ACTIONS" => "true", "RUNNER_ENVIRONMENT" => "self-hosted", "GITHUB_EVENT_NAME" => "push",
+      "GITHUB_ACTIONS" => "true", "RUNNER_ENVIRONMENT" => "github-hosted", "GITHUB_EVENT_NAME" => "push",
       "GITHUB_REPOSITORY" => REPO, "GITHUB_REF" => "refs/heads/#{branch}",
       "GITHUB_WORKFLOW_REF" => "#{REPO}/.github/workflows/deployment.yaml@refs/heads/#{branch}",
       "GITHUB_RUN_ATTEMPT" => "1", "GITHUB_SHA" => MERGE
@@ -160,6 +157,8 @@ rejects("a pull_request event") { |s| s[:env]["GITHUB_EVENT_NAME"] = "pull_reque
 rejects("a manual dispatch") { |s| s[:env]["GITHUB_EVENT_NAME"] = "workflow_dispatch" }
 rejects("a tag ref") { |s| s[:env]["GITHUB_REF"] = "refs/tags/v1"; s[:event]["ref"] = "refs/tags/v1" }
 rejects("a feature branch") { |s| s[:env]["GITHUB_REF"] = "refs/heads/feature"; s[:event]["ref"] = "refs/heads/feature" }
+rejects("a self-hosted runner") { |s| s[:env]["RUNNER_ENVIRONMENT"] = "self-hosted" }
+rejects("an unknown runner") { |s| s[:env].delete("RUNNER_ENVIRONMENT") }
 rejects("a re-run") { |s| s[:env]["GITHUB_RUN_ATTEMPT"] = "2" }
 rejects("another repository") { |s| s[:env]["GITHUB_REPOSITORY"] = "other/Musicfin" }
 rejects("another workflow ref") { |s| s[:env]["GITHUB_WORKFLOW_REF"] = s[:env]["GITHUB_WORKFLOW_REF"].sub("deployment", "integration") }
@@ -223,7 +222,7 @@ check "a late PR index is retried a bounded number of times" do
 end
 
 # 必須チェックと信頼できる実行
-(INTEGRATION_CHECKS + ["Validate marketing version"]).each do |name|
+INTEGRATION_CHECKS.each do |name|
   rejects("a missing #{name} check", branches: ["develop"]) { |s| s[:checks].reject! { |c| c["name"] == name } }
   rejects("a failed #{name} check", branches: ["develop"]) { |s| s[:checks].find { |c| c["name"] == name }["conclusion"] = "failure" }
   rejects("a skipped #{name} check", branches: ["develop"]) { |s| s[:checks].find { |c| c["name"] == name }["conclusion"] = "skipped" }
@@ -231,7 +230,7 @@ end
 end
 rejects("a check from another app", branches: ["develop"]) { |s| s[:checks].each { |c| c["app"]["slug"] = "other-app" } }
 rejects("a same-named check from an untrusted suite", branches: ["develop"]) do |s|
-  s[:checks].find { |c| c["name"] == "Build" }["check_suite"]["id"] = 9999
+  s[:checks].find { |c| c["name"] == "Unit Tests" }["check_suite"]["id"] = 9999
 end
 rejects("a run for another workflow path", branches: ["develop"]) { |s| s[:runs][0]["path"] = ".github/workflows/evil.yaml" }
 rejects("a run from a workflow_dispatch event", branches: ["develop"]) { |s| s[:runs][0]["event"] = "workflow_dispatch" }
@@ -243,7 +242,7 @@ rejects("a pending latest run", branches: ["develop"]) { |s| s[:runs][0]["status
 check "a latest failed rerun supersedes an older success" do
   s = scenario
   s[:runs] << run_record(path: INTEGRATION, id: 110, suite: 1010, number: 6, conclusion: "failure")
-  s[:checks] << check_record("Build", suite: 1010, id: 400, conclusion: "failure")
+  s[:checks] << check_record("Unit Tests", suite: 1010, id: 400, conclusion: "failure")
   error = begin
     build(s).call
     nil
@@ -255,7 +254,7 @@ end
 check "a latest successful rerun supersedes an older failure" do
   s = scenario
   s[:runs] << run_record(path: INTEGRATION, id: 90, suite: 990, number: 4, conclusion: "failure")
-  s[:checks] << check_record("Build", suite: 990, id: 190, conclusion: "failure")
+  s[:checks] << check_record("Unit Tests", suite: 990, id: 190, conclusion: "failure")
   assert build(s).call[:sha] == MERGE
 end
 
@@ -275,14 +274,14 @@ check "a successful second attempt of the same run uses its latest check results
   s = scenario
   s[:runs][0]["run_attempt"] = 2
   assert build(s).call[:sha] == MERGE
-  s[:checks].find { |c| c["name"] == "Build" }["conclusion"] = "failure"
+  s[:checks].find { |c| c["name"] == "Unit Tests" }["conclusion"] = "failure"
   error = begin
     build(s).call
     nil
   rescue MergeVerifier::Error => e
     e
   end
-  assert error, "same-suite old success hid the second attempt's failed build"
+  assert error, "same-suite old success hid the second attempt's failed tests"
 end
 check "trusted workflow runs and checks on the second API page are accepted" do
   s = scenario

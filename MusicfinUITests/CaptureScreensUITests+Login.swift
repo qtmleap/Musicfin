@@ -59,7 +59,7 @@ extension CaptureScreensUITests {
 
         // 起動直後はセッション復元でホームかログイン画面のどちらかになる。
         let settings = element(.button, "アカウント")
-        let connect = element(.button, "接続")
+        let connect = app.buttons["jellyfin.login.continue"]
         XCTAssertTrue(
             waitForAny([settings, connect], timeout: 20),
             "起動後にホームもログイン画面も表示されなかった")
@@ -74,7 +74,7 @@ extension CaptureScreensUITests {
         enterServerURL()
         connect.tap()
 
-        let changeServer = element(.button, "サーバーを変更")
+        let changeServer = app.buttons["jellyfin.login.change-server"]
         XCTAssertTrue(changeServer.waitForExistence(timeout: 20), "認証ステップが表示されなかった")
         dismissKeyboard()
         settle()
@@ -85,7 +85,7 @@ extension CaptureScreensUITests {
 
         // 手順 1 で撮れなかった場合の保険。ログイン済みの状態で終える。
         XCTAssertTrue(settings.waitForExistence(timeout: 20), "ログイン後にホームが表示されなかった")
-        if !capturedNames.contains("settings") {
+        if !capturedNames.contains("account") {
             settings.tap()
             XCTAssertTrue(element(.staticText, "Jellyfin Account").waitForExistence(timeout: 10), "アカウント画面が表示されなかった")
             settle()
@@ -132,7 +132,7 @@ extension CaptureScreensUITests {
     /// URL 欄にデモサーバーを入れる。前回値が残っていればそのまま使う。
     @MainActor
     private func enterServerURL() {
-        let field = app.textFields.firstMatch
+        let field = app.textFields["jellyfin.login.server-url"]
         guard field.waitForExistence(timeout: 5) else {
             XCTFail("URL 入力欄が見つからなかった")
             return
@@ -160,7 +160,7 @@ extension CaptureScreensUITests {
     /// サーバー側で無効化されていてエラーになった場合も、その見た目を残す。
     @MainActor
     private func captureQuickConnect() {
-        let quickConnect = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Quick Connect'")).firstMatch
+        let quickConnect = app.buttons["jellyfin.login.quick-connect"]
         guard quickConnect.waitForExistence(timeout: 5) else {
             XCTFail("Quick Connect ボタンが見つからなかった")
             capture("login-quickconnect")
@@ -168,22 +168,22 @@ extension CaptureScreensUITests {
         }
         tapScrollingIntoView(quickConnect)
 
-        // コードが出れば「キャンセル」が現れる。失敗したときはエラー文が出るので、そちらも待ち終わりにする。
-        let cancel = element(.button, "キャンセル")
-        let errorText = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS 'エラー' OR label CONTAINS '失敗' OR label CONTAINS 'できません'")
-        ).firstMatch
-        _ = waitForAny([cancel, errorText], timeout: 15)
+        // 閉じるボタンは開始直後から出るので、待ち終わりの目印にするとコードを取得中の画面を撮ってしまう。
+        // 状態の表示は取得中と失敗で識別子が同じなので、失敗は再取得のボタンで見分ける。
+        let code = app.descendants(matching: .any).matching(identifier: "jellyfin.quickconnect.code").firstMatch
+        let retry = app.buttons["jellyfin.quickconnect.retry"]
+        XCTAssertTrue(waitForAny([code, retry], timeout: 15), "Quick Connect のコードもエラーも表示されなかった")
         settle()
         capture("login-quickconnect")
-        if cancel.exists {
-            cancel.tap()
+        let close = app.buttons["jellyfin.quickconnect.close"]
+        if close.exists {
+            close.tap()
         }
     }
 
     @MainActor
     private func signInWithPassword() {
-        let username = element(.textField, "ユーザー名")
+        let username = app.textFields["jellyfin.login.username"]
         guard username.waitForExistence(timeout: 5) else {
             XCTFail("ユーザー名の入力欄が見つからなかった")
             return
@@ -193,7 +193,7 @@ extension CaptureScreensUITests {
         username.typeText(self.username)
 
         if !password.isEmpty {
-            let passwordField = app.secureTextFields.firstMatch
+            let passwordField = app.secureTextFields["jellyfin.login.password"]
             guard passwordField.waitForExistence(timeout: 5) else {
                 XCTFail("パスワードの入力欄が見つからなかった")
                 return
@@ -202,7 +202,7 @@ extension CaptureScreensUITests {
             passwordField.typeText(password)
         }
 
-        let signIn = element(.button, "ログイン")
+        let signIn = app.buttons["jellyfin.login.sign-in"]
         guard signIn.waitForExistence(timeout: 5) else {
             XCTFail("ログインボタンが見つからなかった")
             return
@@ -214,7 +214,7 @@ extension CaptureScreensUITests {
     @MainActor
     func ensureSignedIn() {
         let settings = element(.button, "アカウント")
-        let connect = element(.button, "接続")
+        let connect = app.buttons["jellyfin.login.continue"]
         guard waitForAny([settings, connect], timeout: 20) else {
             XCTFail("起動後にホームもログイン画面も表示されなかった")
             return
@@ -223,7 +223,7 @@ extension CaptureScreensUITests {
 
         enterServerURL()
         connect.tap()
-        guard element(.button, "サーバーを変更").waitForExistence(timeout: 20) else {
+        guard app.buttons["jellyfin.login.change-server"].waitForExistence(timeout: 20) else {
             XCTFail("デモサーバーに接続できなかった")
             return
         }

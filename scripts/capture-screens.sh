@@ -62,7 +62,7 @@ fi
 cleanup_lock() { rm -rf -- "$lock"; }
 trap cleanup_lock EXIT
 
-# iOS 26 専用アプリなので、同名の古い Simulator が boot 済みでも選ばない。
+# 主設計ターゲットである iOS 26 の基準スクリーンショットを撮るため、同名の古い Simulator が boot 済みでも選ばない。
 udid="$(
     xcrun simctl list devices available -j |
         python3 -c '

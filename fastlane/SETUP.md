@@ -249,18 +249,17 @@ ruby fastlane/test/testflight_notes_test.rb
 
 ## CI（GitHub Actions）
 
-配信・検証はすべて self-hosted runner を使う。
-macOS ジョブは `[self-hosted, macOS, ARM64, macos-26]` で Mac Studio のオンデマンド VM
-（macOS 26 / Xcode 26.5）へ、Linux ジョブは `[self-hosted, Linux, X64, ubuntu-latest, docker]`
-で既存の RTX runner へ送る。配信 lane も `RUNNER_ENVIRONMENT=self-hosted` を検証する。
-VM の Ruby 3.4.10 と Bundler 4.0.16 を使い、Gem はジョブの一時ディレクトリへ置く。
-Linux の Fastlane helper テストは `ruby:3.3-bookworm` コンテナで実行する。`verify` ジョブは固定した Ruby 3.4.10 イメージを使う。
+Musicfin は公開リポジトリなので、CI はすべて GitHub ホストの runner を使う（Linux は `ubuntu-latest`、macOS は `xcode-27`）。
+self-hosted runner は公開リポジトリから使えないうえ、fork の PR のコードを手元の機械で動かさないためにも追加しない。
+配信の `verify` と lane は `RUNNER_ENVIRONMENT=github-hosted` を検証する。
+Xcode は `.github/actions/select-xcode` が最新の安定版を `DEVELOPER_DIR` で選ぶ。`xcode-27` では Xcode 27 になり、
+beta と Release Candidate は実体の名前で除外する。
+配信ジョブは `ruby/setup-ruby` の Ruby 3.4.10 と、`Gemfile.lock` の Bundler を使う。
+Linux の Fastlane helper テストと `verify` ジョブは、固定した Ruby 3.4.10 イメージで実行する。
 
-Mac Studio runner group は、既存 private リポジトリと Musicfin を selected に登録し、
-公開リポジトリは Musicfin だけを許可する。新しい private リポジトリを利用する際も追加登録が必要。
-外部 contributor の fork PR は GitHub 側で毎回承認を必須にする。ワークフローの条件でも fork を除外するが、
-PR で条件自体を変更できるため、`.github/` や `scripts/` を変更する外部 PR の実行は承認しない。
-fork PR の検証は、変更内容を確認して同じリポジトリのブランチへ取り込んだ後に行う。
+ワークフローは `integration.yaml` と `deployment.yaml` の 2 本だけにする。fork の PR では秘密の要らない
+`Commit Lint` と `Workflow & Policy` だけを実行し、非公開パッケージが必要な `Unit Tests` は実行しない。
+UI スモークテストと Release ビルドは、`Integration` の手動実行（`workflow_dispatch`）でだけ走る。
 
 `.github/workflows/deployment.yaml` は `develop` または `master` への push で起動する。
 Environment の deployment branch rule は PR の merge ref を拒否するため、`pull_request` の `closed` は使わない。
@@ -279,7 +278,7 @@ first parent が push の `before` と一致することを確認する。検証
 タグ、直接 push、手動 dispatch、ローカル実行は配信経路にならない。
 `release` による App Store バイナリ配信も無効。
 `fastlane/lib/deployment_policy.rb` が同じ条件を検証するため、lane だけを呼んでも回避できない。
-配信ガードと既存 helper の検証は Integration CI が `fastlane/test/*_test.rb` を実行する。
+配信ガードと既存 helper の検証は Integration CI の `Workflow & Policy` が `fastlane/test/*_test.rb` を実行する。
 
 ビルド番号の採番とアップロードは全 PR で同じ concurrency group を使い、重ならないようにする。
 配信のビルド・アップロード中は、記録だけの PR も含めて別の PR をマージしない。
@@ -332,19 +331,19 @@ SSH 鍵と PAT の Secret は使わない。lane は `https://github.com/qtmleap
 アーカイブ中は ASC・署名リポジトリ・GitHub の資格情報を環境から外し、終了時（例外でも）に元へ戻す。
 
 配信ガードを通過した後だけ `setup_ci` が CI 専用の一時 keychain を用意する。
-ジョブごとに VM を破棄するため、親 Mac のログイン認証や keychain は引き継がない。
+GitHub ホストの runner はジョブごとに破棄されるため、認証や keychain は次のジョブへ引き継がれない。
 署名リポジトリの App token も `testflight` Environment の Secret から発行する。
 署名リポジトリの match は常に `readonly: true` のまま使用する。
 
 ## 審査に出す前に必要なもの
 
-ローカルの `release` lane は無効。App Store の準備では、`develop` / `master` への PR マージ後の
-Deployment CI がアップロードしたビルドを App Store Connect で選択し、以下を揃える。
+App Store 配信は現在無効。将来 CI の配信方針を変更して審査提出を扱う場合は、
+App Store Connect 側で以下を埋める必要がある。
 
 - 輸出コンプライアンス（`ITSAppUsesNonExemptEncryption = false` を Info.plist に入れてある）
 - 年齢制限
-- プライバシーポリシー URL（`https://qleap.jp/term/privacy_policy`。`fastlane/metadata/*/privacy_url.txt` に設定済み）
-- サポート URL（`https://qleap.jp/support`。`fastlane/metadata/*/support_url.txt` に設定済み）
+- プライバシーポリシー URL（`fastlane/metadata/*/privacy_url.txt` は空。決まったら埋めて `upload_metadata`）
+- サポート URL（同上 `support_url.txt`）
 - スクリーンショット（`upload_screenshots` で別送）
 
 ## 設計メモ
@@ -363,40 +362,3 @@ xcargs で渡し、生成される Info.plist に反映させる方式にして�
 **lane 内の `match` は常に `readonly: true`。**
 証明書の再発行は他アプリの署名を巻き添えに壊すため、lane からは起きないようにしてある。
 書き込みは `setup_profiles` だけ。
-
-**Crashlytics の dSYM は beta lane が TestFlight の前に同期アップロードする。**
-`build_for_appstore(telemetry: true)` は beta だけが指定し、`MUSICFIN_TELEMETRY_ENABLED=YES` を渡す。
-アーカイブ後、`lib/crashlytics_symbols.rb` が Firebase app ID・bundle ID・バイナリと dSYM の UUID を
-検証してから `.build/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/upload-symbols` を直接実行する。
-どれか一つでも食い違うか uploader が失敗すれば lane は TestFlight に進まず失敗する。
-ローカルや手動 lane からのアップロードは無い。
-
-### Firebase の収集内容と公開前の確認
-
-配信 CI の `beta` で作った Release でも、利用者が「利用状況と不具合情報を共有」を許可するまで
-Firebase を起動しない。新規インストールとビルド 68 からの更新では初期状態を OFF にする。
-ログイン前のプライバシー画面とアカウント設定から選択を変更でき、拒否しても再生機能を制限しない。
-撤回時は Analytics の収集を無効にする。Crashlytics の停止は次回起動から反映され、
-送信中の報告は完了する場合があり、送信済みデータの削除は行わない。
-通常の Debug、UI テスト、ローカル Release は保存済みの同意にかかわらず収集しない。
-`FirebaseAnalyticsCore` を使い、IDFA 関連の製品をリンクしない。
-IDFV、広告目的の保存・利用・パーソナライズも無効にする。
-独自イベント、Jellyfin のユーザー ID、サーバー URL、トークン、曲名、`NSError.userInfo` を追加しない。
-SDK の標準レポートはアプリのインスタンス ID、セッション、端末・OS 情報、クラッシュ時の状態を含むため、
-完全な匿名収集とは扱わない。
-
-Google Analytics は IP アドレスから概略の地域を導く。アプリの `PrivacyInfo.xcprivacy` には
-インスタンス識別子、利用状況、概略位置、クラッシュ、パフォーマンス・その他の診断を記載する。
-インスタンス・セッションに結び付く項目は linked とし、tracking は行わない。
-SDK 自体の privacy manifest もアーカイブに含まれる。公開前に Xcode の privacy report と
-[Firebase のデータ収集説明](https://firebase.google.com/docs/ios/app-store-data-collection)、
-[Analytics の説明](https://support.google.com/analytics/answer/10285841)を照合する。
-
-収集が任意でも App Store Connect の「データ収集なし」は実態と一致しない。
-上記カテゴリを申告し、SDK の合算に合わせて「その他の診断データ」に分析の目的も含める。
-提出前に申告と公開プライバシーポリシー `https://qleap.jp/term/privacy_policy` を更新し、
-アプリ内の説明、配信ビルドの設定、実際に公開された回答を照合する。
-Firebase Console の `musicfin` プロジェクトで Analytics の連携と Crashlytics を確認し、
-最初の配信後にイベント受信・クラッシュのシンボル解決を確認する。
-`GoogleService-Info.plist` の `IS_ANALYTICS_ENABLED` は SDK が読まない項目であり、
-この値だけで連携や受信の成否を判定しない。

@@ -67,7 +67,7 @@ extension CaptureScreensUITests {
         continueAfterFailure = false
         launchApp()
         ensureSignedIn()
-        selectTab("Mixes")
+        selectTab("Radio")
         assertObservedItems(prefix: "radio.track.", exceeds: 30)
     }
 

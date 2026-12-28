@@ -86,9 +86,9 @@ final class CaptureScreensUITests: XCTestCase {
     @MainActor
     func element(_ type: XCUIElement.ElementType, _ japanese: String) -> XCUIElement {
         let english: [String: String] = [
-            "アカウント": "Account", "接続": "Connect", "サーバーを変更": "Change Server",
-            "閉じる": "Close", "ログアウト": "Sign Out", "キャンセル": "Cancel",
-            "ユーザー名": "Username", "ログイン": "Sign In", "最近追加したアルバム": "Recently Added Albums",
+            "アカウント": "Account",
+            "閉じる": "Close", "ログアウト": "Sign Out",
+            "最近追加したアルバム": "Recently Added Albums",
             "ライブラリ": "Library", "アルバム": "Albums", "アーティスト": "Artists", "プレイリスト": "Playlists",
             "ジャンル": "Genres", "曲": "Songs", "お気に入りの曲": "Favorite Songs", "再生": "Play", "歌詞": "Lyrics",
             "すべてのアルバムを確認中…": "Loading all albums…", "一時停止": "Pause", "次に再生": "Play Next",
@@ -121,9 +121,7 @@ final class CaptureScreensUITests: XCTestCase {
     }
 
     @MainActor
-    func launchApp(
-        capturePlayer: Bool = false, contentSizeCategoryOverride: String? = nil, checksReferenceSize: Bool = true
-    ) {
+    func launchApp(capturePlayer: Bool = false, contentSizeCategoryOverride: String? = nil) {
         // 前の method の Simulator 状態に依存せず、毎回 portrait から実際の横向き遷移を起こす。
         if isIPadCapture {
             XCUIDevice.shared.orientation = .portrait
@@ -142,13 +140,13 @@ final class CaptureScreensUITests: XCTestCase {
         }
         app.launch()
         if isIPadCapture {
-            ensureIPadLandscape(checksReferenceSize: checksReferenceSize)
+            ensureIPadLandscape()
         }
     }
 
     /// orientation の設定値ではなく app window の実寸を待ち、Air 系で遷移が遅れても縦画面を撮らない。
     @MainActor
-    private func ensureIPadLandscape(checksReferenceSize: Bool = true) {
+    private func ensureIPadLandscape() {
         let window = app.windows.firstMatch
         guard window.waitForExistence(timeout: 10) else {
             XCTFail("iPad の app window が表示されなかった（orientation: \(XCUIDevice.shared.orientation.rawValue)）")
@@ -164,11 +162,9 @@ final class CaptureScreensUITests: XCTestCase {
             // 回転イベントは app が前面のまま発火させる。設定直後の activate は scene を
             // portrait geometry で再アクティブ化し、Air 系では要求を打ち消してしまう。
             if waitForWindow(window, landscape: true, timeout: 10) {
-                if checksReferenceSize {
-                    let image = XCUIScreen.main.screenshot().image
-                    XCTAssertEqual(image.size.width * image.scale, 2732, "iPad 撮影開始前の幅が参照と異なる")
-                    XCTAssertEqual(image.size.height * image.scale, 2048, "iPad 撮影開始前の高さが参照と異なる")
-                }
+                let image = XCUIScreen.main.screenshot().image
+                XCTAssertEqual(image.size.width * image.scale, 2732, "iPad 撮影開始前の幅が参照と異なる")
+                XCTAssertEqual(image.size.height * image.scale, 2048, "iPad 撮影開始前の高さが参照と異なる")
                 return
             }
         }
