@@ -12,7 +12,6 @@ require "tmpdir"
 require_relative "lib/testflight_notes"
 require_relative "lib/tester_notification"
 require_relative "lib/deployment_policy"
-require_relative "lib/altool_upload_result"
 
 opt_out_usage
 
@@ -275,9 +274,6 @@ lane :beta do
 
   build_for_appstore(api_key: api_key, build_number: build)
   verify_deployment_target(shipped_sha)
-
-  # 成功したアップロードを失敗と数えると、下の配信の記録まで届かない。
-  AltoolUploadResult.install!(FastlaneCore::AltoolTransporterExecutor) if defined?(FastlaneCore::AltoolTransporterExecutor)
 
   # localized_build_info は ASC の処理が終わらないと書き込めないので、ここだけ待つ。
   # skip_submission は維持したままなので、外部テスターへの配信は始まらない。
