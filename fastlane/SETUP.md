@@ -296,7 +296,8 @@ hosted の `xcode-27` が約 15 分見つからないと、GitHub はジョブ�
   `The job was not acquired by Runner of type hosted even after multiple attempts` の 4 つがそろうものだけを数える。
   本物の失敗や人によるキャンセルが 1 つでもあれば再実行しない。
 - 10 回目より前の試行で、その後に別の試行が始まっていない。
-- 同じブランチに新しい run が無い。PR なら、開いていて head が同じである。push なら、待機中の別の run も無い。
+- 新しい run が無い。`develop` と `master` は同じ TestFlight アプリへ配信するので、`Deployment` は全ブランチの新しい
+  run を状態に関係なく数える。`Integration` は同じブランチだけを見る。PR なら、開いていて head が同じである。push なら、待機中の別の run も無い。
   一覧は `total_count` と件数が一致するまで読み、そろわなければ再実行しない。
 
 API の失敗や不明な応答では再実行せず、`Retry` の run を失敗にして見えるようにする。理由は run の概要に残る。
@@ -304,7 +305,7 @@ API の失敗や不明な応答では再実行せず、`Retry` の run を失敗
 取り消さないことは concurrency group で守る。
 
 - `Deployment` は `queue: max` で、待機中の run を取り消さずに並べる（GitHub の上限は 100 件）。並ぶ順番は
-  保証されない。古い版が新しい版の後になっても、下の確認が配信を拒否する。
+  保証されない。再実行が新しい配信の後になったときは、下の確認が配信を拒否する。
 - `Integration` の再実行は run ごとの別の group に入り、新しい PR の run を取り消さない。代わりに、後から
   push しても再実行中の古い run は自動では止まらず、終わるまで Mac を使う。初回どうしの取り消しは従来どおり。
 
@@ -314,10 +315,11 @@ API の失敗や不明な応答では再実行せず、`Retry` の run を失敗
 
 配信の再実行は、`retry.yaml` を信用せずに `fastlane/lib/deployment_policy.rb` が独自に確かめる。
 `deploy` の最初（gem の導入と資格情報より前）、lane の開始時、アップロード直前の 3 回、GitHub の API から
-以前の全試行を読み、`Deploy to TestFlight` がどれも上の 4 条件を満たすこと、同じブランチに新しい Deployment が
+以前の全試行を読み、`Deploy to TestFlight` がどれも上の 4 条件を満たすこと、どのブランチにも新しい Deployment が
 無いことを確認する。各試行のジョブは `run_attempt` がその試行の番号と一致し、試行ごとに別の ID でなければならない。
 別の試行の記録が返ったときや、run の一覧が欠けているときは拒否する。GitHub の一覧が件数ごと古い場合は
-見分けられないので、アップロード直前に `git ls-remote` でブランチの先端も確かめる。確認結果は環境変数・output・ファイルで渡さないので、値を書き込んで回避することはできない。
+見分けられないので、アップロード直前に `git ls-remote` でブランチの先端も確かめる。先端の確認は自分のブランチだけが対象である。
+初回の配信はこの確認を通らないので、`develop` と `master` の初回どうしの順番は保証しない。確認結果は環境変数・output・ファイルで渡さないので、値を書き込んで回避することはできない。
 信頼するのは、runner が設定する run の番号と SHA、GitHub API の記録、lock の digest と一致した共通コードだけである。
 API を読めないときや、以前の試行が Mac を得ていたときは、これまでどおり拒否する。
 

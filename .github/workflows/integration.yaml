@@ -86,7 +86,7 @@ jobs:
             ruby -c "$file"
           done
       - name: Test deployment policy and TestFlight helpers
-        uses: qtmleap/actions/actions/ruby-check@69c8bf42283dcdce3640a291d14831fad192de98
+        uses: qtmleap/actions/actions/ruby-check@3b094862513119505d86848c4442cd1e5d2276dc
         with:
           command: 'for test in fastlane/test/*_test.rb; do ruby "$test"; done'
       # 公開済みの版と同じか古い MARKETING_VERSION を、マージ前に止める。

@@ -4,6 +4,7 @@ require "minitest/autorun"
 require "json"
 require "open3"
 require "rbconfig"
+require "uri"
 require_relative "../lib/deployment_policy"
 
 class RerunPolicyTest < Minitest::Test
@@ -55,8 +56,12 @@ class RerunPolicyTest < Minitest::Test
       deploy = { id: attempt * 10 + 1, name: DeploymentPolicy::DEPLOY_JOB, labels: ["xcode-27"] }.merge(@deploys.fetch(attempt))
       { total_count: 2, jobs: [verify, deploy].map { |job| { run_id: RUN, run_attempt: attempt, status: "completed" }.merge(job) } }
     when %r{/check-runs/\d+/annotations\?} then @notes.map { |message| { message: message } }
-    when %r{/workflows/9/runs\?branch=develop&event=push&}
-      { total_count: @newer.length + 1 + @hidden_runs, workflow_runs: @newer + [@run] }
+    when %r{/workflows/9/runs\?}
+      # GitHub と同じく、要求にある絞り込みだけを適用する。
+      query = URI.decode_www_form(path.split("?", 2).last).to_h
+      runs = @newer.map { |run| { head_branch: "develop", event: "push" }.merge(run) } + [@run]
+      runs = runs.select { |run| [nil, run[:head_branch]].include?(query["branch"]) && [nil, run[:event]].include?(query["event"]) }
+      { total_count: runs.length + @hidden_runs, workflow_runs: runs }
     when %r{/actions/runs/#{RUN}\z} then @run
     else raise "Unexpected API request: #{path}"
     end
@@ -137,6 +142,12 @@ class RerunPolicyTest < Minitest::Test
   # 待ち行列で新しい配信の後ろに並んだ古い再実行は、新しい版の後から配信しない。
   def test_older_rerun_after_a_newer_deployment_finished_is_denied
     @newer = [{ id: 501, run_number: 36, status: "completed", conclusion: "success" }]
+    assert_denied(/newer run/)
+  end
+
+  # develop の #35 が Mac を得られず、master の #36 が同じ TestFlight アプリへ配信した後の再実行。
+  def test_develop_rerun_after_a_newer_master_deployment_is_denied
+    @newer = [{ id: 501, run_number: 36, head_branch: "master", status: "completed", conclusion: "success" }]
     assert_denied(/newer run/)
   end
 

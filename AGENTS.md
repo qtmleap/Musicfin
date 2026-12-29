@@ -78,7 +78,7 @@ merge SHA and checks the live PR base branch tip before building and uploading;
 obsolete merges and dirty checkouts fail. Rebase merges with a record-only
 final commit are conservatively rejected. A rerun may upload only when GitHub's
 records prove that the deploy job of every earlier attempt never got a Mac and no
-newer Deployment run exists for the branch. If any attempt started, reruns are
+newer Deployment run exists on either branch. If any attempt started, reruns are
 refused. Use "Re-run failed jobs", never "Re-run all jobs", which skips `verify`.
 Do not merge another PR, including a record-only PR, while Deployment CI is
 building or uploading. Wait for the entire deployment run to finish.

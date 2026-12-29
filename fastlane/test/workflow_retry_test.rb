@@ -18,7 +18,7 @@ raise "retry must not check out or run code" unless job["steps"].size == 1 && jo
 raise "retry inputs changed" unless job["steps"].first["with"] == {
   "github-token" => "${{ github.token }}", "run-id" => "${{ github.event.workflow_run.id }}",
   "run-attempt" => "${{ github.event.workflow_run.run_attempt }}",
-  "workflows" => ".github/workflows/integration.yaml #{DeploymentPolicy::WORKFLOW}", "runner-label" => DeploymentPolicy::RUNNER_LABEL
+  "workflows" => ".github/workflows/integration.yaml #{DeploymentPolicy::WORKFLOW}", "per-branch-workflows" => ".github/workflows/integration.yaml", "runner-label" => DeploymentPolicy::RUNNER_LABEL
 }
 raise "retry must not read secrets" if File.read(File.join(workflows, "retry.yaml")).include?("secrets.")
 
