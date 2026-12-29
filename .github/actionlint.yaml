@@ -2,3 +2,9 @@
 self-hosted-runner:
   labels:
     - xcode-27
+
+# `concurrency.queue` は GitHub の正式な設定だが、最新の actionlint 1.7.12 はまだ知らない。この 1 件だけを除く。
+paths:
+  .github/workflows/deployment.yaml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\. '
