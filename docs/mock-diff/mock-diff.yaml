@@ -37,21 +37,6 @@ screens:
           type: png
           path: actual/iPhone/home.png
 
-  - id: apple-account-sheet
-    name: "Apple Account"
-    category: "Account"
-    devices:
-      - id: iPhone
-        name: iPhone
-        viewport:
-          width: 393
-          height: 852
-          deviceScaleFactor: 3
-        versions:
-          apple-music:
-            type: png
-            path: designs/iPhone/apple-account-sheet.png
-
   - id: music-account-sheet
     name: "Music Account"
     category: "Account"

@@ -8,7 +8,15 @@ nonisolated extension Int64 {
 }
 
 nonisolated extension TimeInterval {
-    var ticks: Int64 { Int64(self * TimeInterval(ticksPerSecond)) }
+    /// 再生位置は再生側の都合で NaN や無限大になり得る。整数への変換はそこで落ちるので、範囲に収めてから変換する。
+    var ticks: Int64 {
+        guard !isNaN, self > 0 else { return 0 }
+        guard isFinite else { return .max }
+        let scaled = self * TimeInterval(ticksPerSecond)
+        // Double(Int64.max) は 2^63 で Int64.max より大きいため、厳密に未満のときだけ変換する。
+        guard scaled.isFinite, scaled < TimeInterval(Int64.max) else { return .max }
+        return Int64(scaled)
+    }
 }
 
 // MARK: - 共通レスポンス
@@ -17,22 +25,42 @@ nonisolated struct QueryResult<Element: Decodable & Sendable>: Decodable, Sendab
     var items: [Element]
     var totalRecordCount: Int
     var startIndex: Int
+    /// 一覧の終わりまで受け取れたと確かめられたか。確かめられない一覧をもとに、位置や行で指す編集を送らせない。
+    var isComplete: Bool
 
     private enum CodingKeys: String, CodingKey {
         case items, totalRecordCount, startIndex
     }
 
-    init(items: [Element], totalRecordCount: Int, startIndex: Int) {
+    /// - Parameter isComplete: 省くと件数の申告から判定する。
+    init(items: [Element], totalRecordCount: Int, startIndex: Int, isComplete: Bool? = nil) {
         self.items = items
         self.totalRecordCount = totalRecordCount
         self.startIndex = startIndex
+        self.isComplete =
+            isComplete
+            ?? Self.defaultIsComplete(
+                startIndex: startIndex, itemCount: items.count, totalRecordCount: totalRecordCount)
     }
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         items = try container.decodeIfPresent([Element].self, forKey: .items) ?? []
-        totalRecordCount = try container.decodeIfPresent(Int.self, forKey: .totalRecordCount) ?? items.count
+        let decodedTotal = try container.decodeIfPresent(Int.self, forKey: .totalRecordCount)
+        totalRecordCount = decodedTotal ?? items.count
         startIndex = try container.decodeIfPresent(Int.self, forKey: .startIndex) ?? 0
+        // 合計の申告が無い、または壊れているなら、受け取った件数で代えても全件の証拠にはならない。
+        isComplete =
+            decodedTotal != nil
+            && Self.defaultIsComplete(
+                startIndex: startIndex, itemCount: items.count, totalRecordCount: totalRecordCount)
+    }
+
+    /// 位置も件数もサーバーの申告なので、極端な値の足し算で落とさない。
+    static func defaultIsComplete(startIndex: Int, itemCount: Int, totalRecordCount: Int) -> Bool {
+        guard startIndex >= 0, totalRecordCount >= 0 else { return false }
+        let (endIndex, overflow) = startIndex.addingReportingOverflow(itemCount)
+        return !overflow && endIndex >= totalRecordCount
     }
 }
 
@@ -171,7 +199,12 @@ nonisolated struct MediaItem: Codable, Sendable, Identifiable, Hashable {
         return albumArtist
     }
 
-    var duration: TimeInterval? { runTimeTicks.map(\.secondsFromTicks) }
+    /// 解析できていない曲をサーバーは 0 や負の長さで返すことがある。長さ不明として扱い、再生側の実測に譲る。
+    var duration: TimeInterval? {
+        guard let runTimeTicks, runTimeTicks > 0 else { return nil }
+        let seconds = runTimeTicks.secondsFromTicks
+        return seconds.isFinite && seconds > 0 ? seconds : nil
+    }
     var isFavorite: Bool { userData?.isFavorite ?? false }
 
     /// アートワーク取得に使う (itemId, tag) の組。トラックは自身のタグが無ければアルバムのものを使う。
@@ -232,6 +265,9 @@ nonisolated struct LyricLine: Codable, Sendable, Hashable, Identifiable {
     var text: String
 
     var id: String { "\(start ?? -1)-\(text)" }
-    /// 同期歌詞なら開始秒。プレーンテキスト歌詞なら nil。
-    var startSeconds: TimeInterval? { start.map(\.secondsFromTicks) }
+    /// 同期歌詞なら開始秒。プレーンテキスト歌詞なら nil。負の開始は時刻として意味を持たないので、同じく nil にする。
+    var startSeconds: TimeInterval? {
+        guard let start, start >= 0 else { return nil }
+        return start.secondsFromTicks
+    }
 }

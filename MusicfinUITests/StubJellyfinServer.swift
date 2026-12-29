@@ -56,6 +56,9 @@ nonisolated final class StubJellyfinServer: Sendable {
         var playlists: [StubPlaylist] = []
         /// 編集を 403 で断るプレイリスト。
         var readOnlyPlaylistIDs: Set<String> = []
+        /// いま通用するトークン。ログインではこれを渡し、認証の要る要求はこれと照らし合わせる。
+        var activeToken = "stub-token"
+        var isEmptyLibrary = false
     }
 
     struct Request {
@@ -153,6 +156,19 @@ nonisolated final class StubJellyfinServer: Sendable {
     var quickConnectCode: String? {
         let attempts = state.withLock { $0.quickConnectAttempts }
         return attempts > 0 ? Self.quickConnectCode(attempt: attempts) : nil
+    }
+
+    /// 曲を 1 つも入れていない、立てたばかりのサーバーを模す。
+    var isEmptyLibrary: Bool {
+        get { state.withLock { $0.isEmptyLibrary } }
+        set { state.withLock { $0.isEmptyLibrary = newValue } }
+    }
+
+    var activeToken: String { state.withLock { $0.activeToken } }
+
+    /// 配ったトークンを使用中に失効させる。古い値が再び通らないよう、毎回違う値へ替える。
+    func expireCurrentToken() {
+        state.withLock { $0.activeToken = "stub-token-\(UUID().uuidString)" }
     }
 
     var requests: [RequestRecord] { state.withLock { $0.requests } }

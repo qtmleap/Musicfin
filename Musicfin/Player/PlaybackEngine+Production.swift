@@ -51,16 +51,27 @@ extension PlaybackEngine {
 final class SystemNetworkPathMonitor: NetworkPathMonitoring {
     var onCellularChange: ((Bool) -> Void)?
     var onConnectivityChange: ((_ isConnected: Bool) -> Void)?
+    /// 後からつないだ受け手にも、次の経路の変化を待たずに今の状態を届ける。
+    var onExpensiveChange: ((Bool) -> Void)? {
+        didSet { onExpensiveChange?(isExpensive) }
+    }
 
     private let monitor = NWPathMonitor()
+    private var isExpensive = false
 
     func start() {
         monitor.pathUpdateHandler = { [weak self] path in
             let isConnected = path.status == .satisfied
             let isCellular = path.usesInterfaceType(.cellular)
+            let isExpensive = path.isExpensive
             Task { @MainActor [weak self] in
                 // 圏外では回線の種別を持たない。Wi-Fi に変わったと誤解して、先読み済みの曲を捨てさせない。
-                if isConnected { self?.onCellularChange?(isCellular) }
+                if isConnected {
+                    self?.isExpensive = isExpensive
+                    // テザリングへ移るとき、セルラーでないという知らせだけで一瞬でもダウンロードが再開しないよう先に伝える。
+                    self?.onExpensiveChange?(isExpensive)
+                    self?.onCellularChange?(isCellular)
+                }
                 self?.onConnectivityChange?(isConnected)
             }
         }

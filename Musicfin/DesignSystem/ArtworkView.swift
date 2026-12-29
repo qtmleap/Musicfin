@@ -1,5 +1,10 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    /// 配下のアートワークを端末にある画像だけで描くか。ダウンロード済みの画面が、行や背景までまとめて指定する。
+    @Entry var artworkCacheOnly = false
+}
+
 /// Jellyfin のアートワークを表示する。読み込み中はプレースホルダーを出し、完了時にクロスフェードする。
 struct ArtworkView: View {
     let item: MediaItem?
@@ -9,11 +14,12 @@ struct ArtworkView: View {
     var requestSize: CGFloat?
 
     @Environment(AuthStore.self) private var auth
+    @Environment(\.artworkCacheOnly) private var cacheOnly
     @State private var state = ArtworkViewState<UIImage>()
     @Environment(\.scenePhase) private var scenePhase
 
     private var request: ArtworkRequest? {
-        ArtworkRequest(item: item, client: auth.client, size: requestSize ?? size)
+        ArtworkRequest(item: item, client: auth.client, size: requestSize ?? size)?.restrictedToCache(cacheOnly)
     }
 
     private struct LoadKey: Equatable {

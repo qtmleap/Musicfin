@@ -9,9 +9,13 @@ struct AddToPlaylistSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var isLoading = true
     @State private var isWorking = false
+    /// 通信中の操作。シートを閉じたら、まだ届いていない追加は送らせない。
+    @State private var workTask: Task<Void, Never>?
     @State private var creation: Creation?
     @State private var didCreate = false
     @State private var errorMessage: String?
+    /// 途中で失敗した追加の続き。曲を選び直させると、届いた分まで二重に入ってしまう。
+    @State private var pendingRetry: PlaylistAddRetryState?
 
     private struct Creation: Identifiable {
         let id = UUID()
@@ -39,6 +43,14 @@ struct AddToPlaylistSheet: View {
 
                 if isLoading, library.playlists.isEmpty {
                     ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
+                } else if library.playlists.isEmpty, let loadError = library.playlistsLoadError {
+                    // 失敗を黙っていると、追加先が 1 つも無いように見える。
+                    LoadErrorView(message: loadError) { await reloadPlaylists() }
+                        .listRowInsets(EdgeInsets(top: 16, leading: 0, bottom: 16, trailing: 0))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("playlist.picker.error")
                 }
 
                 ForEach(playlists) { playlist in
@@ -61,25 +73,50 @@ struct AddToPlaylistSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("キャンセル") { dismiss() }
+                    Button("キャンセル") { cancelAndDismiss() }
+                        // 通信が長引いたときこそ、やめられる必要がある。
+                        .disabled(false)
                         // iPad のハードウェアキーボードでは Escape で閉じられるようにする。
                         .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("playlist.picker.cancel")
                 }
             }
             .alert("プレイリストに追加できませんでした", isPresented: showsError) {
-                Button("閉じる", role: .cancel) {}
+                if pendingRetry != nil {
+                    Button("残りを再試行") { retryPendingAdd() }
+                        .accessibilityIdentifier("playlist.picker.retry")
+                }
+                Button("閉じる", role: .cancel) { pendingRetry = nil }
             } message: {
                 Text(errorMessage ?? "")
             }
         }
+        // 下へ引いて閉じたときも、ボタンと同じく取り消す。
+        .onDisappear { cancelWork() }
         .sheet(item: $creation, onDismiss: dismissIfCreated) { creation in
             CreatePlaylistSheet(itemIDs: creation.itemIDs) { _ in didCreate = true }
         }
         .task {
+            isLoading = library.playlists.isEmpty
             await library.loadPlaylists()
             isLoading = false
         }
+    }
+
+    private func reloadPlaylists() async {
+        isLoading = true
+        await library.loadPlaylists(force: true)
+        isLoading = false
+    }
+
+    private func cancelWork() {
+        workTask?.cancel()
+        workTask = nil
+    }
+
+    private func cancelAndDismiss() {
+        cancelWork()
+        dismiss()
     }
 
     /// 作成で曲も入ったので、追加先を選ぶこのシートも用が済んでいる。
@@ -101,30 +138,78 @@ struct AddToPlaylistSheet: View {
     }
 
     private func startCreating() {
-        perform { creation = Creation(itemIDs: try await trackIDs()) }
+        pendingRetry = nil
+        perform {
+            let ids = try await trackIDs()
+            try Task.checkCancellation()
+            creation = Creation(itemIDs: ids)
+        }
     }
 
     private func add(to playlist: MediaItem) {
+        // 別の追加の失敗の案内に、前の追加の続きを出さない。
+        pendingRetry = nil
         perform {
+            let generation = library.generation
             let ids = try await trackIDs()
             guard !ids.isEmpty else { return }
-            try await library.addItems(ids, toPlaylist: playlist)
-            toastCenter?.showSuccess(String(localized: "プレイリストに追加しました"), systemImage: "text.badge.plus")
-            dismiss()
+            // 曲を調べる間にアカウントが替わったら、前の利用者の ID を新しいサーバーへ送らない。
+            guard library.generation == generation else { return }
+            try Task.checkCancellation()
+            do {
+                try await library.addItems(ids, toPlaylist: playlist)
+            } catch let batch as PlaylistBatchAddError {
+                pendingRetry =
+                    library.isPlaylistNonEditable(playlist.id)
+                    ? nil : PlaylistAddRetryState(playlist: playlist, error: batch)
+                throw batch
+            }
+            try Task.checkCancellation()
+            finishAdding()
         }
+    }
+
+    private func retryPendingAdd() {
+        guard let retry = pendingRetry else { return }
+        perform {
+            do {
+                try Task.checkCancellation()
+                try await library.retryAddItems(retry)
+            } catch {
+                pendingRetry =
+                    library.isPlaylistNonEditable(retry.playlist.id) ? nil : retry.next(after: error)
+                throw error
+            }
+            pendingRetry = nil
+            try Task.checkCancellation()
+            finishAdding()
+        }
+    }
+
+    private func finishAdding() {
+        toastCenter?.showSuccess(String(localized: "プレイリストに追加しました"), systemImage: "text.badge.plus")
+        dismiss()
     }
 
     /// 通信を伴う操作は 1 件ずつにする。連打すると同じ曲が二重に入る。
     private func perform(_ operation: @escaping () async throws -> Void) {
         guard !isWorking else { return }
         isWorking = true
-        Task {
-            defer { isWorking = false }
+        workTask = Task {
+            defer {
+                isWorking = false
+                workTask = nil
+            }
             do {
                 try await operation()
             } catch is CancellationError {
                 return
             } catch {
+                // やめた操作の失敗は知らせない。ストア側の控えも、ほかの画面へ持ち越さない。
+                guard !Task.isCancelled else {
+                    library.playlistErrorMessage = nil
+                    return
+                }
                 // シートの裏の浮き表示は見えないので、ここで知らせてストア側の控えは消す。
                 errorMessage = library.playlistErrorMessage ?? error.localizedDescription
                 library.playlistErrorMessage = nil

@@ -45,7 +45,7 @@ final class PlaylistEditingUITests: StubUITestCase {
         waitUntil("並べ替えのつまみが出なかった") { handles.count == 2 }
         let above = handles.element(boundBy: 0).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
         handles.element(boundBy: 1).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .press(forDuration: 0.6, thenDragTo: above)
+            .press(forDuration: 0.6, thenDragTo: above, withVelocity: .slow, thenHoldForDuration: 0.5)
         waitUntil("並べ替えがサーバーに届かなかった") { self.trackIDs(of: id) == [self.second, self.first] }
 
         deleteFirstRow()
@@ -95,6 +95,27 @@ final class PlaylistEditingUITests: StubUITestCase {
         XCTAssertTrue(element("playlist.edit").waitForNonExistence(timeout: Self.timeout), "編集の操作が残った")
         require(element("playlist.track.\(first)"), "断られた削除が画面に反映された")
         XCTAssertEqual(trackIDs(of: id), [first, second])
+    }
+
+    @MainActor
+    func testAddToPlaylistShowsLoadErrorAndRecoversOnRetry() throws {
+        try launchApp()
+        signInToStub()
+        openStubAlbum()
+        require(element("album.track.\(first)"), "曲が並ばなかった")
+
+        server.isOffline = true
+        chooseMenuItem("Add to a Playlist…", from: "track.menu.\(first)")
+        let error = element("playlist.picker.error")
+        require(error, "読み込みの失敗を知らせなかった")
+        let retry = app.buttons["Try Again"].firstMatch
+        require(retry, "やり直す操作が無い")
+
+        let id = server.seedPlaylist(name: "Road Trip", trackIDs: [])
+        server.isOffline = false
+        retry.tap()
+        require(element("playlist.picker.row.\(id)"), "やり直しても追加先が出ない")
+        XCTAssertFalse(error.exists, "失敗の表示が残った")
     }
 
     // MARK: - 操作

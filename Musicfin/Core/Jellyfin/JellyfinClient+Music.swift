@@ -26,14 +26,14 @@ nonisolated extension JellyfinClient {
     /// 1 回の要求で受け取る件数。
     private static let pageSize = 200
     /// 件数の申告が壊れたサーバーに対して、際限なく要求し続けないための上限。
-    private static let maximumItems = 10_000
+    static let maximumFetchAllItems = 10_000
 
     /// 続きを読む操作のない一覧を最後まで取得する。1 回の上限で切ると、残りの曲が黙って欠ける。
     ///
     /// プレイリストは同じ曲を何度も含められるので、重複は除かない。
     /// - Parameter limit: 呼び出し側が必要とする件数。既定では安全のための上限まで読む。
     private func fetchAll(
-        _ path: String, query: [String: String?], pageSize: Int = pageSize, limit: Int = maximumItems
+        _ path: String, query: [String: String?], pageSize: Int = pageSize, limit: Int = maximumFetchAllItems
     ) async throws -> QueryResult<MediaItem> {
         try await fetchAll(pageSize: pageSize, limit: limit) { startIndex, count in
             var query = query
@@ -48,22 +48,43 @@ nonisolated extension JellyfinClient {
         pageSize: Int = pageSize, limit: Int,
         page: (_ startIndex: Int, _ count: Int) async throws -> QueryResult<MediaItem>
     ) async throws -> QueryResult<MediaItem> {
-        let limit = min(max(1, limit), Self.maximumItems)
+        let limit = min(max(1, limit), Self.maximumFetchAllItems)
         let pageSize = max(1, pageSize)
+        /// 合計の申告が無いか負なら、件数が足りて見えても全件とは言えない。
+        func hasUnusableTotal(_ page: QueryResult<MediaItem>) -> Bool {
+            page.totalRecordCount < 0 || (!page.isComplete && page.items.count >= page.totalRecordCount)
+        }
         var result = try await page(0, min(pageSize, limit))
-        while result.items.count < min(result.totalRecordCount, limit) {
+        let initialTotal = result.totalRecordCount
+        var hasInvalidTotal = hasUnusableTotal(result)
+        // 開始位置を無視して同じページを返すサーバーでは、件数だけ揃って残りの曲が欠ける。
+        var isContiguous = result.startIndex == 0
+        while isContiguous, result.items.count < min(result.totalRecordCount, limit) {
             try Task.checkCancellation()
             // 要求した件数より少なく返すサーバーでも飛ばさないよう、受け取った件数だけ進める。
-            let next = try await page(result.items.count, min(pageSize, limit - result.items.count))
+            let offset = result.items.count
+            let next = try await page(offset, min(pageSize, limit - offset))
+            guard next.startIndex == offset else {
+                // 別の位置の項目をつなぐと重複と欠けが混ざるので、このページは捨てて打ち切る。
+                isContiguous = false
+                Self.logger.error("Page starts at \(next.startIndex) instead of \(offset)")
+                break
+            }
+            // 途中で合計が変わったなら、読んでいる間に中身が動いている。欠けや重複が無いとは言えない。
+            if next.totalRecordCount != initialTotal || hasUnusableTotal(next) { hasInvalidTotal = true }
             guard !next.items.isEmpty else { break }
             result.items.append(contentsOf: next.items)
             result.totalRecordCount = next.totalRecordCount
         }
         // 要求した件数を守らないサーバーでも、呼び出し側が決めた量を超えて渡さない。
         result.items = Array(result.items.prefix(limit))
+        let hitCap = result.items.count >= limit && result.totalRecordCount > result.items.count
+        result.isComplete =
+            isContiguous && !hitCap && !hasInvalidTotal && result.totalRecordCount >= 0
+            && result.items.count >= result.totalRecordCount
         // 呼び出し側が選んだ件数で止めたのは意図どおりなので、欠けとして記録しない。
-        if limit == Self.maximumItems, result.totalRecordCount > limit {
-            Self.logger.error("Truncated at \(Self.maximumItems) of \(result.totalRecordCount) items")
+        if limit == Self.maximumFetchAllItems, result.totalRecordCount > limit {
+            Self.logger.error("Truncated at \(Self.maximumFetchAllItems) of \(result.totalRecordCount) items")
         }
         return result
     }
@@ -148,6 +169,11 @@ nonisolated extension JellyfinClient {
 
     /// 指定ジャンルのアルバム全件。
     func fetchAlbums(genreID: String) async throws -> [MediaItem] {
+        try await fetchAlbumsPage(genreID: genreID).items
+    }
+
+    /// 上限で切れたかを呼び出し側が見分けられるよう、切る前の総数も返す。
+    func fetchAlbumsPage(genreID: String) async throws -> QueryResult<MediaItem> {
         try await fetchAll(
             "/Items",
             query: itemsQuery(extra: [
@@ -155,12 +181,16 @@ nonisolated extension JellyfinClient {
                 "genreIds": genreID,
                 "recursive": "true",
                 "sortBy": "SortName",
-            ])
-        ).items
+            ]))
     }
 
     /// アーティストの全曲。アルバムごとに問い合わせると、枚数分の要求が走ってしまう。
     func fetchArtistTracks(artistID: String) async throws -> [MediaItem] {
+        try await fetchArtistTracksPage(artistID: artistID).items
+    }
+
+    /// 上限で切れたかを呼び出し側が見分けられるよう、切る前の総数も返す。
+    func fetchArtistTracksPage(artistID: String) async throws -> QueryResult<MediaItem> {
         try await fetchAll(
             "/Items",
             query: itemsQuery(extra: [
@@ -168,8 +198,7 @@ nonisolated extension JellyfinClient {
                 "artistIds": artistID,
                 "recursive": "true",
                 "sortBy": "Album,ParentIndexNumber,IndexNumber",
-            ])
-        ).items
+            ]))
     }
 
     /// ライブラリ全体から無作為に選んだ曲。取得済みの範囲で混ぜると、先頭のページの曲しか流れない。
@@ -313,9 +342,11 @@ nonisolated extension JellyfinClient {
     // MARK: 歌詞
 
     /// 時間同期歌詞。サーバーに歌詞が無い場合は 404 になるので nil を返す。
-    func fetchLyrics(itemID: String) async throws -> [LyricLine]? {
+    /// - Parameter allowsCellular: 曲に添えて保存するときは、曲と同じ回線の設定を渡す。
+    func fetchLyrics(itemID: String, allowsCellular: Bool = true) async throws -> [LyricLine]? {
         do {
-            let response: LyricResponse = try await get("/Audio/\(Self.pathSegment(itemID))/Lyrics")
+            let response: LyricResponse = try await get(
+                "/Audio/\(Self.pathSegment(itemID))/Lyrics", allowsCellular: allowsCellular)
             return response.lyrics
         } catch let JellyfinError.http(status, _) where status == 404 {
             return nil

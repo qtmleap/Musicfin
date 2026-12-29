@@ -9,6 +9,8 @@ final class MediaPageCollection {
     private(set) var isComplete = false
     private(set) var hasLoaded = false
     private(set) var revision = 0
+    /// サーバーが申告した全体の件数。まだ読んでいない範囲へ飛ぶときの上限に使う。
+    private(set) var totalRecordCount = 0
     private(set) var needsManualContinuation = false
     private var duplicatePages = 0
     private(set) var errorMessage: String?
@@ -27,6 +29,7 @@ final class MediaPageCollection {
         duplicatePages = 0
         needsManualContinuation = false
         items = []
+        totalRecordCount = 0
         nextIndex = 0
         pendingMemberships = 0
         isLoading = false
@@ -85,6 +88,7 @@ final class MediaPageCollection {
             // 終端は応答時点の位置と件数で決め、続きの位置だけを未確定の件数分手前へ寄せる。
             let end = offset + page.items.count
             nextIndex = end - uncertain
+            totalRecordCount = max(0, page.totalRecordCount)
             isComplete = end >= page.totalRecordCount || page.items.isEmpty
             hasLoaded = true
             failedRefresh = false
@@ -156,6 +160,8 @@ nonisolated protocol LibraryBrowsing: Sendable {
     func searchTracksPage(query: String, favoriteOnly: Bool, startIndex: Int, limit: Int) async throws
         -> QueryResult<MediaItem>
     func searchAlbumsPage(query: String, startIndex: Int, limit: Int) async throws -> QueryResult<MediaItem>
+    /// 曲名順の全曲のうち、指定した位置からの一部。
+    func fetchTracksPage(startIndex: Int, limit: Int) async throws -> QueryResult<MediaItem>
 }
 
 /// 接続先がその問い合わせを持たない。
@@ -178,6 +184,9 @@ nonisolated extension LibraryBrowsing {
         throw LibraryRequestUnsupported()
     }
     func searchAlbumsPage(query: String, startIndex: Int, limit: Int) async throws -> QueryResult<MediaItem> {
+        throw LibraryRequestUnsupported()
+    }
+    func fetchTracksPage(startIndex: Int, limit: Int) async throws -> QueryResult<MediaItem> {
         throw LibraryRequestUnsupported()
     }
 }

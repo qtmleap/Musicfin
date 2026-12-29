@@ -26,12 +26,12 @@ final class FunctionalJourneyUITests: StubUITestCase {
         // 2 つ目の同じ曲を選ぶ。最初の出現へ飛ぶ不具合なら、後ろに 3 曲残る。
         upcomingRows.matching(identifier: "queue.upcoming.\(first)").element(boundBy: 1).tap()
         requireUpcoming([second])
-        XCTAssertEqual(element("nowplaying.title").value as? String, first)
+        requireCurrentTrack(first, named: StubJellyfinServer.firstTrackName)
 
         upcomingRows.firstMatch.tap()
         requireUpcoming([])
         require(app.staticTexts["Nothing Up Next"], "空のキューの案内が出なかった")
-        XCTAssertEqual(element("nowplaying.title").value as? String, second)
+        requireCurrentTrack(second, named: StubJellyfinServer.secondTrackName)
         requirePlaybackProgress()
     }
 
@@ -54,7 +54,7 @@ final class FunctionalJourneyUITests: StubUITestCase {
         selectTab("Search")
         search("Stub")
         submitSearch()
-        requireMenuItem("Remove from Favorites", in: "search.menu.\(first)")
+        requireSearchMenuItem("Remove from Favorites", in: "search.menu.\(first)")
         element("search.result.Audio.\(first)").tap()
         openFullPlayer()
         let heart = element("nowplaying.favorite")
@@ -133,11 +133,11 @@ final class FunctionalJourneyUITests: StubUITestCase {
         let rows = songRows
         waitUntil("再試行後に 2 曲が並ばなかった") { rows.count == 2 }
 
-        // 行は曲の ID を公開していないので、先頭から再生し、プレイヤーとキューの ID で中身と並びを確かめる。
+        // 行は曲の ID を公開していないので、先頭から再生し、プレイヤーの曲名とキューの ID で中身と並びを確かめる。
         rows.element(boundBy: 0).tap()
         openFullPlayer()
         require(element("nowplaying.title"), "フルプレイヤーが開かなかった")
-        XCTAssertEqual(element("nowplaying.title").value as? String, first)
+        requireCurrentTrack(first, named: StubJellyfinServer.firstTrackName)
         showQueue()
         requireUpcoming([second])
     }
@@ -210,6 +210,35 @@ final class FunctionalJourneyUITests: StubUITestCase {
         let queue = element("nowplaying.mode.queue")
         require(queue, "キューの切り替えが無い")
         queue.tap()
+    }
+
+    /// 曲は表示名で見分ける。value は VoiceOver が読むので、内部の ID ではなく再生状態であることも確かめる。
+    @MainActor
+    private func requireCurrentTrack(
+        _ trackID: String, named name: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let title = element("nowplaying.title")
+        XCTAssertEqual(title.label, name, file: file, line: line)
+        let value = title.value as? String ?? ""
+        XCTAssertNotEqual(value, trackID, "内部の ID が読み上げに出ている", file: file, line: line)
+        XCTAssertTrue(["Playing", "Paused"].contains(value), "再生状態ではない: \(value)", file: file, line: line)
+    }
+
+    /// iOS 26 の検索中はナビゲーションバーが無く、`requireMenuItem` の閉じ方が使えない。
+    /// 行末から開くメニューが届かない左端を押して閉じる。
+    @MainActor
+    private func requireSearchMenuItem(
+        _ label: String, in identifier: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let menu = element(identifier)
+        require(menu, "\(identifier) が無い", file: file, line: line)
+        waitUntil("\(identifier) を押せない", file: file, line: line) { menu.isHittable }
+        menu.tap()
+        let item = app.buttons[label].firstMatch
+        require(item, "\(identifier) に「\(label)」が無い", file: file, line: line)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5)).tap()
+        XCTAssertTrue(
+            item.waitForNonExistence(timeout: Self.timeout), "メニューが閉じなかった", file: file, line: line)
     }
 
     /// 件数と並びをまとめて比べる。要素の木の順ではなく、画面の上からの順で読む。

@@ -29,9 +29,21 @@ struct DownloadedLibraryView: View {
         return downloads.hasDownloadedTracks || !downloads.tasksByTrackID.isEmpty
     }
 
+    /// 保存済みの曲を 1 つも出せない理由が、一覧を読めなかったことにあるか。
+    /// 頼んだ曲が失敗として残っていても一覧の行にはならないので、曲があるとはみなさない。
+    private var isMissingCatalog: Bool {
+        guard let downloads, !downloads.hasDownloadedTracks else { return false }
+        if case .failed = downloads.ledgerState { return true }
+        // 読めない一覧を退けた後に頼んだ曲が進んでいるなら、その様子を見せる方が役に立つ。
+        return downloads.hasUnreadableCatalog && downloads.activeDownloadCount == 0
+    }
+
     var body: some View {
         Group {
-            if let downloads, hasContent {
+            if let downloads, isMissingCatalog {
+                // 読めなかっただけで「何も無い」と見せると、保存した曲が消えたと受け取られる。
+                missingCatalog(downloads)
+            } else if let downloads, hasContent {
                 list(downloads)
             } else {
                 ContentUnavailableView("ダウンロードした音楽はありません", systemImage: "arrow.down.circle")
@@ -41,6 +53,26 @@ struct DownloadedLibraryView: View {
         .background(AppBackdrop())
         .libraryChildNavigationTitle(Text("ダウンロード済み"))
         .confirmsDownloadRemoval($removal, downloads: downloads)
+    }
+
+    @ViewBuilder
+    private func missingCatalog(_ downloads: DownloadStore) -> some View {
+        let failedIDs = downloads.tasksByTrackID.filter { if case .failed = $0.value { true } else { false } }.keys
+        if case .failed(let message) = downloads.ledgerState {
+            LoadErrorView(message: message) { await downloads.reloadStorage() }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if !failedIDs.isEmpty {
+            // 退けた一覧は読み直しても戻らない。やり直せるのは、失敗したまま残っている曲だけ。
+            LoadErrorView(message: DownloadError.ledgerLoadFailed.localizedDescription) {
+                for id in failedIDs { downloads.retryDownload(trackID: id) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            // 押しても何も変わらない「再試行」は出さず、残ったファイルの片付け方を伝える。
+            ContentUnavailableView(
+                "読み込めませんでした", systemImage: "exclamationmark.circle",
+                description: Text("以前のダウンロード一覧を読み込めなかったため、残っているファイルがあります。「すべてのダウンロードを削除」で空き容量を確保できます。"))
+        }
     }
 
     private func list(_ downloads: DownloadStore) -> some View {
@@ -80,7 +112,7 @@ struct DownloadedLibraryView: View {
 
     private func containers(_ containers: [DownloadedContainer], in downloads: DownloadStore) -> some View {
         ForEach(containers) { container in
-            NavigationLink(value: container.item) {
+            NavigationLink(value: LibraryRoute.downloadedContainer(container.item)) {
                 ContainerRow(item: container.item, subtitle: subtitle(container, in: downloads))
             }
             .listRowInsets(rowInsets(vertical: 8))

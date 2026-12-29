@@ -5,6 +5,8 @@ import Observation
 nonisolated struct StorageBreakdown: Equatable, Sendable {
     /// 曲に添えた画像と歌詞も含む、ダウンロードを消すと空く量。
     var downloadedAudioBytes: Int64 = 0
+    /// 一覧のどの曲にも使われていない分。`downloadedAudioBytes` の内訳なので、合計には足さない。
+    var orphanedDownloadBytes: Int64 = 0
     var artworkCacheBytes: Int64 = 0
     var urlCacheBytes: Int64 = 0
     var temporaryFilesBytes: Int64 = 0
@@ -95,7 +97,11 @@ final class StorageUsageManager {
         storage: DownloadDiskStorage, account: DownloadAccountKey?, artworkStore: ArtworkDataStore, urlCache: URLCache
     ) async -> StorageBreakdown {
         var result = StorageBreakdown()
-        if let account { result.downloadedAudioBytes = await storage.byteCount(for: account) }
+        if let account {
+            // フォルダ全体ではなく中身を数える。正常な一覧まで含めると、全部消した後も 0 にならない。
+            result.downloadedAudioBytes = await storage.mediaByteCount(for: account)
+            result.orphanedDownloadBytes = await storage.orphanedByteCount(for: account)
+        }
         result.artworkCacheBytes = await artworkStore.recalculateDiskBytes()
         result.urlCacheBytes = Int64(urlCache.currentDiskUsage)
         result.temporaryFilesBytes = await storage.temporaryByteCount()

@@ -243,9 +243,13 @@ final class PlayerAndSettingsUITests: StubUITestCase {
         }
     }
 
+    /// 曲は表示名で見分ける。value は VoiceOver が読むので、内部の ID が載っていないことも確かめる。
     @MainActor
     private func requireCurrentTrack(_ trackID: String, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertEqual(element("nowplaying.title").value as? String, trackID, file: file, line: line)
+        let name = trackID == first ? StubJellyfinServer.firstTrackName : StubJellyfinServer.secondTrackName
+        let title = element("nowplaying.title")
+        XCTAssertEqual(title.label, name, file: file, line: line)
+        XCTAssertNotEqual(title.value as? String, trackID, "内部の ID が読み上げに出ている", file: file, line: line)
     }
 
     /// 読んでいる間に一覧が作り直されても失敗にせず、空を返して待ち直せるようにする。
@@ -265,12 +269,13 @@ final class PlayerAndSettingsUITests: StubUITestCase {
         }.map { String($0.identifier.dropFirst(prefix.count)) }
     }
 
-    /// 見えている並びが規則どおりで、先頭が読み込み済みの全体（最低でも最初の 100 件）の先頭であることを確かめる。
+    /// 見えている並びが規則どおりで、先頭が蔵書全体の先頭であることを確かめる。
+    /// 最初のページの中だけを並べ替える不具合は、蔵書全体と比べないと見つからない。
     @MainActor
     private func requireAlbumOrder(
         _ order: AlbumOrder, in library: StubLibrary, file: StaticString = #filePath, line: UInt = #line
     ) {
-        let best = library.albumsByName.prefix(100).min(by: order.precedes)
+        let best = library.albumsByName.min(by: order.precedes)
         waitUntil("\(order.menuLabel) の順にならなかった", file: file, line: line) {
             let items = self.visibleAlbumIDs().compactMap { library.itemsByID[$0] }
             guard items.count >= 4, let head = items.first, let best else { return false }

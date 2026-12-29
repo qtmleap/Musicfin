@@ -1,9 +1,11 @@
 import Foundation
 import QuantumLeapUpdates
 import SwiftUI
+import UIKit
 
 @main
 struct MusicfinApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var auth: AuthStore
     @State private var library: LibraryStore
     @State private var player: PlaybackEngine
@@ -20,18 +22,23 @@ struct MusicfinApp: App {
         let storage = Self.makeStorage()
         let library = LibraryStore()
         let player = Self.makePlayer(queue: storage.queue)
-        let downloads = DownloadStore(storage: storage.downloads)
+        let downloads = DownloadStore(storage: storage.downloads, transfer: storage.transfer)
+        let settings = PlaybackSettings(defaults: storage.defaults)
+        // 画面へ渡すものと同じ実体をつながないと、切り替えが画面に届かない。
+        let session = AppSessionCoordinator(
+            auth: storage.auth, library: library, player: player, downloads: downloads)
+        // OS は画面を作らずに起動することがあるので、画面の表示を待たずに受け口を用意する。
+        BackgroundDownloadSessionBridge.shared.onBackgroundSessionEvents = { identifier in
+            Task { await session.handleBackgroundDownloads(identifier: identifier, settings: settings) }
+        }
         defaults = storage.defaults
         _auth = State(initialValue: storage.auth)
         _library = State(initialValue: library)
         _player = State(initialValue: player)
-        _settings = State(initialValue: PlaybackSettings(defaults: storage.defaults))
+        _settings = State(initialValue: settings)
         _downloads = State(initialValue: downloads)
         _storageUsage = State(initialValue: StorageUsageManager(downloads: downloads))
-        // 画面へ渡すものと同じ実体をつながないと、切り替えが画面に届かない。
-        _session = State(
-            initialValue: AppSessionCoordinator(
-                auth: storage.auth, library: library, player: player, downloads: downloads))
+        _session = State(initialValue: session)
     }
 
     /// 端末に残すものの置き場所。
@@ -39,6 +46,7 @@ struct MusicfinApp: App {
         let defaults: UserDefaults
         let auth: AuthStore
         let downloads: DownloadDiskStorage
+        let transfer: URLSessionDownloadTransferClient
         let queue: FilePlaybackQueueStore
     }
 
@@ -66,10 +74,18 @@ struct MusicfinApp: App {
                 defaults: defaults,
                 auth: AuthStore(defaults: defaults, tokenStorage: UITestTokenStorage(suite: suite)),
                 downloads: DownloadDiskStorage(baseDirectory: base, temporaryDirectory: temporary),
+                // OS に任せた受信は次のテストの起動まで残るので、アプリと一緒に終わる受信を使う。
+                transfer: URLSessionDownloadTransferClient(
+                    configuration: URLSessionDownloadTransferClient.sessionConfiguration(),
+                    stagingDirectory: base.appending(path: "DownloadStaging", directoryHint: .isDirectory)),
                 queue: FilePlaybackQueueStore(baseDirectory: base))
         }
         #endif
-        return Storage(defaults: .standard, auth: AuthStore(), downloads: .shared, queue: .shared)
+        return Storage(
+            defaults: .standard, auth: AuthStore(), downloads: .shared,
+            transfer: URLSessionDownloadTransferClient(
+                configuration: URLSessionDownloadTransferClient.backgroundSessionConfiguration()),
+            queue: .shared)
     }
 
     /// ヘッドレス VM 上の Simulator では実音声出力の引き込みが詰まり、再生位置が進まないことがある。
@@ -124,8 +140,23 @@ struct MusicfinApp: App {
         }
         // 背景へ回った後はいつ終了されるか分からないので、そのときの再生位置をここで残す。
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { player.persistStateNow() }
+            if phase == .active {
+                Task { await session.resumeInForeground(settings: settings) }
+            } else {
+                player.persistStateNow()
+            }
         }
+    }
+}
+
+/// 背景での受信の完了だけは SwiftUI に受け口が無いので、UIKit から受け取る。
+private final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        BackgroundDownloadSessionBridge.shared.register(
+            identifier: identifier, completionHandler: completionHandler)
     }
 }
 

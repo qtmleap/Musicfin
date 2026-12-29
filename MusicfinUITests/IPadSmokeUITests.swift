@@ -73,6 +73,8 @@ final class IPadSmokeUITests: StubUITestCase {
         let playPause = element("miniplayer.play-pause")
         require(playPause, "ミニプレイヤーが出なかった")
         waitUntil("再生が始まらなかった") { playPause.label == "Pause" }
+        // 狭い detail で操作を詰め込むと、曲名の幅が真っ先に無くなる。
+        XCTAssertGreaterThanOrEqual(element("miniplayer.open").frame.width, 120, "曲名を読める幅が無い")
 
         openPlayer(from: "miniplayer.lyrics")
         waitUntil("歌詞の面で開かなかった") { self.isSelected("lyrics") && !self.isSelected("queue") }
@@ -83,6 +85,15 @@ final class IPadSmokeUITests: StubUITestCase {
         waitUntil("キューの面で開かなかった") { self.isSelected("queue") && !self.isSelected("lyrics") }
         let next = try XCTUnwrap(server.library.tracksByContainer[playlist.id]?.dropFirst().first)
         require(element("queue.upcoming.\(next.id)"), "次の曲がキューに無い")
+
+        // 引く操作を知らなくても閉じられるよう、見えるボタンからも閉じられることを確かめる。
+        let close = element("nowplaying.close")
+        require(close, "閉じるボタンが無い")
+        XCTAssertEqual(close.label, "Close")
+        waitUntil("閉じるボタンを押せない") { close.isHittable }
+        close.tap()
+        XCTAssertTrue(
+            element("nowplaying.title").waitForNonExistence(timeout: Self.timeout), "ボタンで閉じられなかった")
     }
 
     @MainActor

@@ -142,5 +142,17 @@ nonisolated protocol LocalAudioProviding: Sendable {
 @MainActor
 protocol NetworkPathMonitoring: AnyObject {
     var onCellularChange: ((Bool) -> Void)? { get set }
+    /// テザリングなど、セルラーではないが通信量に課金される経路も含む。
+    /// 再生の音質はセルラーかどうかで選ぶので、ダウンロードを止めるかの判断にだけ使う。
+    var onExpensiveChange: ((Bool) -> Void)? { get set }
     func start()
+}
+
+extension NetworkPathMonitoring {
+    /// 課金される経路を区別できない監視役は、何も知らせない。
+    var onExpensiveChange: ((Bool) -> Void)? {
+        get { nil }
+        // 受け手を持たないので捨てる。空の本体だけでは unused_setter_value に掛かる。
+        set { _ = newValue }
+    }
 }

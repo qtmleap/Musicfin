@@ -30,17 +30,22 @@ final class LibraryStore {
         return page.hasLoaded ? .loaded : .idle
     }
     var tracks: [MediaItem] { page(for: .tracks).items }
-    private(set) var artists: [MediaItem] = []
-    private(set) var playlists: [MediaItem] = []
+    // 一覧の取得は `LibraryStore+Lists.swift` に分けたので、書き込みもモジュール内へ開く。画面からは書き換えない。
+    var artists: [MediaItem] = []
+    var playlists: [MediaItem] = []
+    /// 一覧の終わりまで受け取れたか。
+    var playlistsIsComplete = true
+    var playlistsTotalCount: Int?
     /// 空の一覧と取得の失敗を画面で区別するための値。
-    private(set) var artistsLoadError: String?
-    private(set) var playlistsLoadError: String?
+    var artistsLoadError: String?
+    var playlistsLoadError: String?
+    @ObservationIgnored var listGenerations = ListRefreshGenerations()
     /// 失敗すると表示は黙って元へ戻るので、理由を画面で知らせるための値。閉じるときは nil を入れる。
     var favoriteErrorMessage: String?
 
     /// アルバム詳細のトラック一覧。アルバム ID をキーにキャッシュする。
-    private(set) var tracksByContainer: [String: [MediaItem]] = [:]
-    @ObservationIgnored private var trackRequests = TrackRequestLedger()
+    var tracksByContainer: [String: [MediaItem]] = [:]
+    @ObservationIgnored var trackRequests = TrackRequestLedger()
 
     /// 上限で切れたことを知らせ済みの再生方法。再生のたびに同じ案内を繰り返さない。
     @ObservationIgnored var notifiedTruncations: Set<TrackTruncation.Kind> = []
@@ -51,14 +56,14 @@ final class LibraryStore {
     private var favoriteOverrides: [String: Bool] = [:]
     @ObservationIgnored private var favoriteMutations: [String: FavoriteMutation] = [:]
     /// 切り替えが確定した順番。取得を始めた時点の値と比べ、確定前に作られた応答を見分ける。
-    @ObservationIgnored private var favoriteClock = 0
+    @ObservationIgnored var favoriteClock = 0
     @ObservationIgnored private var favoriteSettledAt: [String: Int] = [:]
 
     /// アカウントを切り替えた回数。待っている間に変わっていたら、その応答は前のアカウントのもの。
     private(set) var generation = 0
     private(set) var dataSource: (any LibraryDataSource)?
     private var accountKey: LibraryAccountKey?
-    private let logger = Logger(subsystem: "jp.qleap.musicfin", category: "LibraryStore")
+    let logger = Logger(subsystem: "jp.qleap.musicfin", category: "LibraryStore")
     /// 束の子タスクを積み終え、まだ一つも動き出していない時点で呼ばれる。
     /// この隙間でのアカウント切り替えを、タスクの実行順に頼らずテストから起こすために使う。
     @ObservationIgnored var onAlbumFetchesQueued: (() -> Void)?
@@ -78,6 +83,8 @@ final class LibraryStore {
         artists = []
         playlists = []
         (artistsLoadError, playlistsLoadError) = (nil, nil)
+        (playlistsIsComplete, playlistsTotalCount) = (true, nil)
+        listGenerations.invalidateAll()
         favoriteErrorMessage = nil
         tracksByContainer = [:]
         trackRequests.removeAll()
@@ -124,60 +131,6 @@ final class LibraryStore {
         let error = LibraryFeed.allCases.filter { $0 != .tracks }.compactMap { page(for: $0).errorMessage }.first
         let initialized = LibraryFeed.allCases.filter { $0 != .tracks }.allSatisfy { page(for: $0).hasLoaded }
         homeState = error.map { .failed($0) } ?? (initialized ? .loaded : .idle)
-    }
-
-    // MARK: - アルバム / アーティスト / プレイリスト
-
-    /// `force` は引き下げ更新用。取得済みでも取り直し、失敗したら今の一覧を残す。
-    func loadArtists(force: Bool = false) async {
-        guard let dataSource, force || artists.isEmpty else { return }
-        let currentGeneration = generation
-        artistsLoadError = nil
-        do {
-            var loaded: [MediaItem] = []
-            var total = 1
-            while loaded.count < total {
-                let clock = favoriteClock
-                let page = try await dataSource.fetchAlbumArtists(startIndex: loaded.count, limit: 200)
-                // 前のアカウントの続きは読みに行かず、結果も混ぜない。
-                guard generation == currentGeneration else { return }
-                loaded.append(contentsOf: reconcileFavorites(page.items, requestedAt: clock))
-                total = page.totalRecordCount
-                if page.items.isEmpty { break }
-            }
-            artists = loaded
-        } catch {
-            logger.error("アーティストの取得に失敗: \(error.localizedDescription, privacy: .public)")
-            // 画面を離れた取消や、前のアカウントの失敗は案内しない。
-            guard generation == currentGeneration, !Task.isCancelled else { return }
-            artistsLoadError = error.localizedDescription
-        }
-    }
-
-    /// 取り直せたら収録曲も古いとみなし、次に開いたときに読み直させる。
-    func loadPlaylists(force: Bool = false) async {
-        guard let dataSource, force || playlists.isEmpty else { return }
-        let currentGeneration = generation
-        let clock = favoriteClock
-        let lastTrackRequest = trackRequests.latest
-        playlistsLoadError = nil
-        do {
-            let items = try await dataSource.fetchPlaylists(limit: 200).items
-            guard generation == currentGeneration else { return }
-            playlists = reconcileFavorites(items, requestedAt: clock)
-            guard force else { return }
-            for id in trackRequests.expirePlaylists(requestedBy: lastTrackRequest) { tracksByContainer[id] = nil }
-        } catch {
-            logger.error("プレイリストの取得に失敗: \(error.localizedDescription, privacy: .public)")
-            guard generation == currentGeneration, !Task.isCancelled else { return }
-            playlistsLoadError = error.localizedDescription
-        }
-    }
-
-    /// 消した直後の一覧の取り直しに失敗しても、消えたプレイリストを開かせない。
-    func forgetPlaylist(_ id: String) {
-        playlists.removeAll { $0.id == id }
-        tracksByContainer[id] = nil
     }
 
     // MARK: - トラック
@@ -238,9 +191,18 @@ final class LibraryStore {
         let isPlaylist = container.type == .playlist
         // 追い越されて届いた古い一覧で、取り直した一覧を上書きしない。
         if trackRequests.isOvertaken(request, for: container.id) { return tracksByContainer[container.id] ?? items }
-        if trackRequests.accept(request, for: container.id, isPlaylist: isPlaylist) {
-            tracksByContainer[container.id] = items
+        let accepted = trackRequests.accept(request, for: container.id, isPlaylist: isPlaylist)
+        if isPlaylist {
+            // 控えに入れない古い応答も画面には出るので、編集してよいかは控えとは別に必ず決める。
+            let isComplete = accepted && result.isComplete
+            if isComplete {
+                playlistEditing.incompletePlaylistIDs.remove(container.id)
+            } else {
+                playlistEditing.incompletePlaylistIDs.insert(container.id)
+            }
+            playlistEditing.incompleteTotals[container.id] = isComplete ? nil : result.totalRecordCount
         }
+        if accepted { tracksByContainer[container.id] = items }
         return items
     }
 
@@ -367,7 +329,7 @@ final class LibraryStore {
 
     /// 届いた一覧と手元の切り替えを突き合わせる。確定前に作られた応答は手元の値で直し、
     /// 確定後に取得した応答は他の端末での変更を含むので、そちらへ手元を合わせる。
-    private func reconcileFavorites(_ items: [MediaItem], requestedAt clock: Int) -> [MediaItem] {
+    func reconcileFavorites(_ items: [MediaItem], requestedAt clock: Int) -> [MediaItem] {
         guard !favoriteOverrides.isEmpty else { return items }
         return items.map { item in
             guard let local = favoriteOverrides[item.id] else { return item }

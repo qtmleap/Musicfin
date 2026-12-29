@@ -35,5 +35,5 @@ raise "Xcode must be selected through DEVELOPER_DIR" unless File.read(File.join(
 raise "private packages must not be cached" if sources.any? { |source| source.include?("actions/cache@") }
 
 # UI テストは PR の待ち時間に含めない。
-raise "UI tests must be manual" unless integration.fetch("ui-tests")["if"] == "github.event_name == 'workflow_dispatch'"
+raise "UI tests must be manual or scheduled" unless integration.fetch("ui-tests")["if"] == "github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'"
 puts "GitHub-hosted workflow requirements passed"

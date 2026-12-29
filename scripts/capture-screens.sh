@@ -13,6 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 device_name="iPhone 15"
+device_type="com.apple.CoreSimulator.SimDeviceType.iPhone-15"
 ipad=0
 default_shot_root="docs/screenshots/current"
 shot_root="${MUSICFIN_SHOT_ROOT:-$default_shot_root}"
@@ -28,6 +29,7 @@ while [ $# -gt 0 ]; do
     --ipad)
         ipad=1
         device_name="iPad Air 13-inch (M3)"
+        device_type="com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M3"
         default_shot_root="docs/screenshots/ipad-report/current"
         if [ "${MUSICFIN_SHOT_ROOT+x}" != x ]; then
             shot_root="$default_shot_root"
@@ -59,34 +61,52 @@ if ! mkdir "$lock" 2>/dev/null; then
     echo "another screenshot capture is already running: $lock" >&2
     exit 1
 fi
-cleanup_lock() { rm -rf -- "$lock"; }
-trap cleanup_lock EXIT
+udid=""
+staging=""
+bridge=""
+worker_pid=""
+cleanup() {
+    if [ -n "$worker_pid" ]; then
+        kill "$worker_pid" 2>/dev/null || true
+        wait "$worker_pid" 2>/dev/null || true
+    fi
+    # 撮影専用に作った端末だけを、成否にかかわらず残さず消す。
+    if [ -n "$udid" ]; then
+        xcrun simctl shutdown "$udid" 2>/dev/null || true
+        xcrun simctl delete "$udid" 2>/dev/null || echo "!! failed to delete simulator: $udid" >&2
+    fi
+    if [ -n "$staging" ]; then rm -rf -- "$staging"; fi
+    if [ -n "$bridge" ]; then rm -rf -- "$bridge"; fi
+    rm -rf -- "$lock"
+}
+trap cleanup EXIT
+# macOS の bash 3.2 はシグナルで終わると EXIT trap を走らせないので、exit を経由させる。
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-# 主設計ターゲットである iOS 26 の基準スクリーンショットを撮るため、同名の古い Simulator が boot 済みでも選ばない。
-udid="$(
-    xcrun simctl list devices available -j |
+# 主設計ターゲットである iOS 26 の基準スクリーンショットを撮るため、導入済みの最新の 26.x を使う。
+runtime="$(
+    xcrun simctl list runtimes -j |
         python3 -c '
 import json, sys
-name = sys.argv[1]
-raw = json.load(sys.stdin)["devices"]
 candidates = [
-    d for runtime, devices in raw.items()
-    if "iOS-26-" in runtime
-    for d in devices if d["name"] == name
+    r for r in json.load(sys.stdin)["runtimes"]
+    if r.get("isAvailable") and ".SimRuntime.iOS-26-" in r["identifier"]
 ]
-candidates.sort(key=lambda d: d["state"] != "Booted")
-print(candidates[0]["udid"] if candidates else "")
-' "$device_name"
+candidates.sort(key=lambda r: [int(n) for n in r["version"].split(".")])
+print(candidates[-1]["identifier"] if candidates else "")
+'
 )"
-if [ -z "$udid" ]; then
-    echo "iOS 26 simulator not found: $device_name" >&2
+if [ -z "$runtime" ]; then
+    echo "iOS 26 simulator runtime is not installed (required to capture on $device_name)" >&2
     exit 1
 fi
+# 既存の端末は外観・アプリ・Keychain を壊さないよう触らず、撮影のたびに使い捨ての端末を作る。
+# 新品なので期限切れの token も残らず、撮影は必ず新規認証から始まる。
+udid="$(xcrun simctl create "Musicfin Capture $device_name $$" "$device_type" "$runtime")"
 destination="platform=iOS Simulator,id=$udid"
-if ! xcrun simctl list devices booted | grep -q "$udid"; then
-    xcrun simctl boot "$udid"
-    xcrun simctl bootstatus "$udid" -b
-fi
+xcrun simctl boot "$udid"
+xcrun simctl bootstatus "$udid" -b
 xcrun simctl ui "$udid" appearance dark
 
 parent="$(dirname "$shot_root")"
@@ -95,15 +115,6 @@ parent="$(cd "$parent" && pwd)"
 staging="$(mktemp -d "$parent/.capture.XXXXXX")"
 shot_dir="$staging"
 bridge="$(mktemp -d "$parent/.capture-bridge.XXXXXX")"
-worker_pid=""
-cleanup() {
-    if [ -n "$worker_pid" ]; then
-        kill "$worker_pid" 2>/dev/null || true
-        wait "$worker_pid" 2>/dev/null || true
-    fi
-    rm -rf -- "$staging" "$bridge" "$lock"
-}
-trap cleanup EXIT
 if [ "$ipad" -eq 1 ]; then
     capture_width=2732
     capture_height=2048
@@ -115,8 +126,6 @@ scripts/native-screenshot-worker.sh \
     --bridge "$bridge" --output "$shot_dir" --udid "$udid" \
     --width "$capture_width" --height "$capture_height" &
 worker_pid=$!
-# 期限切れの Keychain token が残るとログイン済み表示のまま全 API が空になるため、撮影は必ず新規認証から始める。
-xcrun simctl uninstall "$udid" jp.qleap.musicfin 2>/dev/null || true
 status=0
 test_methods=(testCaptureLoginScreens testCaptureAppScreens)
 required_methods=("${test_methods[@]}")
@@ -264,5 +273,3 @@ fi
 
 printf '\n==> generated\n'
 find "$shot_root" -maxdepth 1 -name '*.png' | sort
-rm -rf -- "$lock"
-trap - EXIT

@@ -86,6 +86,19 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Tests/JellyfinStreamURLTests.swift -o "$test_dir/jellyfin-stream-url-tests"
 "$test_dir/jellyfin-stream-url-tests"
 
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+URLs.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Tests/JellyfinPaginationAndPolicyTests.swift -o "$test_dir/jellyfin-pagination-policy-tests"
+"$test_dir/jellyfin-pagination-policy-tests"
+
 # AuthStore は JellyfinSDK を読み込むので、それを使うテストには依存を先に組み立てて渡す。
 deps=$(./scripts/build-unit-test-deps.sh "$test_dir/deps-macos")
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
@@ -116,6 +129,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Features/Library/LibraryDataSource.swift \
   Musicfin/Features/Library/LibraryRequestLedger.swift \
   Musicfin/Features/Library/LibraryStore.swift \
+  Musicfin/Features/Library/LibraryStore+Lists.swift \
   Tests/LibraryStoreTests.swift -o "$test_dir/library-store-tests"
 "$test_dir/library-store-tests"
 
@@ -131,6 +145,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Features/Library/LibraryDataSource.swift \
   Musicfin/Features/Library/LibraryRequestLedger.swift \
   Musicfin/Features/Library/LibraryStore.swift \
+  Musicfin/Features/Library/LibraryStore+Lists.swift \
   Musicfin/Features/Library/LibraryStore+Jellyfin.swift \
   Tests/LibraryRefreshTests.swift -o "$test_dir/library-refresh-tests"
 "$test_dir/library-refresh-tests"
@@ -148,10 +163,49 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Features/Library/LibraryDataSource.swift \
   Musicfin/Features/Library/LibraryRequestLedger.swift \
   Musicfin/Features/Library/LibraryStore.swift \
+  Musicfin/Features/Library/LibraryStore+Lists.swift \
   Musicfin/Features/Library/LibraryStore+Playlists.swift \
   Musicfin/Features/Library/LibraryStore+Jellyfin.swift \
   Tests/PlaylistCRUDTests.swift -o "$test_dir/playlist-crud-tests"
 "$test_dir/playlist-crud-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Playlists.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Features/Library/LibraryFeed.swift \
+  Musicfin/Features/Library/MediaPageCollection.swift \
+  Musicfin/Features/Library/LibraryDataSource.swift \
+  Musicfin/Features/Library/LibraryRequestLedger.swift \
+  Musicfin/Features/Library/LibraryStore.swift \
+  Musicfin/Features/Library/LibraryStore+Lists.swift \
+  Musicfin/Features/Library/LibraryStore+Playlists.swift \
+  Musicfin/Features/Library/LibraryStore+Jellyfin.swift \
+  Tests/PlaylistIntegrityTests.swift -o "$test_dir/playlist-integrity-tests"
+"$test_dir/playlist-integrity-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Playlists.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Features/Library/LibraryFeed.swift \
+  Musicfin/Features/Library/MediaPageCollection.swift \
+  Musicfin/Features/Library/LibraryDataSource.swift \
+  Musicfin/Features/Library/LibraryRequestLedger.swift \
+  Musicfin/Features/Library/LibraryStore.swift \
+  Musicfin/Features/Library/LibraryStore+Lists.swift \
+  Musicfin/Features/Library/LibraryStore+Playlists.swift \
+  Musicfin/Features/Library/LibraryStore+Jellyfin.swift \
+  Tests/PlaylistReconciliationTests.swift -o "$test_dir/playlist-reconciliation-tests"
+"$test_dir/playlist-reconciliation-tests"
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
@@ -160,6 +214,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Features/Library/LibraryDataSource.swift \
   Musicfin/Features/Library/LibraryRequestLedger.swift \
   Musicfin/Features/Library/LibraryStore.swift \
+  Musicfin/Features/Library/LibraryStore+Lists.swift \
   Tests/FavoritesSyncTests.swift -o "$test_dir/favorites-sync-tests"
 "$test_dir/favorites-sync-tests"
 
@@ -188,6 +243,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Features/Library/LibraryDataSource.swift \
   Musicfin/Features/Library/LibraryRequestLedger.swift \
   Musicfin/Features/Library/LibraryStore.swift \
+  Musicfin/Features/Library/LibraryStore+Lists.swift \
   Musicfin/Features/Library/LibraryStore+Jellyfin.swift \
   Tests/HomeAndPagingIntegrationTests.swift -o "$test_dir/home-and-paging-tests"
 "$test_dir/home-and-paging-tests"
@@ -267,6 +323,12 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Features/Library/LibrarySort.swift \
+  Tests/LibraryIndexSearchTests.swift -o "$test_dir/library-index-search-tests"
+"$test_dir/library-index-search-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
   Musicfin/Features/NowPlaying/LyricsBoundary.swift \
   Tests/LyricsBoundaryTests.swift -o "$test_dir/lyrics-boundary-tests"
 "$test_dir/lyrics-boundary-tests"
@@ -276,6 +338,12 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Player/PlaybackReporter.swift \
   Tests/PlaybackReporterTests.swift -o "$test_dir/playback-reporter-tests"
 "$test_dir/playback-reporter-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Tests/TimeIntervalTicksTests.swift -o "$test_dir/time-interval-ticks-tests"
+"$test_dir/time-interval-ticks-tests"
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinModels.swift \
@@ -329,6 +397,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
   Musicfin/Player/PlaybackReporter.swift \
   Musicfin/Core/Downloads/DownloadModels.swift \
+  Musicfin/Core/Downloads/DownloadBackgroundTransfer.swift \
   Musicfin/Core/Downloads/DownloadFileTransfer.swift \
   Musicfin/DesignSystem/ArtworkRequest.swift \
   Tests/DownloadURLAndSettingsTests.swift -o "$test_dir/download-url-and-settings-tests"
@@ -346,8 +415,11 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
   Musicfin/Player/PlaybackReporter.swift \
   Musicfin/Core/Downloads/DownloadModels.swift \
+  Musicfin/Core/Downloads/DownloadBackgroundTransfer.swift \
+  Musicfin/Core/Downloads/DownloadAudioValidation.swift \
   Musicfin/Core/Downloads/DownloadFileTransfer.swift \
   Musicfin/Core/Downloads/DownloadDiskStorage.swift \
+  Musicfin/Core/Downloads/DownloadDiskStorage+Accounting.swift \
   Tests/DownloadFileTransferTests.swift -o "$test_dir/download-file-transfer-tests"
 "$test_dir/download-file-transfer-tests"
 
@@ -363,10 +435,32 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
   Musicfin/Player/PlaybackReporter.swift \
   Musicfin/Core/Downloads/DownloadModels.swift \
+  Musicfin/Core/Downloads/DownloadBackgroundTransfer.swift \
   Musicfin/Core/Downloads/DownloadFileTransfer.swift \
   Musicfin/Core/Downloads/DownloadDiskStorage.swift \
+  Musicfin/Core/Downloads/DownloadDiskStorage+Accounting.swift \
   Tests/DownloadDiskStorageTests.swift -o "$test_dir/download-disk-storage-tests"
 "$test_dir/download-disk-storage-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
+  Musicfin/Core/Settings/PlaybackSettings.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+URLs.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Core/Downloads/DownloadModels.swift \
+  Musicfin/Core/Downloads/DownloadBackgroundTransfer.swift \
+  Musicfin/Core/Downloads/DownloadAudioValidation.swift \
+  Musicfin/Core/Downloads/DownloadFileTransfer.swift \
+  Musicfin/Core/Downloads/DownloadDiskStorage.swift \
+  Musicfin/Core/Downloads/DownloadDiskStorage+Accounting.swift \
+  Tests/DownloadBackgroundAndAudioTests.swift -o "$test_dir/download-background-audio-tests"
+"$test_dir/download-background-audio-tests"
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinCoding.swift \
@@ -385,6 +479,61 @@ xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Tests/DownloadStoreTestRig.swift \
   Tests/DownloadStoreTests.swift -o "$test_dir/download-store-tests"
 "$test_dir/download-store-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
+  Musicfin/Core/Settings/PlaybackSettings.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+URLs.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Core/Downloads/*.swift \
+  Musicfin/DesignSystem/ArtworkRequest.swift \
+  Musicfin/DesignSystem/ArtworkDataStore.swift \
+  Musicfin/DesignSystem/DownloadStatusButton.swift \
+  Tests/DownloadStoreTestRig.swift \
+  Tests/ContainerDownloadTargetTests.swift -o "$test_dir/container-download-target-tests"
+"$test_dir/container-download-target-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
+  Musicfin/Core/Settings/PlaybackSettings.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+URLs.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Core/Downloads/*.swift \
+  Musicfin/DesignSystem/ArtworkRequest.swift \
+  Musicfin/DesignSystem/ArtworkDataStore.swift \
+  Tests/DownloadStoreTestRig.swift \
+  Tests/DownloadDurabilityTests.swift -o "$test_dir/download-durability-tests"
+"$test_dir/download-durability-tests"
+
+xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
+  Musicfin/Core/Jellyfin/JellyfinCoding.swift \
+  Musicfin/Core/Jellyfin/JellyfinModels.swift \
+  Musicfin/Core/Settings/StreamQuality.swift \
+  Musicfin/Core/Settings/DownloadQuality.swift \
+  Musicfin/Core/Settings/PlaybackSettings.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Music.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+URLs.swift \
+  Musicfin/Core/Jellyfin/JellyfinClient+Downloads.swift \
+  Musicfin/Player/PlaybackReporter.swift \
+  Musicfin/Core/Downloads/*.swift \
+  Musicfin/DesignSystem/ArtworkRequest.swift \
+  Musicfin/DesignSystem/ArtworkDataStore.swift \
+  Tests/DownloadStoreTestRig.swift \
+  Tests/DownloadWakeupDurabilityTests.swift -o "$test_dir/download-wakeup-durability-tests"
+"$test_dir/download-wakeup-durability-tests"
 
 xcrun swiftc -parse-as-library -swift-version 6 -default-isolation MainActor \
   Musicfin/Core/Jellyfin/JellyfinCoding.swift \
@@ -461,6 +610,7 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -default-isolation 
   Musicfin/Features/Library/LibraryDataSource.swift \
   Musicfin/Features/Library/LibraryRequestLedger.swift \
   Musicfin/Features/Library/LibraryStore.swift \
+  Musicfin/Features/Library/LibraryStore+Lists.swift \
   Musicfin/DesignSystem/ArtworkRequest.swift \
   Musicfin/DesignSystem/ArtworkDataStore.swift \
   Musicfin/DesignSystem/ArtworkPrefetch.swift \

@@ -7,45 +7,88 @@ import os
 @MainActor
 @Observable
 final class DownloadStore {
-    private(set) var tracksByID: [String: DownloadedTrack] = [:]
-    private(set) var containersByID: [String: DownloadedContainer] = [:]
+    var tracksByID: [String: DownloadedTrack] = [:]
+    var containersByID: [String: DownloadedContainer] = [:]
     /// 終わっていない曲だけを持つ。保存が済むと `tracksByID` へ移る。
-    private(set) var tasksByTrackID: [String: DownloadTaskState] = [:]
+    var tasksByTrackID: [String: DownloadTaskState] = [:]
+    var ledgerState: DownloadLedgerState = .idle
+    /// 一覧のどの曲にも使われていないのに、端末に残っている量。
+    var orphanedBytes: Int64 = 0
     var errorMessage: String?
     /// ファイルを消す直前に呼ぶ。再生中の曲を先に手放させ、消えたファイルを読ませない。
     @ObservationIgnored var onBeforeDeleteTracks: ((Set<String>) -> Void)?
     @ObservationIgnored let storage: DownloadDiskStorage
 
-    @ObservationIgnored private let transfer: any DownloadTransferClient
+    @ObservationIgnored let transfer: any DownloadTransferClient
+    @ObservationIgnored let durationProbe: any AudioDurationProbing
     @ObservationIgnored private let maxConcurrentDownloads: Int
     @ObservationIgnored let isOnCellularProvider: @MainActor () -> Bool
     @ObservationIgnored var cellularState: Bool?
-    @ObservationIgnored private var client: JellyfinClient?
-    @ObservationIgnored private(set) var settings: PlaybackSettings?
-    @ObservationIgnored private(set) var account: DownloadAccountKey?
+    /// テザリングなど、Wi-Fi に見えても従量課金の回線にいるか。
+    @ObservationIgnored var expensiveNetworkState: Bool?
+    @ObservationIgnored var client: JellyfinClient?
+    @ObservationIgnored var settings: PlaybackSettings?
+    @ObservationIgnored var account: DownloadAccountKey?
     /// ログアウトの通知が接続先の変更より後に届いても、消す相手が分かるようにする。
-    @ObservationIgnored private var lastAccount: DownloadAccountKey?
+    @ObservationIgnored var lastAccount: DownloadAccountKey?
     /// 一覧を読み終えるまで nil。それまでに頼まれた曲は待たせる。
-    @ObservationIgnored private(set) var session: DownloadStorageSession?
-    @ObservationIgnored private var loading: Task<Void, Never>?
+    @ObservationIgnored var session: DownloadStorageSession?
+    @ObservationIgnored var loading: Task<Void, Never>?
     /// 接続先を切り替えた回数。待っている間に変わっていたら、その結果は前の利用者のもの。
-    @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var jobs: [String: DownloadJob] = [:]
-    @ObservationIgnored private(set) var queue: [String] = []
+    @ObservationIgnored var generation = 0
+    @ObservationIgnored var jobs: [String: DownloadJob] = [:]
+    @ObservationIgnored var queue: [String] = []
     /// 取り消した受信も、止まり終えるまでは数に入れて同時実行の上限を守る。
-    @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var running: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored let attempts = DownloadAttemptTracker()
+
+    /// 前回の起動から残った受信との突き合わせ。済むまで始めると、同じ曲を二重に受け取ってしまう。
+    @ObservationIgnored var reconciling: Task<Void, Never>?
+    @ObservationIgnored var reconciledSessionID: UUID?
+    /// 前回の起動で届き終えていて、保存を待っている曲。
+    @ObservationIgnored var stagedTrackIDs: Set<String> = []
+
+    @ObservationIgnored var pendingJobsPersistTask: Task<Void, Never>?
+    /// 接続先を離れるときの後始末。次の一覧は、これが済んでから読む。
+    @ObservationIgnored var pendingResetFlushTask: Task<Void, Never>?
+    @ObservationIgnored var pendingJobsDirty = false
+    /// 書いている間に変わったかを見分ける。変わっていれば、もう一度書くまで控えは古いまま。
+    @ObservationIgnored var pendingJobsMutationVersion = 0
+    /// 端末に書けた最後の `pendingJobsMutationVersion`。
+    @ObservationIgnored var pendingJobsPersistedVersion = 0
+    @ObservationIgnored var pendingJobsPersistError: (any Error)?
+    @ObservationIgnored var nextEnqueueOrder = 0
+
+    /// 端末にまだ書けていない控え。書けるまで覚えておき、次の曲の保存と一緒に書く。
+    @ObservationIgnored var unpersistedContainerIDs: Set<String> = []
+    @ObservationIgnored var containerVersions: [String: Int] = [:]
+    @ObservationIgnored var containerSaves: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var pendingContainerArtworkIDs: Set<String> = []
+    @ObservationIgnored var containerArtworkTasks: [String: (allowsCellular: Bool, task: Task<Void, Never>)] = [:]
+
+    /// 失効したトークンで送り続けないよう、新しいトークンが届くまで止める。
+    @ObservationIgnored var awaitingCredentialRenewal = false
+    @ObservationIgnored var blockedCredentialTag: String?
+    @ObservationIgnored var lastCredentialTag: String?
     /// 画像の読み込みは別のアクターから呼ばれる。メインスレッドを待たせず場所だけを渡す。
     @ObservationIgnored nonisolated let artworkAccount = Mutex<DownloadAccountKey?>(nil)
-    @ObservationIgnored private let logger = Logger(subsystem: "jp.qleap.musicfin", category: "DownloadStore")
+    @ObservationIgnored let logger = Logger(subsystem: "jp.qleap.musicfin", category: "DownloadStore")
 
     init(
         storage: DownloadDiskStorage = .shared,
         transfer: any DownloadTransferClient = URLSessionDownloadTransferClient(),
+        durationProbe: (any AudioDurationProbing)? = nil,
         maxConcurrentDownloads: Int = 2,
         isOnCellularProvider: @escaping @MainActor () -> Bool = { false }
     ) {
         self.storage = storage
         self.transfer = transfer
+        // 調べている間の別名も予約し、画面からの一時ファイルの消去に巻き込ませない。
+        self.durationProbe =
+            durationProbe
+            ?? AVAssetAudioDurationProbe(
+                reserveLink: { storage.reserveTemporaryFile(fileExtension: $0) },
+                releaseLink: { storage.releaseTemporaryFile($0) })
         self.maxConcurrentDownloads = max(1, maxConcurrentDownloads)
         self.isOnCellularProvider = isOnCellularProvider
     }
@@ -63,18 +106,23 @@ final class DownloadStore {
                 ? client.userID.map { DownloadAccountKey(serverURL: client.serverURL, userID: $0) } : nil
         }
         self.client = account == nil ? nil : client
+        let credentialTag = self.client?.downloadCredentialTag
         if account != self.account {
             reset()
             self.account = account
             artworkAccount.withLock { $0 = account }
+        } else if credentialTag != lastCredentialTag {
+            discardResumeData()
+        }
+        lastCredentialTag = credentialTag
+        if credentialTag == nil || credentialTag != blockedCredentialTag {
+            (awaitingCredentialRenewal, blockedCredentialTag) = (false, nil)
         }
         if let account { lastAccount = account }
         loadIfNeeded()
+        drainPendingContainerArtwork()
         pump()
     }
-
-    /// 保存済みの一覧を読み終えるまで待つ。
-    func waitUntilLoaded() async { await loading?.value }
 
     // MARK: - ダウンロードの操作
 
@@ -91,7 +139,9 @@ final class DownloadStore {
         loadIfNeeded()
         containersByID[container.id] = DownloadedContainer(
             item: container, trackIDs: tracks.map(\.id), downloadedAt: Date())
-        if session != nil { persistContainer(container.id) }
+        containerVersions[container.id, default: 0] += 1
+        unpersistedContainerIDs.insert(container.id)
+        persistContainer(container.id)
         for track in tracks { enqueue(track) }
         noteWaitingForWiFi()
         pump()
@@ -106,6 +156,7 @@ final class DownloadStore {
     }
 
     func resumeDownload(trackID: String) {
+        loadIfNeeded()
         requeue(trackID)
         noteWaitingForWiFi()
         pump()
@@ -115,64 +166,57 @@ final class DownloadStore {
 
     func cancelDownload(trackID: String) {
         discardJob(trackID)
+        markPendingJobsDirty()
         persistRemoval(ofContainers: dropEmptyContainers())
         pump()
     }
 
-    func pauseContainer(containerID: String) {
-        for id in trackIDs(inContainer: containerID) { pauseDownload(trackID: id) }
+    func pauseContainer(containerID: String, trackIDs: [String] = []) {
+        let targets = resolvedContainerDownload(containerID: containerID, trackIDs: trackIDs).trackIDs
+        for id in targets { pauseDownload(trackID: id) }
     }
 
-    func resumeContainer(containerID: String) {
-        for id in trackIDs(inContainer: containerID) { requeue(id) }
+    func resumeContainer(containerID: String, trackIDs: [String] = []) {
+        loadIfNeeded()
+        let targets = resolvedContainerDownload(containerID: containerID, trackIDs: trackIDs).trackIDs
+        for id in targets { requeue(id) }
         noteWaitingForWiFi()
         pump()
     }
 
+    /// 失敗した曲だけをやり直す。利用者が自分で止めた曲は動かさない。
+    func retryContainer(containerID: String, trackIDs: [String] = []) {
+        let targets = resolvedContainerDownload(containerID: containerID, trackIDs: trackIDs).trackIDs
+        for id in targets {
+            if case .failed = tasksByTrackID[id] { retryDownload(trackID: id) }
+        }
+    }
+
     /// 保存済みの曲は残す。
-    func cancelContainer(containerID: String) {
-        for id in trackIDs(inContainer: containerID) { discardJob(id) }
+    func cancelContainer(containerID: String, trackIDs: [String] = []) {
+        let targets = resolvedContainerDownload(containerID: containerID, trackIDs: trackIDs).trackIDs
+        // 画面に出ていない控えの曲も取り消す。残すと、利用者の知らないところで受信が続く。
+        for id in targets + (containersByID[containerID]?.trackIDs ?? []) { discardJob(id) }
+        markPendingJobsDirty()
         persistRemoval(ofContainers: dropEmptyContainers())
         pump()
-    }
-
-    func removeDownload(trackID: String) async { await remove(trackIDs: [trackID], containerIDs: []) }
-
-    /// ほかに保存したアルバムやプレイリストが使っている曲は残す。
-    func removeContainer(_ containerID: String) async {
-        let shared = Set(containersByID.values.filter { $0.id != containerID }.flatMap(\.trackIDs))
-        await remove(
-            trackIDs: Set(trackIDs(inContainer: containerID)).subtracting(shared), containerIDs: [containerID])
-    }
-
-    func removeAllDownloads() async {
-        if let session { await storage.discardUnreadableCatalogs(session: session) }
-        await remove(trackIDs: Set(tracksByID.keys).union(jobs.keys), containerIDs: Set(containersByID.keys))
-    }
-
-    /// ログアウトした利用者の曲を端末に残さない。再生は呼び出し側が先に止めておく。
-    func eraseCurrentAccountDownloads() async {
-        guard let target = account ?? lastAccount else { return }
-        reset()
-        // 同じ利用者がログインし直したときに、空の一覧から読み直させる。
-        (client, account, lastAccount) = (nil, nil, nil)
-        artworkAccount.withLock { $0 = nil }
-        await storage.erase(target)
     }
 }
 
 // MARK: - 順番待ちと受信
 
 extension DownloadStore {
-    private func enqueue(_ track: MediaItem) {
+    func enqueue(_ track: MediaItem) {
         guard tracksByID[track.id] == nil else { return }
         if jobs[track.id] != nil { return requeue(track.id) }
-        jobs[track.id] = DownloadJob(item: track, quality: settings?.downloadQuality ?? .high320)
+        jobs[track.id] = DownloadJob(
+            item: track, quality: settings?.downloadQuality ?? .high320, enqueuedOrder: takeEnqueueOrder())
         tasksByTrackID[track.id] = .queued
         queue.append(track.id)
+        markPendingJobsDirty()
     }
 
-    private func requeue(_ id: String) {
+    func requeue(_ id: String) {
         guard var job = jobs[id] else { return }
         switch tasksByTrackID[id] {
         case .paused, .failed: break
@@ -180,15 +224,29 @@ extension DownloadStore {
         }
         // 許可されない音質を変えてからやり直せるよう、今の設定に合わせる。
         if let quality = settings?.downloadQuality { job.adopt(quality) }
-        job.isAwaitingNetwork = false
+        (job.isAwaitingNetwork, job.isAutomaticRetry, job.isAwaitingStorage) = (false, false, false)
+        job.enqueuedOrder = takeEnqueueOrder()
         jobs[id] = job
         tasksByTrackID[id] = .queued
         queue.append(id)
+        markPendingJobsDirty()
     }
 
-    private func pump() {
-        guard let client, let session, !isWaitingForWiFi else { return }
-        let pipeline = DownloadPipeline(client: client, session: session, storage: storage, transfer: transfer)
+    private func takeEnqueueOrder() -> Int {
+        defer { nextEnqueueOrder += 1 }
+        return nextEnqueueOrder
+    }
+
+    func pipeline(client: JellyfinClient, session: DownloadStorageSession) -> DownloadPipeline {
+        DownloadPipeline(
+            client: client, session: session, storage: storage, transfer: transfer, durationProbe: durationProbe)
+    }
+
+    func pump() {
+        guard let client, let session, reconciledSessionID == session.id, !awaitingCredentialRenewal,
+            !isWaitingForWiFi
+        else { return }
+        let pipeline = pipeline(client: client, session: session)
         while running.count < maxConcurrentDownloads,
             // 止めている途中の受信が終わるまでは、同じ曲を始めない。
             let index = queue.firstIndex(where: { jobs[$0]?.attempt == nil })
@@ -200,21 +258,27 @@ extension DownloadStore {
     private func start(_ id: String, with pipeline: DownloadPipeline) {
         guard var job = jobs[id] else { return }
         let attempt = UUID()
-        let destination = storage.reserveTemporaryFile()
         if job.allowsCellular == isWiFiOnly { job.resumeData = nil }
         if job.resumeData == nil { job.progress = 0 }
-        (job.attempt, job.destination, job.allowsCellular) = (attempt, destination, !isWiFiOnly)
+        (job.attempt, job.allowsCellular, job.committingContainers) = (attempt, !isWiFiOnly, [])
+        job.isAwaitingStorage = false
         jobs[id] = job
         tasksByTrackID[id] = .downloading(progress: job.progress, bytesReceived: 0, totalBytes: nil)
-        let order = DownloadPipeline.Order(
-            item: job.item, quality: job.quality, allowsCellular: job.allowsCellular, resumeData: job.resumeData,
-            destination: destination)
-        running[attempt] = Task {
+        attempts.begin(attempt)
+        running[attempt] = Task { [attempts] in
             let result: Result<DownloadedTrack, any Error>
             do {
+                let order = try await prepare(id, attempt, session: pipeline.session)
                 let track = try await pipeline.run(order) {
                     // 受け取り終えていれば、止める操作と行き違いになっても捨てずに保存する。
-                    self.jobs[id]?.attempt == attempt
+                    guard self.jobs[id]?.attempt == attempt else { return nil }
+                    let containers = self.unpersistedContainers(using: id)
+                    self.jobs[id]?.committingContainers = containers
+                    return containers
+                } onFallbackQuality: { quality in
+                    try await self.adoptFallback(quality, for: id, attempt, session: pipeline.session)
+                } onPhase: { phase in
+                    attempts.advance(attempt, to: phase)
                 } onProgress: { received, expected in
                     Task { @MainActor in self.noteProgress(id, attempt, received: received, expected: expected) }
                 }
@@ -222,8 +286,21 @@ extension DownloadStore {
             } catch {
                 result = .failure(error)
             }
-            finish(id, attempt, order.quality, session: pipeline.session, result)
+            finish(id, attempt, job.quality, pipeline: pipeline, result)
         }
+    }
+
+    /// 頼まれたことを端末に書いてから受信を始める。逆の順だと、直後に終了したときに誰も受け取らない受信が残る。
+    /// 同じ理由で、書けなければ受信も始めない。
+    private func prepare(
+        _ id: String, _ attempt: UUID, session: DownloadStorageSession
+    ) async throws -> DownloadPipeline.Order {
+        let job = try await persistBeforeTransfer(id, attempt, session: session)
+        let destination = storage.reserveTemporaryFile()
+        jobs[id]?.destination = destination
+        return DownloadPipeline.Order(
+            item: job.item, quality: job.quality, allowsCellular: job.allowsCellular, resumeData: job.resumeData,
+            destination: destination, attemptID: attempt)
     }
 
     private func noteProgress(_ id: String, _ attempt: UUID, received: Int64, expected: Int64) {
@@ -238,157 +315,78 @@ extension DownloadStore {
     }
 
     private func finish(
-        _ id: String, _ attempt: UUID, _ quality: DownloadQuality, session: DownloadStorageSession,
+        _ id: String, _ attempt: UUID, _ quality: DownloadQuality, pipeline: DownloadPipeline,
         _ result: Result<DownloadedTrack, any Error>
     ) {
         running[attempt] = nil
+        attempts.end(attempt)
         defer { pump() }
-        guard self.session == session else { return }
-        guard jobs[id]?.attempt == attempt else {
+        guard session == pipeline.session else { return }
+        guard var job = jobs[id], job.attempt == attempt else {
             // 保存と行き違いに取り消された。
             if case .success = result, jobs[id] == nil, tracksByID[id] == nil { persistRemoval(ofTracks: [id]) }
             return
         }
+        stagedTrackIDs.remove(id)
         switch result {
         case .success(let track):
             discardJob(id)
             tracksByID[id] = track
+            // 書いている間に中身が変わった控えは、まだ書けていない。
+            for entry in job.committingContainers where containerVersions[entry.container.id] == entry.version {
+                unpersistedContainerIDs.remove(entry.container.id)
+            }
+            markPendingJobsDirty()
+            // 取り直した曲で片付くことがある。普段は数え直さず、曲ごとにフォルダ全体を調べるのを避ける。
+            if orphanedBytes > 0 || hasUnreadableCatalog {
+                Task { await refreshAccounting(for: pipeline.session) }
+            }
         case .failure(let error):
             let interruption = error as? DownloadTransferInterruption
-            guard var job = jobs[id] else { return }
+            let credentialTag = pipeline.client.downloadCredentialTag
             (job.attempt, job.destination) = (nil, nil)
-            // 止めている間に音質を変えていたら、前の音質の続きは使えない。
-            job.resumeData = job.quality == quality ? interruption?.resumeData : nil
+            // 止めている間に音質やトークンが変わっていたら、前の要求の続きは使えない。
+            let canContinue =
+                job.quality == quality && credentialTag == client?.downloadCredentialTag
+                && !awaitingCredentialRenewal
+            job.resumeData = canContinue ? interruption?.resumeData : nil
             jobs[id] = job
+            markPendingJobsDirty()
             // こちらから止めたのなら、状態はもう書き換えてある。
             guard case .downloading = tasksByTrackID[id] else { return }
             let reason = DownloadError(interruption?.underlying ?? error)
-            logger.error("Download failed: \(String(describing: reason), privacy: .public)")
-            jobs[id]?.isAwaitingNetwork = reason == .network
-            tasksByTrackID[id] = .failed(message: reason.localizedDescription)
-            errorMessage = reason.localizedDescription
+            if reason == .http(status: 401) {
+                blockUntilRenewal(of: credentialTag)
+                tasksByTrackID[id] = .queued
+                queue.insert(id, at: 0)
+            } else {
+                markFailed(id, reason)
+            }
         }
+    }
+
+    func markFailed(_ id: String, _ reason: DownloadError) {
+        logger.error("Download failed: \(String(describing: reason), privacy: .public)")
+        queue.removeAll { $0 == id }
+        jobs[id]?.isAwaitingNetwork = reason == .network
+        tasksByTrackID[id] = .failed(message: reason.localizedDescription)
+        if reason != .network || jobs[id]?.isAutomaticRetry != true { errorMessage = reason.localizedDescription }
+        markPendingJobsDirty()
     }
 
     /// 受け取り済みの分を残して止める。
-    private func suspend(_ id: String, as state: DownloadTaskState) {
+    func suspend(_ id: String, as state: DownloadTaskState) {
         queue.removeAll { $0 == id }
         tasksByTrackID[id] = state
         if let destination = jobs[id]?.destination { transfer.pause(destination: destination) }
+        markPendingJobsDirty()
     }
 
-    private func discardJob(_ id: String) {
+    func discardJob(_ id: String) {
         if let attempt = jobs[id]?.attempt { running[attempt]?.cancel() }
         jobs[id] = nil
         tasksByTrackID[id] = nil
+        stagedTrackIDs.remove(id)
         queue.removeAll { $0 == id }
-    }
-
-    func applyNetworkPolicy() {
-        if isWaitingForWiFi {
-            for case (let id, .downloading) in tasksByTrackID {
-                suspend(id, as: .queued)
-                queue.insert(id, at: 0)
-            }
-        } else {
-            for (id, job) in jobs where job.isAwaitingNetwork { requeue(id) }
-        }
-        pump()
-    }
-}
-
-// MARK: - 一覧の読み書き
-
-extension DownloadStore {
-    /// 前の利用者の曲を画面にも受信にも残さない。端末のファイルには触れない。
-    private func reset() {
-        generation += 1
-        for task in running.values { task.cancel() }
-        (jobs, queue, loading, session) = ([:], [], nil, nil)
-        (tracksByID, containersByID, tasksByTrackID, errorMessage) = ([:], [:], [:], nil)
-    }
-
-    private func loadIfNeeded() {
-        guard let account, session == nil, loading == nil else { return }
-        let currentGeneration = generation
-        loading = Task {
-            do {
-                let opened = try await storage.open(account)
-                guard generation == currentGeneration else { return }
-                adopt(opened.catalog, session: opened.session)
-            } catch {
-                guard generation == currentGeneration else { return }
-                // 端末のロック中など読めないだけのこともある。次に接続先が決まったときか、次の操作で読み直す。
-                logger.error("Failed to open downloads: \(error.localizedDescription, privacy: .public)")
-                loading = nil
-            }
-        }
-    }
-
-    private func adopt(_ catalog: DownloadCatalog, session: DownloadStorageSession) {
-        self.session = session
-        tracksByID = catalog.tracks
-        // 読み終える前に頼まれた分は、まだ端末に書いていない。
-        let requested = containersByID.keys
-        containersByID.merge(catalog.containers) { requested, _ in requested }
-        for id in requested { persistContainer(id) }
-        for id in jobs.keys where tracksByID[id] != nil { discardJob(id) }
-        pump()
-    }
-
-    private func persistContainer(_ id: String) {
-        guard let session, let client, let container = containersByID[id] else { return }
-        let pipeline = DownloadPipeline(client: client, session: session, storage: storage, transfer: transfer)
-        Task {
-            do {
-                try await pipeline.save(container)
-                // 書いている間に取り消されたアルバムを、次の起動で復活させない。
-                if self.session == session, containersByID[id] == nil { return persistRemoval(ofContainers: [id]) }
-            } catch {
-                logger.error("Failed to save a container: \(error.localizedDescription, privacy: .public)")
-            }
-        }
-    }
-
-    /// 保存済みの曲も待っている曲も無くなったアルバムを外す。
-    private func dropEmptyContainers() -> Set<String> {
-        let empty = containersByID.values.filter { container in
-            !container.trackIDs.contains { tracksByID[$0] != nil || jobs[$0] != nil }
-        }.map(\.id)
-        for id in empty { containersByID[id] = nil }
-        return Set(empty)
-    }
-
-    private func persistRemoval(ofTracks trackIDs: Set<String> = [], ofContainers containerIDs: Set<String> = []) {
-        guard !trackIDs.isEmpty || !containerIDs.isEmpty else { return }
-        Task { await erase(trackIDs: trackIDs, containerIDs: containerIDs) }
-    }
-
-    /// 順番が大事。先に一覧から外して新しい再生に使わせず、次に再生中の曲を手放させ、最後にファイルを消す。
-    private func remove(trackIDs: Set<String>, containerIDs: Set<String>) async {
-        let removed = trackIDs.filter { tracksByID[$0] != nil }
-        for id in trackIDs {
-            discardJob(id)
-            tracksByID[id] = nil
-        }
-        for id in containerIDs { containersByID[id] = nil }
-        let emptied = dropEmptyContainers()
-        if !removed.isEmpty { onBeforeDeleteTracks?(removed) }
-        await erase(trackIDs: removed, containerIDs: containerIDs.union(emptied))
-        pump()
-    }
-
-    private func erase(trackIDs: Set<String>, containerIDs: Set<String>) async {
-        guard let session else { return }
-        do {
-            try await storage.remove(trackIDs: trackIDs, containerIDs: containerIDs, session: session)
-        } catch {
-            guard self.session == session else { return }
-            logger.error("Failed to remove downloads: \(error.localizedDescription, privacy: .public)")
-            errorMessage = DownloadError.removalFailed.localizedDescription
-            // ファイルが残っているのに消えたと見せると、容量だけが減らない。
-            guard let catalog = await storage.catalog(for: session), self.session == session else { return }
-            (tracksByID, containersByID) = (catalog.tracks, catalog.containers)
-        }
     }
 }

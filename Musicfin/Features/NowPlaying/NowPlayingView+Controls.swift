@@ -31,13 +31,18 @@ extension NowPlayingView {
             .truncationMode(.tail)
             .contentTransition(reduceMotion ? .identity : .interpolate)
             .geometryGroup()
-            // 固定 ID と再生中トラックの value を付けておくと、UI テストは同名要素を
-            // 総当たりせずこの要素だけを見て曲名を判定できる。
+            // UI テストは固定 ID の要素の label で曲を見分ける。value は VoiceOver がそのまま読み上げるので、
+            // サーバー内部の ID は載せず、聞いて意味の分かる再生状態だけを渡す。
             .accessibilityIdentifier("nowplaying.title")
-            .accessibilityValue(player.currentItem?.id ?? "")
+            .accessibilityValue(titleAccessibilityValue)
             // 省略された曲名の全文はここから読める。ボタンで包むと静的な文字でなくなり、見出しとして読まれない。
             .onTapGesture { showTrackInfo() }
             .accessibilityAction(named: String(localized: "曲の情報")) { showTrackInfo() }
+    }
+
+    private var titleAccessibilityValue: String {
+        guard player.currentItem != nil else { return "" }
+        return player.isPlaying ? String(localized: "再生中") : String(localized: "一時停止中")
     }
 
     private func showTrackInfo() {

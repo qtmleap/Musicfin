@@ -9,6 +9,8 @@ struct MiniPlayerView: View {
     var onFrameChange: (CGRect) -> Void = { _ in }
     /// iPad の detail 上では tab accessory の配置値を使わず、参照どおり 2 段表示へ固定する。
     var forceExpanded = false
+    /// iPad の detail が狭く、全操作を並べると曲名が読めなくなるか。`forceExpanded` のときだけ効く。
+    var isCompactPad = false
     /// 帯がタブバーと同じ行へ畳まれているか。環境値は iOS 26 にしか無いので、ここでは読まずに受け取る。
     /// 旧 OS には畳む仕組みが無く、既定の「開いたまま」で使う。
     var isInline = false
@@ -21,7 +23,9 @@ struct MiniPlayerView: View {
 
     var body: some View {
         if let track = player.currentItem {
-            if forceExpanded {
+            if forceExpanded, isCompactPad {
+                padCompactPlayer(track)
+            } else if forceExpanded {
                 padExpandedPlayer(track)
             } else {
                 standardPlayer(track)
@@ -77,6 +81,32 @@ struct MiniPlayerView: View {
         .sensoryFeedback(.selection, trigger: player.isShuffled)
         .sensoryFeedback(.selection, trigger: player.repeatMode)
         .padding(.horizontal, 12)
+        .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .global)
+        } action: {
+            onFrameChange($0)
+        }
+    }
+
+    /// iPad mini の縦向きなど。何の曲かが読めることを優先し、再生方式と前の曲はフルプレイヤーへ譲る。
+    /// 「…」も置けないので、同じ操作は曲名の長押しから届くようにする。
+    private func padCompactPlayer(_ track: MediaItem) -> some View {
+        HStack(spacing: 0) {
+            trackButton(track)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(1)
+                .contextMenu { TrackMenuItems(track: track) }
+            Spacer(minLength: 8)
+            playPauseButton
+            nextButton
+            glyphButton("quote.bubble", label: "歌詞") { onOpenPlayer(.lyrics) }
+                .accessibilityIdentifier("miniplayer.lyrics")
+            glyphButton("list.bullet", label: "キュー") { onOpenPlayer(.queue) }
+                .accessibilityIdentifier("miniplayer.queue")
+        }
+        .foregroundStyle(Color.primary)
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .global)
         } action: {

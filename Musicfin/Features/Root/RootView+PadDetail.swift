@@ -59,6 +59,11 @@ extension RootView {
             } action: {
                 padBottomSafeArea = $0
             }
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.width
+            } action: {
+                padDetailWidth = $0
+            }
     }
 
     /// 下端は窓の下端から測る（仕様 6 章）。差し込みは safe area の上に載るので、そのぶんを引く。
@@ -72,12 +77,13 @@ extension RootView {
         MiniPlayerView(
             onFrameChange: { miniPlayerSource.rect = $0 },
             forceExpanded: true,
+            isCompactPad: PadMiniPlayerLayout.isCompact(detailWidth: padDetailWidth),
             onOpenPlayer: openPlayer
         )
-        .frame(maxWidth: 689)
+        .frame(maxWidth: PadMiniPlayerLayout.maxBarWidth)
         .frame(height: PadShell.miniPlayerHeight)
         .compatibleGlass(in: .rect(cornerRadius: 24, style: .continuous))
-        .padding(.horizontal, 16)
+        .padding(.horizontal, PadMiniPlayerLayout.outerHorizontalPadding)
         .background { PlayerZoomSource(source: miniPlayerSource) }
         .frame(maxWidth: .infinity)
         .padding(.top, PadShell.miniPlayerTopSpacing)

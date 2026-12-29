@@ -58,11 +58,12 @@ extension DownloadStore {
 /// 確認を挟んでから消すダウンロード。メニュー・一覧・保存容量の画面で同じ確認を出す。
 enum DownloadRemoval: Identifiable {
     case track(MediaItem)
-    case container(MediaItem)
+    /// 曲を渡さなければ、保存したときの控えに載っている曲を消す。
+    case container(MediaItem, trackIDs: [String] = [])
 
     var item: MediaItem {
         switch self {
-        case .track(let item), .container(let item): item
+        case .track(let item), .container(let item, _): item
         }
     }
 
@@ -71,7 +72,7 @@ enum DownloadRemoval: Identifiable {
     func perform(on downloads: DownloadStore) async {
         switch self {
         case .track(let item): await downloads.removeDownload(trackID: item.id)
-        case .container(let item): await downloads.removeContainer(item.id)
+        case .container(let item, let trackIDs): await downloads.removeContainer(item.id, trackIDs: trackIDs)
         }
     }
 }
@@ -187,24 +188,34 @@ struct DownloadStatusButton: View {
             downloads.download(container: container, tracks: tracks)
         case (.waiting, .track(let track)), (.downloading, .track(let track)):
             downloads.pauseDownload(trackID: track.id)
-        case (.waiting, .container(let container, _)), (.downloading, .container(let container, _)):
-            downloads.pauseContainer(containerID: container.id)
+        case (.waiting, .container(let container, let tracks)), (.downloading, .container(let container, let tracks)):
+            downloads.pauseContainer(
+                containerID: container.id, trackIDs: targetIDs(of: container, tracks, in: downloads))
         case (.paused, .track(let track)): downloads.resumeDownload(trackID: track.id)
-        case (.paused, .container(let container, _)): downloads.resumeContainer(containerID: container.id)
+        case (.paused, .container(let container, let tracks)):
+            downloads.resumeContainer(
+                containerID: container.id, trackIDs: targetIDs(of: container, tracks, in: downloads))
         case (.failed, .track(let track)): downloads.retryDownload(trackID: track.id)
-        case (.failed, .container(_, let tracks)):
-            for track in tracks {
-                if case .failed = downloads.taskState(for: track.id) { downloads.retryDownload(trackID: track.id) }
-            }
+        case (.failed, .container(let container, let tracks)):
+            downloads.retryContainer(
+                containerID: container.id, trackIDs: targetIDs(of: container, tracks, in: downloads))
         case (.downloaded, .track(let track)): removal = .track(track)
-        case (.downloaded, .container(let container, _)): removal = .container(container)
+        case (.downloaded, .container(let container, let tracks)):
+            removal = .container(container, trackIDs: targetIDs(of: container, tracks, in: downloads))
         }
     }
 
     private func cancel(on downloads: DownloadStore) {
         switch target {
         case .track(let track): downloads.cancelDownload(trackID: track.id)
-        case .container(let container, _): downloads.cancelContainer(containerID: container.id)
+        case .container(let container, let tracks):
+            downloads.cancelContainer(
+                containerID: container.id, trackIDs: targetIDs(of: container, tracks, in: downloads))
         }
+    }
+
+    /// 出ている状態を数えたのと同じ曲。控えだけから探すと、表示と違う曲を操作してしまう。
+    private func targetIDs(of container: MediaItem, _ tracks: [MediaItem], in downloads: DownloadStore) -> [String] {
+        downloads.resolvedContainerDownload(containerID: container.id, trackIDs: tracks.map(\.id)).trackIDs
     }
 }

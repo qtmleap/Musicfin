@@ -16,7 +16,6 @@
   },
   "stories": [
     {"id":"home","category":"Home","title":"Home","description":"ホームの通常表示","devices":{"iPhone":{"reference":"iPhone/home.webp","capture":"home"},"iPad":{"reference":"iPad/home.webp","capture":"home"}}},
-    {"id":"apple-account-sheet","category":"Account","title":"Apple Account","description":"Apple Accountのフルハイトシート","devices":{"iPhone":{"reference":"iPhone/apple-account-sheet.webp"}}},
     {"id":"music-account-sheet","category":"Account","title":"Music Account","description":"Music Accountのコンパクトシート","devices":{"iPad":{"reference":"iPad/music-account-sheet.webp","capture":"account"}}},
     {"id":"library","category":"Library","title":"Library","description":"ライブラリのルート","devices":{"iPhone":{"reference":"iPhone/library.webp","capture":"library"}}},
     {"id":"library-playlists","category":"Library","title":"Playlists","description":"プレイリスト一覧","devices":{"iPhone":{"reference":"iPhone/library-playlists.webp","capture":"playlists"}}},
