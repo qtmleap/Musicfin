@@ -1,6 +1,6 @@
 name: Deployment
 
-# One of exactly two workflows; checks live in integration.yaml.
+# Releases live here and checks in integration.yaml; retry.yaml only reruns jobs that never got a Mac.
 # Musicfin is public, so every job runs on a GitHub-hosted runner.
 # Environment の deployment branch 規則は pull_request の merge ref を拒否するため、
 # develop / master への push で起動する。push が「新しい PR マージ 1 回分」であることは、
@@ -22,6 +22,7 @@ concurrency:
 jobs:
   verify:
     name: Verify merge
+    # 検証は初回だけ。再実行では初回の結果をそのまま使い、全ジョブの再実行は配信ごと止まる。
     if: github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -42,7 +43,7 @@ jobs:
       # 秘密は一切渡さない。ワークスペースを root 所有にしないよう呼び出し元の uid で走らせる。
       - name: Verify that this push is a new PR merge
         id: verify
-        uses: qtmleap/actions/actions/verify-merge@00c36aeda988735333907b407d98f6a4a9478b64
+        uses: qtmleap/actions/actions/verify-merge@9488e769af6cea07d9bd0490de6fc3fec0d66444
         with:
           adapter: fastlane/lib/merge_verifier.rb
           github-token: ${{ github.token }}
@@ -50,10 +51,15 @@ jobs:
   deploy:
     name: Deploy to TestFlight
     needs: verify
-    # 検証ジョブを再実行しない場合も、配信ジョブ自体で二重配信を止める。
-    if: success() && !cancelled() && github.run_attempt == 1
+    # 「失敗したジョブの再実行」では成功済みの verify の結果と出力が残る。二重配信は下の確認で止める。
+    if: success() && !cancelled() && needs.verify.result == 'success'
     runs-on: xcode-27
     environment: testflight
+    # 以前の試行を確かめるための読み取りだけを足す。
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     # hosted runner は依存の取得とアーカイブに時間がかかる。
     timeout-minutes: 90
     env:
@@ -78,6 +84,14 @@ jobs:
         with:
           ruby-version: '3.4.10'
           bundler: none
+      # 再実行では、以前の試行の配信ジョブに Mac が一度も割り当てられなかった場合だけ先へ進む。
+      - name: Refuse a rerun unless no earlier attempt started
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        uses: qtmleap/actions/actions/run-adapter@9488e769af6cea07d9bd0490de6fc3fec0d66444
+        with:
+          adapter: fastlane/adapter.rb
+          operation: authorize-attempt
       # 共通の setup-ruby は rbenv に入った MRI を探すが、hosted runner には rbenv が無い。
       - name: Expose the hosted Ruby to the shared setup
         run: |
@@ -85,11 +99,13 @@ jobs:
           mkdir -p "$HOME/.rbenv/versions"
           ln -s "$(ruby -e 'print RbConfig::CONFIG.fetch("prefix")')" "$HOME/.rbenv/versions/3.4.10"
       - name: Install locked Bundler and gems outside source
-        uses: qtmleap/actions/actions/setup-ruby@00c36aeda988735333907b407d98f6a4a9478b64
+        uses: qtmleap/actions/actions/setup-ruby@9488e769af6cea07d9bd0490de6fc3fec0d66444
         with:
           ruby-version: '3.4.10'
       - name: Validate merged deployment target
-        uses: qtmleap/actions/actions/run-adapter@00c36aeda988735333907b407d98f6a4a9478b64
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        uses: qtmleap/actions/actions/run-adapter@9488e769af6cea07d9bd0490de6fc3fec0d66444
         with:
           adapter: fastlane/adapter.rb
           operation: authorize
@@ -97,7 +113,7 @@ jobs:
       # 鍵は入力としてだけ渡し、環境変数・GITHUB_ENV・CLI には出さない。post ステップが失効させる。
       - name: Create short-lived signing token
         id: signing-token
-        uses: qtmleap/actions/actions/repository-token@00c36aeda988735333907b407d98f6a4a9478b64
+        uses: qtmleap/actions/actions/repository-token@9488e769af6cea07d9bd0490de6fc3fec0d66444
         with:
           client-id: ${{ secrets.MUSICFIN_MATCH_APP_CLIENT_ID }}
           private-key: ${{ secrets.MUSICFIN_MATCH_APP_PRIVATE_KEY }}
@@ -112,24 +128,26 @@ jobs:
         env:
           # GIT_CONFIG_* の認証を読ませるため、gym にシステムの git でパッケージを解決させる。
           GYM_USE_SYSTEM_SCM: 'true'
+          # lane 自身が再実行の可否を API で確かめ直す。アーカイブ中は他の資格情報と一緒に外れる。
+          GITHUB_TOKEN: ${{ github.token }}
           ASC_KEY_ID: ${{ secrets.MUSICFIN_ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.MUSICFIN_ASC_ISSUER_ID }}
           ASC_KEY_CONTENT: ${{ secrets.MUSICFIN_ASC_KEY_CONTENT }}
           MATCH_PASSWORD: ${{ secrets.MUSICFIN_MATCH_PASSWORD }}
           MATCH_GIT_TOKEN: ${{ steps.signing-token.outputs.token }}
-        uses: qtmleap/actions/actions/run-adapter@00c36aeda988735333907b407d98f6a4a9478b64
+        uses: qtmleap/actions/actions/run-adapter@9488e769af6cea07d9bd0490de6fc3fec0d66444
         with:
           adapter: fastlane/adapter.rb
           operation: release-ios
       - name: Recover temporary signing keychain
         if: always()
-        uses: qtmleap/actions/actions/run-adapter@00c36aeda988735333907b407d98f6a4a9478b64
+        uses: qtmleap/actions/actions/run-adapter@9488e769af6cea07d9bd0490de6fc3fec0d66444
         with:
           adapter: fastlane/adapter.rb
           operation: cleanup
       - name: Preserve shipped build record
         if: always()
-        uses: qtmleap/actions/actions/release-record@00c36aeda988735333907b407d98f6a4a9478b64
+        uses: qtmleap/actions/actions/release-record@9488e769af6cea07d9bd0490de6fc3fec0d66444
         with:
           expected-source-sha: ${{ needs.verify.outputs.sha }}
           name: testflight-shipped-${{ needs.verify.outputs.sha }}

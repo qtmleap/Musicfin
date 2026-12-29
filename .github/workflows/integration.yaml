@@ -1,6 +1,6 @@
 name: Integration
 
-# One of exactly two workflows; releases live in deployment.yaml.
+# Checks live here and releases in deployment.yaml; retry.yaml only reruns jobs that never got a Mac.
 # Musicfin is public, so every job runs on a GitHub-hosted runner.
 # Required checks: Commit Lint, Workflow & Policy, Unit Tests.
 on:
@@ -84,7 +84,7 @@ jobs:
             ruby -c "$file"
           done
       - name: Test deployment policy and TestFlight helpers
-        uses: qtmleap/actions/actions/ruby-check@00c36aeda988735333907b407d98f6a4a9478b64
+        uses: qtmleap/actions/actions/ruby-check@9488e769af6cea07d9bd0490de6fc3fec0d66444
         with:
           command: 'for test in fastlane/test/*_test.rb; do ruby "$test"; done'
       # 公開済みの版と同じか古い MARKETING_VERSION を、マージ前に止める。

@@ -1,10 +1,10 @@
-# 公開リポジトリは GitHub ホストの runner だけで動かし、ワークフローは 2 本に保つことを確かめる。
+# 公開リポジトリは GitHub ホストの runner だけで動かし、ワークフローは検査・配信の 2 本と補助の 1 本に保つことを確かめる。
 require "yaml"
 require_relative "../lib/merge_verifier"
 
 root = File.expand_path("../../.github", __dir__)
 names = Dir.children(File.join(root, "workflows")).sort
-raise "workflows must be integration.yaml and deployment.yaml only: #{names}" unless names == %w[deployment.yaml integration.yaml]
+raise "workflows must be integration.yaml, deployment.yaml and the retry.yaml helper only: #{names}" unless names == %w[deployment.yaml integration.yaml retry.yaml]
 
 integration, deployment = %w[integration deployment].map { |name| YAML.load_file(File.join(root, "workflows/#{name}.yaml")).fetch("jobs") }
 [integration, deployment].each do |jobs|
@@ -36,4 +36,4 @@ raise "private packages must not be cached" if sources.any? { |source| source.in
 
 # UI テストは PR の待ち時間に含めない。
 raise "UI tests must be manual" unless integration.fetch("ui-tests")["if"] == "github.event_name == 'workflow_dispatch'"
-puts "GitHub-hosted two-workflow requirements passed"
+puts "GitHub-hosted workflow requirements passed"
