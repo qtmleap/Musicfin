@@ -234,6 +234,7 @@ extension CaptureScreensUITests {
         try requireReleaseState(enteredText(of: server).isEmpty, "新しいSimulatorの空のサーバー入力欄が必要")
         try tapReleaseElement(server, message: "サーバーURLを入力できなかった")
         dismissReleaseKeyboardTutorial()
+        ensureReleaseKeyboardFocus(server)
         server.typeText(configuration.serverURL)
         try tapReleaseElement(connect, message: "公式デモへの接続を開始できなかった")
 
@@ -242,6 +243,7 @@ extension CaptureScreensUITests {
         let username = app.textFields["jellyfin.login.username"]
         try tapReleaseElement(username, message: "ユーザー名の入力欄が現れなかった")
         dismissReleaseKeyboardTutorial()
+        ensureReleaseKeyboardFocus(username)
         username.typeText("demo")
         let signIn = app.buttons["jellyfin.login.sign-in"]
         try tapReleaseElement(signIn, scrollIfNeeded: true, message: "空パスワードでのログインを開始できなかった")
@@ -330,6 +332,19 @@ extension CaptureScreensUITests {
         }
         try requireReleaseState(waitForReleaseState(timeout: 10) { element.isHittable }, message)
         element.tap()
+    }
+
+    @MainActor
+    private func ensureReleaseKeyboardFocus(_ field: XCUIElement) {
+        // 新規シミュレータではキーボード案内を閉じた直後に焦点が外れることがある。
+        for _ in 0..<3 {
+            if waitForReleaseState(
+                timeout: 2, condition: { (field.value(forKey: "hasKeyboardFocus") as? Bool) == true })
+            {
+                return
+            }
+            if field.isHittable { field.tap() }
+        }
     }
 
     @MainActor

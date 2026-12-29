@@ -19,7 +19,7 @@ let package = Package(
     name: "UnitTestDeps",
     platforms: [.macOS(.v14), .macCatalyst(.v17)],
     products: [.library(name: "UnitTestDeps", type: .dynamic, targets: ["UnitTestDeps"])],
-    dependencies: [.package(url: "https://github.com/qtmleap/JellyfinSDK.git", from: "0.2.0")],
+    dependencies: [.package(url: "https://github.com/qtmleap/JellyfinSDK.git", from: "0.4.1")],
     targets: [
         .target(name: "UnitTestDeps", dependencies: [.product(name: "JellyfinSDK", package: "JellyfinSDK")])
     ]
