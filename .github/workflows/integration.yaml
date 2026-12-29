@@ -243,6 +243,7 @@ jobs:
             -scmProvider system \
             -packageAuthorizationProvider netrc \
             -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             | tee build.log
       - name: Verify bundled privacy manifest
@@ -283,6 +284,7 @@ jobs:
             -scmProvider system \
             -packageAuthorizationProvider netrc \
             -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             | tee build.log
 
