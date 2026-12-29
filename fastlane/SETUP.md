@@ -323,8 +323,8 @@ API の失敗や不明な応答では再実行せず、`Retry` の run を失敗
 信頼するのは、runner が設定する run の番号と SHA、GitHub API の記録、lock の digest と一致した共通コードだけである。
 API を読めないときや、以前の試行が Mac を得ていたときは、これまでどおり拒否する。
 
-手で再実行するときは「Re-run failed jobs」を使う。`verify` は初回だけ動き、その結果と出力が引き継がれる。
-「Re-run all jobs」は `verify` を飛ばすので配信も行われない。
+手で再実行するときは「Re-run failed jobs」を使う。`verify` は動かず、初回の結果と出力が引き継がれる。
+「Re-run all jobs」では `verify` が 2 回目以降を拒否して失敗するので、配信も行われない。
 この変更より前にマージされた run は、当時のワークフローで動くので再実行しても配信されない。
 
 成功した配信記録は `testflight-shipped-<merge SHA>` artifact に90日保存する。

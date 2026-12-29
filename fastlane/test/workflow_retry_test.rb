@@ -32,7 +32,8 @@ raise "integration reruns must not share the group of first attempts" unless int
 }
 
 verify, deploy = deployment.fetch("jobs").values_at("verify", "deploy")
-raise "verify must stay first-attempt only" unless verify["if"] == "github.run_attempt == 1"
+# 条件を付けると、失敗したジョブだけの再実行でも deploy が飛ばされる (2 回目以降の拒否は共通の検証スクリプトが行う)。
+raise "verify must not have a condition" if verify.key?("if")
 raise "deploy must require the preserved verify result" unless deploy["if"] == "success() && !cancelled() && needs.verify.result == 'success'"
 # ジョブ名やラベルがずれると、以前の試行を見つけられず再実行できなくなる。
 raise "deploy job name and policy differ" unless deploy["name"] == DeploymentPolicy::DEPLOY_JOB
