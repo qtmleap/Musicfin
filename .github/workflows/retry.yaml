@@ -1,0 +1,38 @@
+name: Retry
+
+# integration.yaml と deployment.yaml を補助するだけで、検査も配信も行わない。
+# hosted の Mac が 15 分見つからないと GitHub がジョブを打ち切るので、その場合だけ同じ run を再実行する。
+# 判定の規則は qtmleap/actions の docs/consumer-contract.md にある。
+# workflow_run は既定ブランチ (master) にあるこのファイルからしか起動しない。develop に置くだけでは動かない。
+on:
+  workflow_run:
+    workflows: [Integration, Deployment]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: Retry jobs that never got a Mac
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+      pull-requests: read
+    steps:
+      # 起動元のコードは checkout も実行もしない。イベントからは番号だけを渡し、他は API で確かめる。
+      - uses: qtmleap/actions/actions/retry-unacquired@3b094862513119505d86848c4442cd1e5d2276dc
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          run-attempt: ${{ github.event.workflow_run.run_attempt }}
+          workflows: .github/workflows/integration.yaml .github/workflows/deployment.yaml
+          # develop と master は同じアプリへ配信するので、Deployment は全ブランチの新しい run を見る。
+          per-branch-workflows: .github/workflows/integration.yaml
+          runner-label: xcode-27

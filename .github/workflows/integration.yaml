@@ -1,6 +1,6 @@
 name: Integration
 
-# One of exactly two workflows; releases live in deployment.yaml.
+# Checks live here and releases in deployment.yaml; retry.yaml only reruns jobs that never got a Mac.
 # Musicfin is public, so every job runs on a GitHub-hosted runner.
 # Required checks: Commit Lint, Workflow & Policy, Unit Tests.
 on:
@@ -16,8 +16,10 @@ permissions:
   contents: read
 
 concurrency:
-  # Superseded PR runs cancel; each merged revision keeps its own evidence.
-  group: integration-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # Superseded PR runs cancel; each merged revision keeps its own evidence. A rerun gets a group of its own,
+  # so rerunning an old revision cannot cancel the run of a newer one (nor is it cancelled by it).
+  group: "integration-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}\
+    ${{ github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}"
   cancel-in-progress: true
 
 env:
@@ -87,7 +89,7 @@ jobs:
             ruby -c "$file"
           done
       - name: Test deployment policy and TestFlight helpers
-        uses: qtmleap/actions/actions/ruby-check@00c36aeda988735333907b407d98f6a4a9478b64
+        uses: qtmleap/actions/actions/ruby-check@3b094862513119505d86848c4442cd1e5d2276dc
         with:
           command: 'for test in fastlane/test/*_test.rb; do ruby "$test"; done'
       # 公開済みの版と同じか古い MARKETING_VERSION を、マージ前に止める。
@@ -246,6 +248,7 @@ jobs:
             -scmProvider system \
             -packageAuthorizationProvider netrc \
             -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             | tee build.log
       - name: Verify bundled privacy manifest
@@ -288,6 +291,7 @@ jobs:
             -scmProvider system \
             -packageAuthorizationProvider netrc \
             -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             | tee build.log
 

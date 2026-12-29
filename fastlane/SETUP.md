@@ -257,7 +257,7 @@ beta と Release Candidate は実体の名前で除外する。
 配信ジョブは `ruby/setup-ruby` の Ruby 3.4.10 と、`Gemfile.lock` の Bundler を使う。
 Linux の Fastlane helper テストと `verify` ジョブは、固定した Ruby 3.4.10 イメージで実行する。
 
-ワークフローは `integration.yaml` と `deployment.yaml` の 2 本だけにする。fork の PR では秘密の要らない
+検査と配信のワークフローは `integration.yaml` と `deployment.yaml` の 2 本だけにする。補助の `retry.yaml` は、この 2 本を再実行するだけで検査も配信もしない（下の「Mac が見つからなかったときの再実行」）。fork の PR では秘密の要らない
 `Commit Lint` と `Workflow & Policy` だけを実行し、非公開パッケージが必要な `Unit Tests` は実行しない。
 UI スモークテストと Release ビルドは、`Integration` の手動実行（`workflow_dispatch`）でだけ走る。
 
@@ -283,9 +283,49 @@ first parent が push の `before` と一致することを確認する。検証
 ビルド番号の採番とアップロードは全 PR で同じ concurrency group を使い、重ならないようにする。
 配信のビルド・アップロード中は、記録だけの PR も含めて別の PR をマージしない。
 Deployment run 全体が終了するまで待つ。
-同じ run の再実行は `GITHUB_RUN_ATTEMPT != 1` で拒否し、アップロード後の失敗による二重配信を避ける。
+同じ run の再実行は、以前の試行で `deploy` に Mac が一度も割り当てられなかった場合だけ許し、それ以外は拒否する。
 失敗時は Actions のログと App Store Connect の実際のビルドを確認し、必要な修正を新しい PR としてマージする。
 アップロード済みか不明な状態で再送しない。
+
+### Mac が見つからなかったときの再実行
+
+hosted の `xcode-27` が約 15 分見つからないと、GitHub はジョブを `cancelled` にする。`retry.yaml` は
+`Integration` と `Deployment` の完了を受けて、次をすべて満たすときだけ失敗したジョブを再実行する。
+
+- 失敗がすべて「Mac が割り当てられなかった」ジョブである。`cancelled`・runner なし・step 0 件・GitHub の注記
+  `The job was not acquired by Runner of type hosted even after multiple attempts` の 4 つがそろうものだけを数える。
+  本物の失敗や人によるキャンセルが 1 つでもあれば再実行しない。
+- 10 回目より前の試行で、その後に別の試行が始まっていない。
+- 新しい run が無い。`develop` と `master` は同じ TestFlight アプリへ配信するので、`Deployment` は全ブランチの新しい
+  run を状態に関係なく数える。`Integration` は同じブランチだけを見る。PR なら、開いていて head が同じである。push なら、待機中の別の run も無い。
+  一覧は `total_count` と件数が一致するまで読み、そろわなければ再実行しない。
+
+API の失敗や不明な応答では再実行せず、`Retry` の run を失敗にして見えるようにする。理由は run の概要に残る。
+判定と再実行の要求の間に新しい run が作られることは、API の確認だけでは防げない。その場合に他の run を
+取り消さないことは concurrency group で守る。
+
+- `Deployment` は `queue: max` で、待機中の run を取り消さずに並べる（GitHub の上限は 100 件）。並ぶ順番は
+  保証されない。再実行が新しい配信の後になったときは、下の確認が配信を拒否する。
+- `Integration` の再実行は run ごとの別の group に入り、新しい PR の run を取り消さない。代わりに、後から
+  push しても再実行中の古い run は自動では止まらず、終わるまで Mac を使う。初回どうしの取り消しは従来どおり。
+
+確実に再実行されるとは限らない。API の失敗、上限、待機中の別の配信などで見送ったときは手で再実行する。
+
+`workflow_run` は既定ブランチの `master` にある `retry.yaml` でしか起動しない。変更は `master` へ昇格して初めて効く。
+
+配信の再実行は、`retry.yaml` を信用せずに `fastlane/lib/deployment_policy.rb` が独自に確かめる。
+`deploy` の最初（gem の導入と資格情報より前）、lane の開始時、アップロード直前の 3 回、GitHub の API から
+以前の全試行を読み、`Deploy to TestFlight` がどれも上の 4 条件を満たすこと、どのブランチにも新しい Deployment が
+無いことを確認する。各試行のジョブは `run_attempt` がその試行の番号と一致し、試行ごとに別の ID でなければならない。
+別の試行の記録が返ったときや、run の一覧が欠けているときは拒否する。GitHub の一覧が件数ごと古い場合は
+見分けられないので、アップロード直前に `git ls-remote` でブランチの先端も確かめる。先端の確認は自分のブランチだけが対象である。
+初回の配信はこの確認を通らないので、`develop` と `master` の初回どうしの順番は保証しない。確認結果は環境変数・output・ファイルで渡さないので、値を書き込んで回避することはできない。
+信頼するのは、runner が設定する run の番号と SHA、GitHub API の記録、lock の digest と一致した共通コードだけである。
+API を読めないときや、以前の試行が Mac を得ていたときは、これまでどおり拒否する。
+
+手で再実行するときは「Re-run failed jobs」を使う。`verify` は初回だけ動き、その結果と出力が引き継がれる。
+「Re-run all jobs」は `verify` を飛ばすので配信も行われない。
+この変更より前にマージされた run は、当時のワークフローで動くので再実行しても配信されない。
 
 成功した配信記録は `testflight-shipped-<merge SHA>` artifact に90日保存する。
 CI は bot の Git コミットを作らない。オーケストレーターが artifact の SHA・ビルド番号・バージョンを

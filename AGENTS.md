@@ -44,10 +44,15 @@ This repository is public, so every CI job runs on a GitHub-hosted runner: `ubun
 (`.github/actions/select-xcode`). Do not cache SwiftPM downloads; fork pull requests can read the cache of a public
 repository, and QuantumLeap is private.
 
-`.github/workflows/` holds exactly two workflows. `integration.yaml` runs `Commit Lint`, `Workflow & Policy`
+`.github/workflows/` holds exactly two workflows that check or release, plus the helper `retry.yaml`.
+`integration.yaml` runs `Commit Lint`, `Workflow & Policy`
 (actionlint, ShellCheck, Fastlane guards, version, plist, icon and 400-line checks) and `Unit Tests`
 (swift-format, SwiftLint, unit tests and a Debug app build). The UI smoke tests and the Release build run only
-from a manual `workflow_dispatch`. `deployment.yaml` releases.
+from a manual `workflow_dispatch`. `deployment.yaml` releases. `retry.yaml` reruns the failed jobs of those two when
+GitHub never found an `xcode-27` Mac (cancelled after about 15 minutes, no runner, no steps), up to attempt 10. It
+skips runs with a real failure or a cancel, and runs only from the copy on the default branch, `master`. A retry is
+best effort: when it cannot decide safely it does nothing, and the failed jobs are rerun by hand. Keep `queue: max`
+in `deployment.yaml` and the separate rerun group in `integration.yaml`; they keep a rerun from cancelling other runs.
 
 When a request is finished — built, linted, verified — commit the work and open
 a PR targeting `develop`, or `master` when requested. **Only the Deployment
@@ -71,7 +76,10 @@ policies; do not claim that this workflow change isolates or removes those copie
 Use a merge commit or squash merge for release PRs. CI checks out the exact
 merge SHA and checks the live PR base branch tip before building and uploading;
 obsolete merges and dirty checkouts fail. Rebase merges with a record-only
-final commit are conservatively rejected. CI reruns cannot upload again.
+final commit are conservatively rejected. A rerun may upload only when GitHub's
+records prove that the deploy job of every earlier attempt never got a Mac and no
+newer Deployment run exists on either branch. If any attempt started, reruns are
+refused. Use "Re-run failed jobs", never "Re-run all jobs", which skips `verify`.
 Do not merge another PR, including a record-only PR, while Deployment CI is
 building or uploading. Wait for the entire deployment run to finish.
 

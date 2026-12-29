@@ -5,6 +5,14 @@ SharedActionsLoader.load!(app_root: root)
 operation = ARGV.shift
 abort "Unexpected arguments" unless ARGV.empty?
 case operation
+when "authorize-attempt"
+  # gem の導入や資格情報より前に、配信済みかもしれない run の再実行を止める。
+  require_relative "lib/deployment_policy"
+  begin
+    DeploymentPolicy.environment!(lane: :beta, env: ENV)
+  rescue DeploymentPolicy::Error => error
+    abort error.message
+  end
 when "authorize"
   abort "Authorization failed" unless system("bundle", "exec", "ruby", "fastlane/lib/deployment_policy.rb", chdir: root)
 when "release-ios"
