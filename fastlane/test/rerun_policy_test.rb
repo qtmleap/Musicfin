@@ -35,11 +35,13 @@ class RerunPolicyTest < Minitest::Test
       "MUSICFIN_VERIFIED_SHA" => SHA, "MUSICFIN_VERIFIED_PR" => "7"
     }
     @run = { id: RUN, run_attempt: 2, run_number: 35, workflow_id: 9, status: "in_progress", path: DeploymentPolicy::WORKFLOW,
-             event: "push", head_branch: "develop", head_sha: SHA, repository: { full_name: DeploymentPolicy::REPOSITORY } }
+             event: "push", created_at: "2026-12-29T07:32:35Z", head_branch: "develop", head_sha: SHA, repository: { full_name: DeploymentPolicy::REPOSITORY } }
     @deploys = { 1 => { runner_id: 0, runner_name: "", steps: [], conclusion: "cancelled" } }
     @verify = "success"
     @notes = [TIMEOUT]
     @newer = []
+    @hidden_runs = 0
+    @served_attempt = ->(attempt) { attempt }
     @failure = nil
     @api = FakeApi.new { |path| answer(path) }
   end
@@ -48,12 +50,13 @@ class RerunPolicyTest < Minitest::Test
     raise SharedCI::HostedRunner::Error, "GitHub API returned 500" if @failure && path.include?(@failure)
     case path
     when %r{/attempts/(\d+)/jobs\?}
-      attempt = Regexp.last_match(1).to_i
+      attempt = @served_attempt.call(Regexp.last_match(1).to_i)
       verify = { id: attempt * 10, name: "Verify merge", conclusion: @verify, runner_id: 3, runner_name: "GitHub Actions 3", steps: [{}], labels: ["ubuntu-latest"] }
       deploy = { id: attempt * 10 + 1, name: DeploymentPolicy::DEPLOY_JOB, labels: ["xcode-27"] }.merge(@deploys.fetch(attempt))
-      { total_count: 2, jobs: [verify, deploy].map { |job| { run_id: RUN, status: "completed" }.merge(job) } }
+      { total_count: 2, jobs: [verify, deploy].map { |job| { run_id: RUN, run_attempt: attempt, status: "completed" }.merge(job) } }
     when %r{/check-runs/\d+/annotations\?} then @notes.map { |message| { message: message } }
-    when %r{/workflows/9/runs\?branch=develop&event=push&} then { workflow_runs: @newer + [@run] }
+    when %r{/workflows/9/runs\?branch=develop&event=push&}
+      { total_count: @newer.length + 1 + @hidden_runs, workflow_runs: @newer + [@run] }
     when %r{/actions/runs/#{RUN}\z} then @run
     else raise "Unexpected API request: #{path}"
     end
@@ -115,6 +118,25 @@ class RerunPolicyTest < Minitest::Test
 
   def test_superseded_run_is_denied
     @newer = [{ id: 501, run_number: 36 }]
+    assert_denied(/newer run/)
+  end
+
+  # 試行 2 がアップロードしたのに、API が試行 1 の古い記録を返した場合。
+  def test_stale_records_of_another_attempt_are_denied
+    @env["GITHUB_RUN_ATTEMPT"] = "3"
+    @run[:run_attempt] = 3
+    @served_attempt = ->(_) { 1 }
+    assert_denied(/another attempt/)
+  end
+
+  def test_a_history_that_hides_a_run_is_denied
+    @hidden_runs = 1
+    assert_denied(/Incomplete/)
+  end
+
+  # 待ち行列で新しい配信の後ろに並んだ古い再実行は、新しい版の後から配信しない。
+  def test_older_rerun_after_a_newer_deployment_finished_is_denied
+    @newer = [{ id: 501, run_number: 36, status: "completed", conclusion: "success" }]
     assert_denied(/newer run/)
   end
 

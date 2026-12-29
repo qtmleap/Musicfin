@@ -1,5 +1,5 @@
 {
-  "revision": "9488e769af6cea07d9bd0490de6fc3fec0d66444",
+  "revision": "69c8bf42283dcdce3640a291d14831fad192de98",
   "runtime_files": {
     "runtime/actions.rb": "c04b80f04fa97f941a9e84bb1c5f2beff39256aac9ce95fa5cc76732a8e5f15d",
     "runtime/apple-toolchain.sh": "fd1b702ec85958c2b7541ad2912aa442d7b8ebf6bb1ab48ad16f96939ad78274",
@@ -7,7 +7,7 @@
     "runtime/compatibility.rb": "e702de06f30f95e0c7ff3781b0b7546b7b5f2ef94820d646a18cc312701fb7b2",
     "runtime/docker-action.sh": "23dc0ad7b5b5c226991c9dcfeadcf6e19eb01998c7a39c28dce5dc3228cf0995",
     "runtime/environment.rb": "b8b1e8eaf6732a35d1003d5610fff4b5e1d6f45d43a7f20999a9b63eae7fe85a",
-    "runtime/hosted_runner.rb": "dce853460a347bc78a9e0b31c7b91bbac632063a6f95c964a94720bcbc0feba5",
+    "runtime/hosted_runner.rb": "93ba33fd84af3c5773c133a2e4b216aed6725c16f3f3585301bd25b293ce8804",
     "runtime/legacy/build_copy.rb": "f99a375358deeeba94c732d18853dece4a7d39df500784047869a722d7df52ef",
     "runtime/legacy/build_number.rb": "efde2fa81578d17acfa887fc6aff290a67a47a278afbee6bdfc27a91f5c6ec27",
     "runtime/legacy/ci-release-cleanup.sh": "35e1f55d8f440e4709162327f4bf868defa83aa40c37a8ee5d45922af4b2cfbe",

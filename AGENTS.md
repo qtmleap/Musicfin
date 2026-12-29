@@ -50,7 +50,9 @@ repository, and QuantumLeap is private.
 (swift-format, SwiftLint, unit tests and a Debug app build). The UI smoke tests and the Release build run only
 from a manual `workflow_dispatch`. `deployment.yaml` releases. `retry.yaml` reruns the failed jobs of those two when
 GitHub never found an `xcode-27` Mac (cancelled after about 15 minutes, no runner, no steps), up to attempt 10. It
-never retries a real failure or a cancel, and runs only from the copy on the default branch, `master`.
+skips runs with a real failure or a cancel, and runs only from the copy on the default branch, `master`. A retry is
+best effort: when it cannot decide safely it does nothing, and the failed jobs are rerun by hand. Keep `queue: max`
+in `deployment.yaml` and the separate rerun group in `integration.yaml`; they keep a rerun from cancelling other runs.
 
 When a request is finished — built, linted, verified — commit the work and open
 a PR targeting `develop`, or `master` when requested. **Only the Deployment

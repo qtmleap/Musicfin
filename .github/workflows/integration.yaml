@@ -13,8 +13,10 @@ permissions:
   contents: read
 
 concurrency:
-  # Superseded PR runs cancel; each merged revision keeps its own evidence.
-  group: integration-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # Superseded PR runs cancel; each merged revision keeps its own evidence. A rerun gets a group of its own,
+  # so rerunning an old revision cannot cancel the run of a newer one (nor is it cancelled by it).
+  group: "integration-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}\
+    ${{ github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}"
   cancel-in-progress: true
 
 env:
@@ -84,7 +86,7 @@ jobs:
             ruby -c "$file"
           done
       - name: Test deployment policy and TestFlight helpers
-        uses: qtmleap/actions/actions/ruby-check@9488e769af6cea07d9bd0490de6fc3fec0d66444
+        uses: qtmleap/actions/actions/ruby-check@69c8bf42283dcdce3640a291d14831fad192de98
         with:
           command: 'for test in fastlane/test/*_test.rb; do ruby "$test"; done'
       # 公開済みの版と同じか古い MARKETING_VERSION を、マージ前に止める。

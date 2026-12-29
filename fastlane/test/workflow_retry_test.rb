@@ -22,6 +22,15 @@ raise "retry inputs changed" unless job["steps"].first["with"] == {
 }
 raise "retry must not read secrets" if File.read(File.join(workflows, "retry.yaml")).include?("secrets.")
 
+# 再実行が他の run を取り消さないことは、API の確認ではなく GitHub の順番待ちで守る。
+raise "deployments must queue without evicting each other" unless deployment["concurrency"] ==
+  { "group" => "musicfin-deployment", "cancel-in-progress" => false, "queue" => "max" }
+raise "integration reruns must not share the group of first attempts" unless integration["concurrency"] == {
+  "group" => "integration-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}" \
+             "${{ github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}",
+  "cancel-in-progress" => true
+}
+
 verify, deploy = deployment.fetch("jobs").values_at("verify", "deploy")
 raise "verify must stay first-attempt only" unless verify["if"] == "github.run_attempt == 1"
 raise "deploy must require the preserved verify result" unless deploy["if"] == "success() && !cancelled() && needs.verify.result == 'success'"

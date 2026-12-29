@@ -27,7 +27,7 @@ jobs:
       pull-requests: read
     steps:
       # 起動元のコードは checkout も実行もしない。イベントからは番号だけを渡し、他は API で確かめる。
-      - uses: qtmleap/actions/actions/retry-unacquired@9488e769af6cea07d9bd0490de6fc3fec0d66444
+      - uses: qtmleap/actions/actions/retry-unacquired@69c8bf42283dcdce3640a291d14831fad192de98
         with:
           github-token: ${{ github.token }}
           run-id: ${{ github.event.workflow_run.id }}

@@ -15,9 +15,12 @@ permissions:
   contents: read
 
 # ビルド番号の採番とアップロードが重ならないよう、全マージで同じグループを共有する。
+# 既定では待機中の run が後から来た run に取り消されるので、再実行が別の配信を消さないよう全部を並ばせる。
+# 順番は保証されない。古い版が後になった場合は、先端の確認と再実行の確認が配信を止める。
 concurrency:
   group: musicfin-deployment
   cancel-in-progress: false
+  queue: max
 
 jobs:
   verify:
@@ -43,7 +46,7 @@ jobs:
       # 秘密は一切渡さない。ワークスペースを root 所有にしないよう呼び出し元の uid で走らせる。
       - name: Verify that this push is a new PR merge
         id: verify
-        uses: qtmleap/actions/actions/verify-merge@9488e769af6cea07d9bd0490de6fc3fec0d66444
+        uses: qtmleap/actions/actions/verify-merge@69c8bf42283dcdce3640a291d14831fad192de98
         with:
           adapter: fastlane/lib/merge_verifier.rb
           github-token: ${{ github.token }}
@@ -88,7 +91,7 @@ jobs:
       - name: Refuse a rerun unless no earlier attempt started
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        uses: qtmleap/actions/actions/run-adapter@9488e769af6cea07d9bd0490de6fc3fec0d66444
+        uses: qtmleap/actions/actions/run-adapter@69c8bf42283dcdce3640a291d14831fad192de98
         with:
           adapter: fastlane/adapter.rb
           operation: authorize-attempt
@@ -99,13 +102,13 @@ jobs:
           mkdir -p "$HOME/.rbenv/versions"
           ln -s "$(ruby -e 'print RbConfig::CONFIG.fetch("prefix")')" "$HOME/.rbenv/versions/3.4.10"
       - name: Install locked Bundler and gems outside source
-        uses: qtmleap/actions/actions/setup-ruby@9488e769af6cea07d9bd0490de6fc3fec0d66444
+        uses: qtmleap/actions/actions/setup-ruby@69c8bf42283dcdce3640a291d14831fad192de98
         with:
           ruby-version: '3.4.10'
       - name: Validate merged deployment target
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        uses: qtmleap/actions/actions/run-adapter@9488e769af6cea07d9bd0490de6fc3fec0d66444
+        uses: qtmleap/actions/actions/run-adapter@69c8bf42283dcdce3640a291d14831fad192de98
         with:
           adapter: fastlane/adapter.rb
           operation: authorize
@@ -113,7 +116,7 @@ jobs:
       # 鍵は入力としてだけ渡し、環境変数・GITHUB_ENV・CLI には出さない。post ステップが失効させる。
       - name: Create short-lived signing token
         id: signing-token
-        uses: qtmleap/actions/actions/repository-token@9488e769af6cea07d9bd0490de6fc3fec0d66444
+        uses: qtmleap/actions/actions/repository-token@69c8bf42283dcdce3640a291d14831fad192de98
         with:
           client-id: ${{ secrets.MUSICFIN_MATCH_APP_CLIENT_ID }}
           private-key: ${{ secrets.MUSICFIN_MATCH_APP_PRIVATE_KEY }}
@@ -135,19 +138,19 @@ jobs:
           ASC_KEY_CONTENT: ${{ secrets.MUSICFIN_ASC_KEY_CONTENT }}
           MATCH_PASSWORD: ${{ secrets.MUSICFIN_MATCH_PASSWORD }}
           MATCH_GIT_TOKEN: ${{ steps.signing-token.outputs.token }}
-        uses: qtmleap/actions/actions/run-adapter@9488e769af6cea07d9bd0490de6fc3fec0d66444
+        uses: qtmleap/actions/actions/run-adapter@69c8bf42283dcdce3640a291d14831fad192de98
         with:
           adapter: fastlane/adapter.rb
           operation: release-ios
       - name: Recover temporary signing keychain
         if: always()
-        uses: qtmleap/actions/actions/run-adapter@9488e769af6cea07d9bd0490de6fc3fec0d66444
+        uses: qtmleap/actions/actions/run-adapter@69c8bf42283dcdce3640a291d14831fad192de98
         with:
           adapter: fastlane/adapter.rb
           operation: cleanup
       - name: Preserve shipped build record
         if: always()
-        uses: qtmleap/actions/actions/release-record@9488e769af6cea07d9bd0490de6fc3fec0d66444
+        uses: qtmleap/actions/actions/release-record@69c8bf42283dcdce3640a291d14831fad192de98
         with:
           expected-source-sha: ${{ needs.verify.outputs.sha }}
           name: testflight-shipped-${{ needs.verify.outputs.sha }}
