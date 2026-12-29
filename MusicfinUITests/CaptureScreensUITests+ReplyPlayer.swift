@@ -194,7 +194,6 @@ extension CaptureScreensUITests {
         let firstUpcoming = upcomingRows.element(boundBy: 0)
         let secondUpcoming = upcomingRows.element(boundBy: 1)
         guard sharedTitle.waitForExistence(timeout: 10), sharedTitle.label == "Reply",
-            sharedTitle.value as? String == Self.replyItemID,
             firstUpcoming.waitForExistence(timeout: 10),
             secondUpcoming.waitForExistence(timeout: 10),
             firstUpcoming.identifier == "queue.upcoming.\(Self.rayItemID)",

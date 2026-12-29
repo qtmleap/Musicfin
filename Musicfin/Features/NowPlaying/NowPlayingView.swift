@@ -193,16 +193,19 @@ struct NowPlayingView: View {
                 }
             }
         }
-        // 閉じるボタンは置かない方針（仕様 4 章）なので、下スワイプの届かない VoiceOver へ
-        // エスケープ操作だけは自前で用意する（仕様 4.1 章）。
+        // iPhone には閉じるボタンを置かない方針（仕様 4 章）なので、下スワイプの届かない VoiceOver へ
+        // エスケープ操作だけは自前で用意する（仕様 4.1 章）。iPad でも同じ操作で閉じられるようにしておく。
         .accessibilityAction(.escape) { close() }
         // 外付けキーボードの Escape も同じ理由で受ける。画面には何も出さない。
         // `hidden()` はショートカットまで無効にするので、透明にして置く。
+        // iPad は `dismissalHeader` の見えるボタンが受けるので、二重に登録しない。
         .background {
-            Button("閉じる", action: close)
-                .keyboardShortcut(.cancelAction)
-                .opacity(0)
-                .accessibilityHidden(true)
+            if UIDevice.current.userInterfaceIdiom != .pad {
+                Button("閉じる", action: close)
+                    .keyboardShortcut(.cancelAction)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
         }
         // 再生位置が目標へ追いついたら、表示の優先を再生側へ返す。
         .onChange(of: player.currentTime) { _, time in

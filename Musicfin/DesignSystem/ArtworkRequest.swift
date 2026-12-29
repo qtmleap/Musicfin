@@ -7,6 +7,9 @@ nonisolated struct ArtworkRequest: Hashable, Sendable {
     let authorization: String?
     /// ダウンロード済みの画像を探すための ID。圏外では、保存した曲の画像をこれで引き当てる。
     let offlineItemID: String?
+    /// 端末にある画像だけで済ませる要求か。ダウンロード済みの画面は、画像が欠けていても通信させない。
+    /// 保存した画像は通信する要求と共有するので、`storageKey` には含めない。
+    var cacheOnly = false
     private let authorizationScope: String
 
     /// - Parameters:
@@ -20,6 +23,13 @@ nonisolated struct ArtworkRequest: Hashable, Sendable {
         authorizationScope =
             cacheScope.map { Self.digest("account:" + $0) }
             ?? authorization.map { Self.digest("authorized:" + $0) } ?? "anonymous"
+    }
+
+    /// `init?(item:client:size:)` が返す値へ、そのまま続けて指定できるようにする。
+    func restrictedToCache(_ cacheOnly: Bool) -> Self {
+        var request = self
+        request.cacheOnly = cacheOnly
+        return request
     }
 
     /// 認証が切り替わったときに古い画像も共有要求も渡さず、保存名には資格情報を残さない。
@@ -72,6 +82,8 @@ nonisolated enum ArtworkFailure: Error, Equatable, Sendable {
     case http(Int)
     case transport(Int)
     case invalidImage
+    /// 端末だけを探す要求で、画像が無かった。
+    case notCached
 
     var isRetryable: Bool {
         switch self {
@@ -82,7 +94,7 @@ nonisolated enum ArtworkFailure: Error, Equatable, Sendable {
                 URLError.networkConnectionLost.rawValue, URLError.cannotConnectToHost.rawValue,
                 URLError.cannotFindHost.rawValue, URLError.dnsLookupFailed.rawValue,
             ].contains(code)
-        case .invalidImage: false
+        case .invalidImage, .notCached: false
         }
     }
 }

@@ -10,6 +10,9 @@ nonisolated extension StubJellyfinServer {
         let isWrite = request.method == "POST" || request.method == "DELETE"
 
         if isOffline { return .empty(503) }
+        // 正しいヘッダーが添えてあっても断る。見逃すと、旧来の名前を送り続ける後戻りがヘッダーに隠れて残る。
+        guard request.query["api_key"] == nil else { return .empty(401) }
+        guard Self.isPublic(path) || Self.token(in: request) == activeToken else { return .empty(401) }
         if let response = respondToPlaylists(request) { return response }
         if isRead, path.count == 3, path[0] == "Items", path[2] == "Download" {
             return download(path[1])
@@ -47,7 +50,7 @@ nonisolated extension StubJellyfinServer {
         if isRead, path.count == 4, path[0] == "Items", path[2] == "Images", path[3] == "Primary" {
             return Response(headers: ["Content-Type": "image/png"], body: artwork(for: path[1]))
         }
-        if isRead, path.count == 3, path[0] == "Audio", path[2] == "universal" {
+        if isRead, Self.isAudioStream(path) {
             return audioResponse(range: request.headers["range"])
         }
         if isRead, path.count == 3, path[0] == "Audio", path[2] == "Lyrics" {
@@ -64,18 +67,36 @@ nonisolated extension StubJellyfinServer {
 
     // MARK: - 認証
 
+    /// 実サーバーがトークンなしで応える経路。画像もここに含まれ、失効しても 401 にはならない。
+    private static func isPublic(_ path: [String]) -> Bool {
+        path == ["System", "Info", "Public"] || path.first == "QuickConnect"
+            || path == ["Users", "AuthenticateByName"] || path == ["Users", "AuthenticateWithQuickConnect"]
+            || (path.count >= 3 && path[0] == "Items" && path[2] == "Images")
+    }
+
+    /// 再生器はヘッダーを付けられないので、音声の配信だけはクエリのトークンを認める。
+    /// 他の経路でも認めると、ヘッダーを付け忘れた要求が通ってしまう。
+    private static func token(in request: Request) -> String? {
+        if let match = request.headers["authorization"]?.firstMatch(of: /Token="([^"]*)"/) { return String(match.1) }
+        return isAudioStream(request.segments) ? request.query["apikey"] : nil
+    }
+
+    private static func isAudioStream(_ path: [String]) -> Bool {
+        path.count == 3 && path[0] == "Audio" && path[2] == "universal"
+    }
+
     private func authenticate(_ body: Data) -> Response {
         let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
         guard object?["Username"] as? String == Self.username, object?["Pw"] as? String == Self.password else {
             return .empty(401)
         }
-        return Self.authenticated
+        return authenticated
     }
 
-    private static var authenticated: Response {
+    private var authenticated: Response {
         .json([
-            "User": ["Id": "user-1", "Name": username],
-            "AccessToken": "stub-token",
+            "User": ["Id": "user-1", "Name": Self.username],
+            "AccessToken": activeToken,
             "ServerId": "stub-server-1",
         ])
     }
@@ -107,7 +128,7 @@ nonisolated extension StubJellyfinServer {
                 state.isQuickConnectApproved && state.quickConnectAttempts > 0
                     && secret == Self.secret(attempt: state.quickConnectAttempts)
             }
-            return isValid ? Self.authenticated : .empty(401)
+            return isValid ? authenticated : .empty(401)
         default:
             // 10.9 以降と同じく、GET での開始などは受け付けない。
             return .empty(405)
@@ -154,13 +175,38 @@ nonisolated extension StubJellyfinServer {
             return page(candidates.filter { kinds.contains($0.kind) && favorites.contains($0.id) }, query: query)
         }
         if kinds == [.audio] {
-            return shouldFailSongs ? .empty(500) : page(library.tracksByName, query: query)
+            return shouldFailSongs ? .empty(500) : page(tracks(sortedBy: query["sortby"] ?? ""), query: query)
         }
         if kinds == [.album] {
-            let isNewestFirst = query["sortby"] == "DateCreated" && query["sortorder"] == "Descending"
-            return page(isNewestFirst ? library.albums.reversed() : library.albumsByName, query: query)
+            return page(albums(sortedBy: query["sortby"] ?? "", order: query["sortorder"] ?? ""), query: query)
         }
         return page(kinds == [.playlist] ? playlistItems : [], query: query)
+    }
+
+    /// 実サーバーの曲の SortName は「0001 - 0003 - 曲名」なので、曲名順にはならない。
+    /// 名前順で返すと、番号順のページに頼った画面の不具合を見逃す。
+    private func tracks(sortedBy sort: String) -> [StubItem] {
+        guard sort.hasPrefix("SortName") else { return library.tracksByName }
+        // 名前順の並びを番号で束ねれば、比べ直さずに同じ番号の中が名前順になる。
+        let groups = Dictionary(grouping: library.tracksByName, by: \.number)
+        return groups.sorted { $0.key < $1.key }.flatMap(\.value)
+    }
+
+    private func albums(sortedBy sort: String, order: String) -> [StubItem] {
+        func byName(_ left: StubItem, _ right: StubItem) -> Bool {
+            left.name.localizedStandardCompare(right.name) == .orderedAscending
+        }
+        if sort == "DateCreated", order == "Descending" { return library.albums.reversed() }
+        if sort.hasPrefix("AlbumArtist") {
+            return library.albums.sorted {
+                $0.artist == $1.artist
+                    ? byName($0, $1) : $0.artist.localizedStandardCompare($1.artist) == .orderedAscending
+            }
+        }
+        if sort.hasPrefix("ProductionYear") {
+            return library.albums.sorted { $0.year == $1.year ? byName($0, $1) : $0.year > $1.year }
+        }
+        return library.albumsByName
     }
 
     /// アルバムだけは演者の名前でも見つかる。他の種別まで広げると、演者の名前で全曲が並んでしまう。
@@ -185,11 +231,8 @@ nonisolated extension StubJellyfinServer {
     }
 
     private func musicGenres() -> Response {
-        .json([
-            "Items": library.musicGenres.map(\.json),
-            "TotalRecordCount": library.musicGenres.count,
-            "StartIndex": 0,
-        ])
+        let genres = isEmptyLibrary ? [] : library.musicGenres
+        return .json(["Items": genres.map(\.json), "TotalRecordCount": genres.count, "StartIndex": 0])
     }
 
     /// 起点の曲を先頭に置き、残りは起点ごとに違う位置から並べる。乱数にしないのは、検証を再現できるようにするため。
@@ -210,6 +253,8 @@ nonisolated extension StubJellyfinServer {
 
     /// 総数は切り出す前の件数で返す。アプリは続きの有無をこの値で決める。
     func page(_ items: [StubItem], query: [String: String]) -> Response {
+        // 一覧の応答はすべてここを通るので、経路ごとの消し忘れが起きない。
+        let items = isEmptyLibrary ? [] : items
         let start = max(0, Int(query["startindex"] ?? "") ?? 0)
         let limit = max(0, Int(query["limit"] ?? "") ?? items.count)
         let favorites = favoriteIDs

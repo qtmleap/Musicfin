@@ -92,6 +92,7 @@
 "前の曲" = "Previous Track";
 "次の曲" = "Next Track";
 "一時停止" = "Pause";
+"再生中" = "Playing";
 "音量" = "Volume";
 "歌詞" = "Lyrics";
 "出力先" = "AirPlay";
@@ -235,6 +236,8 @@
 "通信が途切れたためダウンロードできませんでした。" = "The download failed because the connection was lost.";
 "ダウンロードできませんでした。もう一度お試しください。" = "Couldn’t download. Please try again.";
 "ダウンロードを削除できませんでした。もう一度お試しください。" = "Couldn’t remove the download. Please try again.";
+"音声ファイルが途中で切れていたためダウンロードできませんでした。もう一度お試しください。" = "The audio file was incomplete and could not be downloaded. Please try again.";
+"ダウンロード一覧を読み込めませんでした。もう一度お試しください。" = "Couldn’t load downloads. Please try again.";
 
 /* プレイリストの作成と編集 */
 "プレイリストに追加…" = "Add to a Playlist…";
@@ -254,6 +257,11 @@
 "プレイリストを削除しました" = "Playlist Deleted";
 "プレイリストを編集する権限がありません。" = "You don’t have permission to edit this playlist.";
 "プレイリストを更新できませんでした。もう一度お試しください。" = "Couldn’t update the playlist. Please try again.";
+"曲数が多いため、このプレイリストの編集は安全のため無効にしています。" = "This playlist has too many songs to edit safely.";
+"%lld曲を追加しましたが、残りの%lld曲の追加に失敗しました。" = "Added %lld songs, but failed to add the remaining %lld.";
+"追加結果を確認できませんでした。残りを再試行すると重複を避けて確認します。" = "Couldn’t confirm whether all songs were added. Retry Remaining will check before adding to avoid duplicates.";
+"残りを再試行" = "Retry Remaining";
+"プレイリストの全曲を確認できなかったため、重複を防ぐため再試行できませんでした。" = "Couldn’t verify all songs in the playlist, so retrying was skipped to avoid duplicates.";
 
 /* ダウンロードの設定と保存容量 */
 "ダウンロード品質" = "Download Quality";
@@ -265,6 +273,8 @@
 "ダウンロードした曲" = "Downloaded Songs";
 "すべてのダウンロードを削除" = "Remove All Downloads";
 "すべてのダウンロードを削除しますか？" = "Remove All Downloads?";
+"管理外のデータ" = "Unrecognized Data";
+"以前のダウンロード一覧を読み込めなかったため、残っているファイルがあります。「すべてのダウンロードを削除」で空き容量を確保できます。" = "Some files remain from a previous download list that couldn’t be read. Use Remove All Downloads to reclaim space.";
 "アートワークキャッシュ" = "Artwork Cache";
 "アートワークキャッシュを消去" = "Clear Artwork Cache";
 "通信キャッシュ" = "Network Cache";

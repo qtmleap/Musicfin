@@ -66,7 +66,7 @@ final class PlaybackEngine {
     @ObservationIgnored let logger = Logger(subsystem: "jp.qleap.musicfin", category: "PlaybackEngine")
     /// ロック画面が補間している位置を見積もるための時計。時間待ちなしで検証できるよう差し替えられる。
     @ObservationIgnored let now: () -> ContinuousClock.Instant
-    @ObservationIgnored private let networkMonitor: (any NetworkPathMonitoring)?
+    @ObservationIgnored let networkMonitor: (any NetworkPathMonitoring)?
     @ObservationIgnored let queuePersistence: (any PlaybackQueuePersisting)?
     @ObservationIgnored private(set) var settings: PlaybackSettings?
     @ObservationIgnored private(set) var streamResolver: (any PlaybackStreamResolving)?

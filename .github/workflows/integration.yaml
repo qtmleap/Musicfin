@@ -8,6 +8,9 @@ on:
   push:
     branches: [master, develop]
   workflow_dispatch:
+  schedule:
+    # 毎週日曜 19:00 UTC（月曜 4:00 JST）に UI テストを回す。
+    - cron: "0 19 * * 0"
 
 permissions:
   contents: read
@@ -256,12 +259,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # UI テストと Release ビルドは 1 時間を超えることがあるので、手動実行だけにする。
+  # UI テストと Release ビルドは 1 時間を超えることがあるので、PR の必須チェックにはせず、
+  # 手動実行と週次の定期実行だけにする。
   ui-tests:
     name: UI Smoke Tests
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: xcode-27
-    timeout-minutes: 150
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
         with:
@@ -272,6 +276,7 @@ jobs:
         with:
           token: ${{ secrets.QUANTUMLEAP_READ_TOKEN }}
       - name: Build for testing
+        id: build-for-testing
         run: |
           set -o pipefail
           xcodebuild build-for-testing \
@@ -287,8 +292,8 @@ jobs:
             | tee build.log
 
       - name: Run UI smoke tests
-        # iOS 27 シミュレータは 1 操作あたりの待ちが長く、全件で 45 分を超えることがある。
-        timeout-minutes: 75
+        # iOS 27 シミュレータは 1 操作あたりの待ちが長く、全件では 1 時間を超えることがある。
+        timeout-minutes: 120
         run: |
           set -euo pipefail
           # ランナーの端末名は固定できないので、折りたたみ端末を除いた iOS 26 の iPhone を優先し、無ければ最新の標準 iPhone を使う。
@@ -324,21 +329,27 @@ jobs:
             -only-testing:MusicfinUITests/FunctionalSmokeUITests \
             -only-testing:MusicfinUITests/FunctionalJourneyUITests \
             -only-testing:MusicfinUITests/PlayerAndSettingsUITests \
+            -only-testing:MusicfinUITests/OfflineDownloadAndStorageUITests \
+            -only-testing:MusicfinUITests/PlaylistEditingUITests \
+            -only-testing:MusicfinUITests/QueueRestoreUITests \
+            -only-testing:MusicfinUITests/RealPlaybackUITests \
+            -only-testing:MusicfinUITests/SongsIndexJumpUITests \
+            -only-testing:MusicfinUITests/OnboardingAndAuthUITests \
             -parallel-testing-enabled NO \
-            -retry-tests-on-failure \
-            -test-iterations 2 \
             -resultBundlePath smoke-ui-tests.xcresult \
             CODE_SIGNING_ALLOWED=NO
           # 対象の指定ミスやスキップでも xcodebuild は成功するので、実行件数を結果から確かめる。
           summary=$(xcrun xcresulttool get test-results summary --path smoke-ui-tests.xcresult)
           printf '%s\n' "$summary"
-          if ! printf '%s' "$summary" | jq -e '.passedTests >= 13 and .failedTests == 0 and .skippedTests == 0'; then
-            echo "::error::Expected at least 13 passed UI smoke tests with no skips"
+          if ! printf '%s' "$summary" | jq -e '.passedTests >= 30 and .failedTests == 0 and .skippedTests == 0'; then
+            echo "::error::Expected at least 30 passed UI smoke tests with no skips"
             exit 1
           fi
 
       # iPad は sidebar を持つ別の画面構成なので、iPhone の結果では壊れたことに気付けない。
       - name: Run iPad UI smoke tests
+        # iPhone 側が失敗しても、ビルドが通っていれば iPad の結果は必ず残す。
+        if: ${{ !cancelled() && steps.build-for-testing.outcome == 'success' }}
         timeout-minutes: 30
         run: |
           set -euo pipefail
@@ -367,31 +378,98 @@ jobs:
             -scmProvider system \
             -only-testing:MusicfinUITests/IPadSmokeUITests \
             -parallel-testing-enabled NO \
-            -retry-tests-on-failure \
-            -test-iterations 2 \
             -resultBundlePath smoke-ipad-ui-tests.xcresult \
             CODE_SIGNING_ALLOWED=NO
           # iPhone で動くと全件スキップのまま成功するので、実行件数を結果から確かめる。
           summary=$(xcrun xcresulttool get test-results summary --path smoke-ipad-ui-tests.xcresult)
           printf '%s\n' "$summary"
-          if ! printf '%s' "$summary" | jq -e '.passedTests >= 3 and .failedTests == 0 and .skippedTests == 0'; then
-            echo "::error::Expected at least 3 passed iPad UI smoke tests with no skips"
+          if ! printf '%s' "$summary" | jq -e '.passedTests >= 4 and .failedTests == 0 and .skippedTests == 0'; then
+            echo "::error::Expected at least 4 passed iPad UI smoke tests with no skips"
+            exit 1
+          fi
+
+      # 配備先は iOS 18 からなので、フォールバック側の画面が動くことも確かめる。
+      - name: Run iOS 18 UI smoke tests
+        if: ${{ !cancelled() && steps.build-for-testing.outcome == 'success' }}
+        # ランタイムが無いランナーでは取得から始めるので、テストだけの場合より長く取る。
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j | jq -r '
+            [.devices | to_entries[]
+              | (.key | capture("SimRuntime\\.iOS-18-(?<minor>[0-9]+)")) as $os
+              | .value[]
+              | select(.deviceTypeIdentifier | contains("SimDeviceType.iPhone"))
+              | {udid, minor: ($os.minor | tonumber)}]
+            | sort_by(.minor)
+            | last | .udid // empty')
+          created=""
+          if [ -z "$udid" ]; then
+            find_runtime() {
+              xcrun simctl list runtimes -j | jq -r '
+                [.runtimes[] | select(.isAvailable and (.identifier | contains("SimRuntime.iOS-18-")))]
+                | sort_by(.version | split(".") | map(tonumber))
+                | last | .identifier // empty'
+            }
+            runtime=$(find_runtime)
+            if [ -z "$runtime" ]; then
+              xcodebuild -downloadPlatform iOS -buildVersion 18.6 \
+                || echo "::warning::Failed to download the iOS 18.6 Simulator runtime"
+              runtime=$(find_runtime)
+            fi
+            if [ -n "$runtime" ]; then
+              udid=$(xcrun simctl create "Musicfin CI iOS 18 $$" \
+                com.apple.CoreSimulator.SimDeviceType.iPhone-16 "$runtime") || udid=""
+              created="$udid"
+            fi
+          fi
+          # 黙ってスキップすると iOS 18 を確かめたように見えるので、用意できなければ失敗させる。
+          if [ -z "$udid" ]; then
+            echo "::error::No available iOS 18 iPhone Simulator"
+            exit 1
+          fi
+          # 自分で作った端末は停止に加えて削除もする。
+          cleanup() {
+            xcrun simctl shutdown "$udid" || true
+            if [ -n "$created" ]; then xcrun simctl delete "$created" || true; fi
+          }
+          trap cleanup EXIT
+          xcrun simctl bootstatus "$udid" -b
+          rm -rf smoke-ios18-ui-tests.xcresult
+          xcodebuild test-without-building \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$udid" \
+            -derivedDataPath .build \
+            -scmProvider system \
+            -only-testing:MusicfinUITests/FunctionalSmokeUITests \
+            -parallel-testing-enabled NO \
+            -resultBundlePath smoke-ios18-ui-tests.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+          summary=$(xcrun xcresulttool get test-results summary --path smoke-ios18-ui-tests.xcresult)
+          printf '%s\n' "$summary"
+          if ! printf '%s' "$summary" | jq -e '.passedTests >= 5 and .failedTests == 0 and .skippedTests == 0'; then
+            echo "::error::Expected at least 5 passed iOS 18 UI smoke tests with no skips"
             exit 1
           fi
 
       - name: Upload UI smoke test results
-        if: failure() && env.ACT != 'true'
+        if: ${{ !cancelled() && failure() && env.ACT != 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: smoke-ui-tests-${{ github.sha }}
           path: |
             smoke-ui-tests.xcresult
             smoke-ipad-ui-tests.xcresult
+            smoke-ios18-ui-tests.xcresult
           if-no-files-found: warn
           retention-days: 14
 
       # `#if DEBUG` の外し忘れや最適化時だけの失敗は Debug では見つからず、マージ後の配信で初めて止まる。
       - name: Verify Release build
+        id: release-build
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           xcodebuild \
@@ -406,6 +484,7 @@ jobs:
             | tee build-release.log
 
       - name: Verify bundled privacy manifest
+        if: ${{ !cancelled() && steps.release-build.outcome == 'success' }}
         run: plutil -lint .build/Build/Products/Release-iphoneos/Musicfin.app/PrivacyInfo.xcprivacy
 
       - name: Upload Release build log

@@ -1,9 +1,40 @@
 import SwiftUI
 
+/// 失敗を知らせる浮き表示は根の画面が出すので、設定の sheet に隠れて見えないまま消える。
+/// `downloads.errorMessage` は根が先に受け取って空にするため、浮き表示の中身から拾い、閉じるまで残る形で出し直す。
+struct CoveredToastErrorAlert: ViewModifier {
+    var isActive = true
+
+    @Environment(AppToastCenter.self) private var toastCenter: AppToastCenter?
+    @State private var message: String?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: toastCenter?.current) { _, toast in
+                guard isActive, let toast, toast.style == .error else { return }
+                message = toast.message
+                // 残すと、sheet を閉じた後に同じ失敗をもう一度見せてしまう。
+                toastCenter?.dismiss()
+            }
+            .alert(
+                Text(message ?? ""), isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })
+            ) {
+                Button("閉じる", role: .cancel) {}
+            }
+    }
+}
+
 /// 端末の保存容量の内訳と、作り直せるキャッシュの消去。
 struct StorageSettingsSection: View {
     private enum CacheKind {
         case artwork, network
+    }
+
+    /// 曲の量が変わらなくても、一覧の読み直しや管理外のファイルで内訳は変わる。
+    private nonisolated struct RefreshKey: Equatable {
+        let downloadedBytes: Int64
+        let orphanedBytes: Int64
+        let ledgerState: DownloadLedgerState
     }
 
     @Environment(DownloadStore.self) private var downloads: DownloadStore?
@@ -15,18 +46,23 @@ struct StorageSettingsSection: View {
     var body: some View {
         if let downloads {
             content(downloads)
-                // ダウンロードの増減で内訳が変わるので、合計を鍵にして数え直す。
-                .task(id: downloads.totalDownloadedBytes) { await usage?.refresh() }
+                // ダウンロードの増減や一覧の状態で内訳が変わるので、それらを鍵にして数え直す。
+                .task(
+                    id: RefreshKey(
+                        downloadedBytes: downloads.totalDownloadedBytes, orphanedBytes: downloads.orphanedBytes,
+                        ledgerState: downloads.ledgerState)
+                ) { await usage?.refresh() }
                 .sheet(isPresented: $showsDownloads) { DownloadedStorageDetailView() }
+                // 内訳を開いている間は、手前のそちらに任せる。
+                .modifier(CoveredToastErrorAlert(isActive: !showsDownloads))
         }
     }
 
     private func content(_ downloads: DownloadStore) -> some View {
         let breakdown = usage?.breakdown
-        // 全部消した後も台帳のファイルは残るので、曲が無ければ 0 と見せる。
+        // 一覧を読めなかった曲もディスクを占めるので、一覧が空でも 0 とは限らない。
         let downloadedBytes =
-            downloads.downloadedTracks.isEmpty
-            ? 0 : breakdown.map(\.downloadedAudioBytes) ?? downloads.totalDownloadedBytes
+            breakdown?.downloadedAudioBytes ?? (downloads.totalDownloadedBytes + downloads.orphanedBytes)
 
         return VStack(alignment: .leading, spacing: 12) {
             Text("ストレージ")

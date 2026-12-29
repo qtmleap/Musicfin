@@ -1,5 +1,20 @@
 import CoreGraphics
 
+/// iPad の帯に全操作を並べられるかの判定。操作は 44 pt を割れないので、狭い detail では
+/// 曲名の幅が先に尽きる。境界値を検証できるよう View から切り離す。
+nonisolated enum PadMiniPlayerLayout {
+    static let maxBarWidth: CGFloat = 689
+    static let outerHorizontalPadding: CGFloat = 16
+    /// 全操作と余白・画像で 430 pt を使うので、曲名に 170 pt 残る幅を下限にする。
+    static let fullControlsMinBarWidth: CGFloat = 600
+
+    static func isCompact(detailWidth: CGFloat) -> Bool {
+        // 実測前の 0 を狭いと見なすと、広い画面でも最初の一瞬だけ操作が減って見える。
+        guard detailWidth > 0 else { return false }
+        return min(maxBarWidth, detailWidth - outerHorizontalPadding * 2) < fullControlsMinBarWidth
+    }
+}
+
 /// シーク・本文スクロール・終了 pan の取り合いを決める幾何判定。
 /// UIKit の認識器は実際の接触なしに動かせないので、境界値を検証できるようここへ分ける。
 nonisolated enum PlayerGestureMath {

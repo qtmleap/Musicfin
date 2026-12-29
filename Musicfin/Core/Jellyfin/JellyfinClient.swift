@@ -52,6 +52,19 @@ nonisolated enum JellyfinError: LocalizedError, Sendable {
     }
 }
 
+/// 保存のための通信が使ってよい回線。曲・画像・歌詞で判断がずれると、Wi-Fi だけの設定でも通信量が発生する。
+nonisolated struct DownloadNetworkPolicy: Sendable, Equatable {
+    let allowsCellular: Bool
+
+    func apply(to request: inout URLRequest) {
+        request.allowsCellularAccess = allowsCellular
+        // テザリングは Wi-Fi に見えても従量課金なので、モバイル通信と同じ扱いにする。
+        request.allowsExpensiveNetworkAccess = allowsCellular
+        // 低データモードの Wi-Fi まで止めないよう、constrained は制限しない。
+        request.allowsConstrainedNetworkAccess = true
+    }
+}
+
 /// HTTP の送受信だけを切り出した境界。通信なしで応答の解釈と失敗の扱いを検証できるようにする。
 nonisolated protocol JellyfinTransport: Sendable {
     /// - Parameter isReport: 再生状況の報告なら true。画面の取得とは期限の方針が違う。
@@ -218,13 +231,15 @@ nonisolated struct JellyfinClient: Sendable, Equatable {
 
     // MARK: - リクエスト送信
 
+    /// - Parameter allowsCellular: 保存のための取得で、モバイル通信を使わない設定なら false。
     @concurrent
     func get<Response: Decodable & Sendable>(
         _ path: String,
         query: [String: String?] = [:],
+        allowsCellular: Bool = true,
         as _: Response.Type = Response.self
     ) async throws -> Response {
-        try await send(makeRequest(path, method: "GET", query: query))
+        try await send(makeRequest(path, method: "GET", query: query, allowsCellular: allowsCellular))
     }
 
     @concurrent
@@ -272,11 +287,14 @@ nonisolated struct JellyfinClient: Sendable, Equatable {
 
     // MARK: - 内部実装
 
-    private func makeRequest(_ path: String, method: String, query: [String: String?]) throws -> URLRequest {
+    private func makeRequest(
+        _ path: String, method: String, query: [String: String?], allowsCellular: Bool = true
+    ) throws -> URLRequest {
         guard let url = url(path, query: query) else { throw JellyfinError.invalidServerURL }
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
+        if !allowsCellular { DownloadNetworkPolicy(allowsCellular: false).apply(to: &request) }
         return request
     }
 

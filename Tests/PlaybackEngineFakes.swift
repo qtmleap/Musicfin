@@ -152,8 +152,10 @@ final class FakeAudioSession: PlaybackAudioSession {
 
 final class FakeNetworkPathMonitor: NetworkPathMonitoring {
     var onCellularChange: ((Bool) -> Void)?
+    var onExpensiveChange: ((Bool) -> Void)?
     private(set) var started = false
 
     func start() { started = true }
     func setCellular(_ isCellular: Bool) { onCellularChange?(isCellular) }
+    func setExpensive(_ isExpensive: Bool) { onExpensiveChange?(isExpensive) }
 }

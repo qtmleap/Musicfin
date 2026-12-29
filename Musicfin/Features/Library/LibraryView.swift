@@ -6,6 +6,8 @@ enum LibraryRoute: Hashable {
     case albumFeed(LibraryFeed, title: String)
     case trackFeed(LibraryFeed)
     case genre(name: String, id: String?)
+    /// ダウンロード済みから開くアルバム／プレイリスト。同じ項目でも、端末の保存分だけを見せる。
+    case downloadedContainer(MediaItem)
 }
 
 /// `LibraryRoute` の行き先。ホームや検索からも同じ一覧を積むので、画面ごとではなく共通の登録から引く。
@@ -24,6 +26,7 @@ struct LibraryRouteView: View {
         case .albumFeed(let feed, let title): AlbumGridView(title: title, feed: feed)
         case .trackFeed(let feed): FavoriteTracksView(feed: feed)
         case .genre(let name, let id): GenreAlbumsView(genre: GenreEntry(name: name, genreID: id))
+        case .downloadedContainer(let item): AlbumDetailView(album: item, downloadedOnly: true).id(item.id)
         }
     }
 }

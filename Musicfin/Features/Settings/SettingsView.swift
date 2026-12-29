@@ -54,7 +54,7 @@ struct AccountView: View {
             }
         } message: {
             // 保存した曲はログアウトで消えるので、ある場合はそのことまで伝えてから決めてもらう。
-            if downloads?.hasDownloadedTracks == true {
+            if downloads?.hasReclaimableDownloadStorage == true {
                 Text("\(userName) としてのセッションを終了します。ダウンロードした曲もこの端末から削除されます。")
             } else {
                 Text("\(userName) としてのセッションを終了します。")

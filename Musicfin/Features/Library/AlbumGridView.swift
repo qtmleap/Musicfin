@@ -27,9 +27,13 @@ struct AlbumGridView: View {
     @State private var search = ServerTrackSearch()
     @State private var searchError: String?
     @State private var searchAttempt = 0
+    /// 既定以外の並びでサーバーから読んだ一覧。カタログはホームやジャンルと共有しているので、並べ替えで読み直さない。
+    @State private var sortedPage = MediaPageCollection()
+    @State private var loadedSort: ServerSortKey?
 
     private var activeFeed: LibraryFeed? { isTabRoot ? .recentlyAdded : feed }
     private var source: [MediaItem] {
+        if serverSort != nil { return sortedPage.items }
         if let activeFeed { return library.page(for: activeFeed).items }
         if genreID != nil { return genreAlbums ?? [] }
         return albums ?? catalog.items
@@ -42,11 +46,18 @@ struct AlbumGridView: View {
         albums == nil && genreID == nil && (activeFeed == nil || activeFeed == .recentlyAdded)
     }
     private var showsRecentlyAdded: Bool { activeFeed == .recentlyAdded }
+    private var effectiveOrder: LibrarySort { order ?? (showsRecentlyAdded ? .recentlyAdded : .title) }
+    /// サーバーに並べてもらう順。読み込み済みの分だけを並べ替えると、続きにある項目が先頭に出てこない。
+    /// 最初からその順で届く一覧と、範囲が決まっていて全件ある一覧では nil。
+    private var serverSort: LibrarySort? {
+        if browsesCatalog { return effectiveOrder == .title ? nil : effectiveOrder }
+        return showsRecentlyAdded && effectiveOrder != .recentlyAdded ? effectiveOrder : nil
+    }
     private var sortOptions: [LibrarySort] {
         showsRecentlyAdded ? [.recentlyAdded, .title, .artist, .year] : [.title, .artist, .year]
     }
     private var selectedOrder: Binding<LibrarySort> {
-        Binding(get: { order ?? (showsRecentlyAdded ? .recentlyAdded : .title) }, set: { order = $0 })
+        Binding(get: { effectiveOrder }, set: { order = $0 })
     }
     private var items: [MediaItem] {
         let local = source.matching(query)
@@ -110,6 +121,7 @@ struct AlbumGridView: View {
         }
         .tabNavigationTitle(Text(title), isEnabled: isTabRoot)
         .task(id: genreID) { await loadGenre() }
+        .task(id: ServerSortKey(sort: serverSort, generation: library.generation)) { await loadServerSort() }
         .serverSearch(
             query: searchesServer ? query : "", attempt: searchAttempt, result: $search, errorMessage: $searchError,
             onFailure: { message in
@@ -203,21 +215,39 @@ struct AlbumGridView: View {
     @ViewBuilder
     private var pagination: some View {
         // 一覧の続きは全件表示のときだけ継ぎ足す。絞り込み中はサーバー検索の続きを読む。
-        if query.isEmpty, let activeFeed {
+        if query.isEmpty, serverSort != nil {
+            // 最初の 1 ページは並びを選んだ時点で読むので、末尾からは続きだけを読む。
+            if sortedPage.hasLoaded {
+                pager(
+                    error: sortedPage.errorMessage, isComplete: sortedPage.isComplete,
+                    isManual: sortedPage.needsManualContinuation, revision: sortedPage.revision,
+                    isLoading: { sortedPage.isLoading }, load: loadNextSorted)
+            }
+        } else if query.isEmpty, let activeFeed {
             LibraryFeedLoader(feed: activeFeed)
         } else if browsesCatalog, query.isEmpty {
-            if let message = catalog.errorMessage {
-                LoadErrorView(message: message) { await loadNext() }
-            } else if !catalog.isComplete, catalog.needsManualContinuation {
-                Button("さらに読み込む") { Task { await loadNext() } }
-            } else if !catalog.isComplete {
-                PaginationLoader(
-                    revision: catalog.revision, isLoading: { catalog.isLoading }, load: { await loadNext() })
-            }
+            pager(
+                error: catalog.errorMessage, isComplete: catalog.isComplete,
+                isManual: catalog.needsManualContinuation, revision: catalog.revision,
+                isLoading: { catalog.isLoading }, load: loadNext)
         } else if searchesServer {
             ServerSearchPager(query: query, search: $search) {
                 try await library.searchAlbumsPage(query: $0, startIndex: $1)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func pager(
+        error: String?, isComplete: Bool, isManual: Bool, revision: Int,
+        isLoading: @escaping () -> Bool, load: @escaping () async -> Void
+    ) -> some View {
+        if let error {
+            LoadErrorView(message: error, retry: load)
+        } else if !isComplete, isManual {
+            Button("さらに読み込む") { Task { await load() } }
+        } else if !isComplete {
+            PaginationLoader(revision: revision, isLoading: isLoading, load: load)
         }
     }
 
@@ -238,7 +268,13 @@ struct AlbumGridView: View {
             } else {
                 ContentUnavailableView.search(text: query)
             }
-        } else if items.isEmpty, albums != nil || genreID != nil || catalog.isComplete {
+        } else if items.isEmpty, serverSort != nil, !sortedPage.isComplete {
+            if let message = sortedPage.errorMessage, !sortedPage.hasLoaded {
+                LoadErrorView(message: message) { await loadNextSorted() }
+            } else {
+                ProgressView()
+            }
+        } else if items.isEmpty, serverSort != nil || albums != nil || genreID != nil || catalog.isComplete {
             ContentUnavailableView("アルバムがありません", systemImage: "square.stack")
         }
     }
@@ -291,6 +327,30 @@ struct AlbumGridView: View {
         guard let client = auth.client else { return }
         await catalog.loadNext { try await client.fetchAlbums(startIndex: $0) }
     }
+
+    /// 詳細から戻ったときにも呼ばれるので、同じ並びを読み終えていれば続きまで残す。
+    private func loadServerSort() async {
+        guard let serverSort else { return }
+        let key = ServerSortKey(sort: serverSort, generation: library.generation)
+        guard loadedSort != key || !sortedPage.hasLoaded else { return }
+        loadedSort = key
+        // 取り消された前の要求が片付く前でも、読み込み中とみなされて止まらないようにする。
+        sortedPage.reset()
+        await loadNextSorted()
+    }
+
+    private func loadNextSorted() async {
+        guard let sort = serverSort?.jellyfinSort, let client = auth.client else { return }
+        await sortedPage.loadNext {
+            try await client.fetchAlbums(startIndex: $0, sortBy: sort.sortBy, sortOrder: sort.sortOrder)
+        }
+    }
+}
+
+/// アカウントが替わったら、同じ並びでも読み直す。
+private nonisolated struct ServerSortKey: Equatable {
+    let sort: LibrarySort?
+    let generation: Int
 }
 
 private struct AlbumGridChildNavigationTitle: ViewModifier {

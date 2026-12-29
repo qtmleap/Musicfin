@@ -2,12 +2,6 @@ import Foundation
 import Synchronization
 import os
 
-/// 開いたアカウントの保存先を指す札。消去や切り替えの後に届いた古い書き込みを見分けるために使う。
-nonisolated struct DownloadStorageSession: Sendable, Equatable {
-    let account: DownloadAccountKey
-    let id: UUID
-}
-
 /// 保存の材料。曲だけ先に見せると、歌詞や画像の無いまま圏外になることがあるので、揃えてから一度に渡す。
 nonisolated struct DownloadPayload: Sendable {
     var item: MediaItem
@@ -17,6 +11,8 @@ nonisolated struct DownloadPayload: Sendable {
     var artwork: Data?
     /// 空は「歌詞が無いと確かめた」、nil は「確かめられなかった」。
     var lyrics: [LyricLine]?
+    /// まだ書けていないアルバムなどの控え。曲と同時に書き、曲だけが残ってアルバムを失うのを防ぐ。
+    var containersToPersist: [VersionedContainer] = []
 }
 
 /// ダウンロードしたファイルと一覧の読み書き。一覧はこのアクターだけが書き、ファイルとのずれを 1 か所で防ぐ。
@@ -30,7 +26,9 @@ actor DownloadDiskStorage {
     private let temporaryDirectory: URL
     /// 受信中のファイル。画面からの一時ファイルの消去で、書いている途中のものまで消さない。
     private nonisolated let reserved = Mutex<Set<String>>([])
-    private var current: (session: DownloadStorageSession, catalog: DownloadCatalog)?
+    var current: (session: DownloadStorageSession, catalog: DownloadCatalog)?
+    /// 控えごとに最後に書いた（または消した）順番。遅れて届いた古い控えで、新しい中身や削除を覆さない。
+    private var containerVersions: [String: Int] = [:]
 
     /// - Parameters:
     ///   - baseDirectory: この下に `Accounts/<アカウント>/downloads` を作る。
@@ -63,7 +61,7 @@ actor DownloadDiskStorage {
     }
 
     /// ID はサーバーから届く。区切りや `..` を含むものをそのまま使うと、別の場所を書き換えてしまう。
-    private nonisolated static func stem(_ id: String) -> String {
+    nonisolated static func stem(_ id: String) -> String {
         let isSafe =
             !id.isEmpty && id.count <= 64
             && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
@@ -75,8 +73,8 @@ actor DownloadDiskStorage {
     /// 一覧を読み、実際のファイルと突き合わせてから使い始める。以前の札での書き込みは、これ以降受け付けない。
     ///
     /// 読めないだけのときは投げる。空とみなすと、次の保存で残っている一覧を上書きしてしまう。
-    func open(_ account: DownloadAccountKey) throws -> (session: DownloadStorageSession, catalog: DownloadCatalog) {
-        current = nil
+    func open(_ account: DownloadAccountKey) throws -> OpenedDownloadStorage {
+        (current, containerVersions) = (nil, [:])
         try prepareDirectories(for: account)
         removeTemporaryFiles()
         let stored = try readCatalog(for: account)
@@ -85,19 +83,31 @@ actor DownloadDiskStorage {
             FileManager.default.fileExists(
                 atPath: directory(for: account).appending(path: $0.value.relativeAudioPath).path)
         }
-        // 1 曲も残っていないアルバムは、開いても空なので一覧に出さない。
+        catalog.pendingJobs = stored.pendingJobs.filter { catalog.tracks[$0.id] == nil }
+        // 1 曲も残っていないアルバムは、開いても空なので一覧に出さない。これから届く曲があるなら残す。
+        let pendingIDs = Set(catalog.pendingJobs.map(\.id))
         catalog.containers = stored.containers.filter { container in
-            container.value.trackIDs.contains { catalog.tracks[$0] != nil }
+            container.value.trackIDs.contains { catalog.tracks[$0] != nil || pendingIDs.contains($0) }
         }
         if catalog != stored { try writeCatalog(catalog, for: account) }
         let session = DownloadStorageSession(account: account, id: UUID())
         current = (session, catalog)
         if canTrustReferences(in: catalog, for: account) { removeUnreferencedFiles() }
-        return (session, catalog)
+        return OpenedDownloadStorage(
+            session: session, catalog: catalog,
+            hasUnreadableCatalog: unreadableCatalogs(for: account)?.isEmpty == false,
+            orphanedBytes: orphanedByteCount(for: account))
     }
 
     func catalog(for session: DownloadStorageSession) -> DownloadCatalog? {
         current?.session == session ? current?.catalog : nil
+    }
+
+    /// 終わっていない曲の控えを入れ替える。行き違いで保存を終えた曲は、もう一度受け取らせない。
+    func savePendingJobs(_ jobs: [PendingDownloadJob], session: DownloadStorageSession) throws {
+        var catalog = try catalogForWriting(session)
+        catalog.pendingJobs = jobs.filter { catalog.tracks[$0.id] == nil }
+        try save(catalog, session: session)
     }
 
     /// 音声を所定の場所へ移し、一覧に載せて初めて保存済みになる。途中で失敗したら何も残さない。
@@ -111,7 +121,7 @@ actor DownloadDiskStorage {
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: payload.audioFile, to: destination)
         do {
-            try Self.excludeFromBackup(destination)
+            try destination.excludeFromBackup()
             let artworkID = payload.item.artworkSource?.itemID
             if let artwork = payload.artwork, let artworkID {
                 try artwork.write(to: artworkFile(itemID: artworkID, account: account), options: .atomic)
@@ -127,7 +137,14 @@ actor DownloadDiskStorage {
                 hasLyrics: payload.lyrics?.isEmpty == false, quality: payload.quality,
                 fileSizeBytes: payload.transfer.byteCount, downloadedAt: Date())
             catalog.tracks[id] = track
+            catalog.pendingJobs.removeAll { $0.id == id }
+            var versions = containerVersions
+            for entry in payload.containersToPersist where entry.version >= versions[entry.container.id] ?? 0 {
+                catalog.containers[entry.container.id] = entry.container
+                versions[entry.container.id] = entry.version
+            }
             try save(catalog, session: session)
+            containerVersions = versions
             return track
         } catch {
             try? FileManager.default.removeItem(at: destination)
@@ -135,19 +152,35 @@ actor DownloadDiskStorage {
         }
     }
 
-    func saveContainer(_ container: DownloadedContainer, session: DownloadStorageSession) throws {
+    /// - Parameter version: 控えごとに増える番号。既に書いたものより古ければ何もしない。
+    func saveContainer(_ container: DownloadedContainer, version: Int, session: DownloadStorageSession) throws {
         var catalog = try catalogForWriting(session)
+        guard version >= containerVersions[container.id] ?? 0 else { return }
         catalog.containers[container.id] = container
         try save(catalog, session: session)
+        containerVersions[container.id] = version
+    }
+
+    func saveContainer(_ container: DownloadedContainer, session: DownloadStorageSession) throws {
+        try saveContainer(container, version: (containerVersions[container.id] ?? 0) + 1, session: session)
     }
 
     /// 一覧から先に外す。ファイルを先に消して途中で終了すると、再生できない曲が一覧に残る。
-    func remove(trackIDs: Set<String>, containerIDs: Set<String>, session: DownloadStorageSession) throws {
+    /// - Parameter removalVersions: 消した時点の番号。これより古い控えが後から届いても復活させない。
+    func remove(
+        trackIDs: Set<String>, containerIDs: Set<String>, containerVersions removalVersions: [String: Int] = [:],
+        session: DownloadStorageSession
+    ) throws {
         let previous = try catalogForWriting(session)
         var catalog = previous
         for id in trackIDs { catalog.tracks[id] = nil }
+        catalog.pendingJobs.removeAll { trackIDs.contains($0.id) }
         for id in containerIDs { catalog.containers[id] = nil }
         try save(catalog, session: session)
+        for id in containerIDs {
+            let written = containerVersions[id] ?? 0
+            containerVersions[id] = max(written, removalVersions[id] ?? written + 1)
+        }
         // 参照の無いファイルを残しているときも、頼まれた曲の分だけは消して容量を空ける。
         let isComplete = canTrustReferences(in: catalog, for: session.account)
         removeUnreferencedFiles(limitedTo: isComplete ? nil : Self.referencedFiles(in: previous))
@@ -161,19 +194,28 @@ actor DownloadDiskStorage {
 
     /// アカウントの曲をすべて消す。開いていないアカウントにも使える。
     func erase(_ account: DownloadAccountKey) {
-        if current?.session.account == account { current = nil }
-        let directory = directory(for: account)
-        guard FileManager.default.fileExists(atPath: directory.path) else { return }
         do {
-            // 大きなフォルダの削除は途中で終了しうる。先に一時領域へ移せば、残りは次の起動で片付く。
-            try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
-            let trash = temporaryDirectory.appending(path: "\(UUID().uuidString).trash", directoryHint: .isDirectory)
-            try FileManager.default.moveItem(at: directory, to: trash)
-            try FileManager.default.removeItem(at: trash)
+            try eraseChecked(account)
         } catch {
             Self.logger.error("Failed to erase downloads: \(error.localizedDescription, privacy: .public)")
-            try? FileManager.default.removeItem(at: directory)
         }
+    }
+
+    /// 消し切れなかったら投げる。残っているのに消えたと見せると、利用者には空かない理由が分からない。
+    func eraseChecked(_ account: DownloadAccountKey) throws {
+        if current?.session.account == account { (current, containerVersions) = (nil, [:]) }
+        let directory = directory(for: account)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        // 大きなフォルダの削除は途中で終了しうる。先に一時領域へ移せば、残りは次の起動で片付く。
+        let trash = temporaryDirectory.appending(path: "\(UUID().uuidString).trash", directoryHint: .isDirectory)
+        do {
+            try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: directory, to: trash)
+        } catch {
+            // 一時領域を使えなくても、その場で消せるなら消す。
+            return try FileManager.default.removeItem(at: directory)
+        }
+        try FileManager.default.removeItem(at: trash)
     }
 
     // MARK: - 画像と歌詞
@@ -197,8 +239,8 @@ actor DownloadDiskStorage {
 
     // MARK: - 一時ファイルと使用量
 
-    nonisolated func reserveTemporaryFile() -> URL {
-        let name = "\(UUID().uuidString).part"
+    nonisolated func reserveTemporaryFile(fileExtension: String = "part") -> URL {
+        let name = "\(UUID().uuidString).\(fileExtension)"
         reserved.withLock { _ = $0.insert(name) }
         return temporaryDirectory.appending(path: name, directoryHint: .notDirectory)
     }
@@ -223,7 +265,7 @@ actor DownloadDiskStorage {
     /// 曲に添えた画像と歌詞も含む。消したときに実際に空く量を見せるため、一覧の合計ではなくファイルを数える。
     func byteCount(for account: DownloadAccountKey) -> Int64 { Self.byteCount(of: directory(for: account)) }
 
-    private static func byteCount(of directory: URL) -> Int64 {
+    static func byteCount(of directory: URL) -> Int64 {
         guard let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.fileSizeKey])
         else {
             return 0
@@ -270,63 +312,14 @@ actor DownloadDiskStorage {
         }
     }
 
-    private static let unreadableCatalogPrefix = "catalog-unreadable-"
+    static let unreadableCatalogPrefix = "catalog-unreadable-"
 
-    /// 退けた一覧。再起動の後も残るので、参照の分からない曲が端末にある印を兼ねる。確かめられなければ `nil`。
-    private func unreadableCatalogs(for account: DownloadAccountKey) -> [URL]? {
-        let files = try? FileManager.default.contentsOfDirectory(
-            at: directory(for: account), includingPropertiesForKeys: nil)
-        return files?.filter { $0.lastPathComponent.hasPrefix(Self.unreadableCatalogPrefix) }
-    }
-
-    /// 一覧に無いファイルを、要らないものとみなしてよいか。
-    private func canTrustReferences(in catalog: DownloadCatalog, for account: DownloadAccountKey) -> Bool {
-        // 新しい版の一覧は読めない項目を含みうるので、参照が無く見えても使われているかもしれない。
-        catalog.schemaVersion <= DownloadCatalog.currentSchemaVersion
-            && unreadableCatalogs(for: account)?.isEmpty == true
-    }
-
-    /// 何度でも取り直せる曲で、利用者の iCloud の容量を使わない（App Store 審査ガイドライン 2.23）。
     private func prepareDirectories(for account: DownloadAccountKey) throws {
         let root = directory(for: account)
-        for name in ["audio", "artwork", "lyrics"] {
+        for name in Self.mediaFolders {
             try FileManager.default.createDirectory(at: root.appending(path: name), withIntermediateDirectories: true)
         }
-        try Self.excludeFromBackup(baseDirectory)
-        try Self.excludeFromBackup(root)
-    }
-
-    private static func excludeFromBackup(_ url: URL) throws {
-        var url = url
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try url.setResourceValues(values)
-    }
-
-    /// 一覧が使うファイルの名前を、フォルダごとに集める。
-    private static func referencedFiles(in catalog: DownloadCatalog) -> [String: Set<String>] {
-        let tracks = catalog.tracks.values
-        let artwork =
-            tracks.compactMap(\.artworkItemID) + catalog.containers.values.compactMap { $0.item.artworkSource?.itemID }
-        return [
-            "audio": Set(tracks.map { ($0.relativeAudioPath as NSString).lastPathComponent }),
-            "artwork": Set(artwork.map { stem($0) + ".img" }),
-            "lyrics": Set(tracks.map { stem($0.id) + ".json" }),
-        ]
-    }
-
-    /// 同じアルバムの曲は 1 枚の画像を分け合うので、曲ごとに消さず、どこからも使われなくなったものだけを消す。
-    /// - Parameter candidates: 渡すと、この中のファイルだけを消す。
-    private func removeUnreferencedFiles(limitedTo candidates: [String: Set<String>]? = nil) {
-        guard let current else { return }
-        for (name, kept) in Self.referencedFiles(in: current.catalog) {
-            let folder = directory(for: current.session.account).appending(path: name, directoryHint: .isDirectory)
-            let files =
-                (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-            for file in files where !kept.contains(file.lastPathComponent) {
-                if let candidates, candidates[name]?.contains(file.lastPathComponent) != true { continue }
-                try? FileManager.default.removeItem(at: file)
-            }
-        }
+        try baseDirectory.excludeFromBackup()
+        try root.excludeFromBackup()
     }
 }

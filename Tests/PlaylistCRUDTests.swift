@@ -22,12 +22,15 @@ private nonisolated final class FakeServer: JellyfinTransport {
         var statuses: [String: Int] = [:]
         var gated: Set<String> = []
         var held: [String: CheckedContinuation<Void, Never>] = [:]
+        var cancelled: [String] = []
     }
 
     private let state = Mutex(State())
     var sent: [Sent] { state.withLock { $0.sent } }
     var edits: [Sent] { sent.filter { $0.method != "GET" } }
     var summaries: [String] { sent.map(\.summary) }
+    /// 応答を待つ間に取り消された要求。
+    var cancelled: [String] { state.withLock { $0.cancelled } }
 
     func setStatus(_ status: Int, for summary: String) { state.withLock { $0.statuses[summary] = status } }
     func gate(_ summary: String) { state.withLock { _ = $0.gated.insert(summary) } }
@@ -46,14 +49,24 @@ private nonisolated final class FakeServer: JellyfinTransport {
         let sent = Sent(
             method: request.httpMethod!, path: url.path(),
             query: Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") }), body: request.httpBody)
-        await withCheckedContinuation { continuation in
-            let isGated = state.withLock { state in
-                state.sent.append(sent)
-                guard state.gated.contains(sent.summary) else { return false }
-                state.held[sent.summary] = continuation
-                return true
+        // URLSession と同じく、取り消されたら応答を待たずに失敗させる。
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let isGated = state.withLock { state in
+                    state.sent.append(sent)
+                    // 取消の通知が先に済んでいると、保留した要求を再開する者がいなくなる。
+                    guard state.gated.contains(sent.summary), !Task.isCancelled else { return false }
+                    state.held[sent.summary] = continuation
+                    return true
+                }
+                if !isGated { continuation.resume() }
             }
-            if !isGated { continuation.resume() }
+        } onCancel: {
+            state.withLock { $0.held.removeValue(forKey: sent.summary) }?.resume()
+        }
+        if Task.isCancelled {
+            state.withLock { $0.cancelled.append(sent.summary) }
+            throw URLError(.cancelled)
         }
         let status = state.withLock { $0.statuses[sent.summary] } ?? 200
         let body =
@@ -94,7 +107,9 @@ struct PlaylistCRUDTests {
         try await reloadsOnceAfterConsecutiveMoves()
         try await remembersRefusedPlaylists()
         try await ignoresPreviousAccount()
-        print("Playlists: requests, move indices, serialization, reloads, permissions and accounts passed")
+        try await cancelsInFlightAddition()
+        try await cancelsQueuedAddition()
+        print("Playlists: requests, move indices, serialization, reloads, permissions, accounts, cancellation passed")
     }
 
     private static func sendsPlaylistRequests() async throws {
@@ -272,6 +287,48 @@ struct PlaylistCRUDTests {
         }
         expect(server.edits.count == 1 && next.sent.isEmpty, "切り替えた後に前の編集を送った")
         expect(store.playlistErrorMessage == nil && store.playlists.isEmpty)
+    }
+
+    private static func cancelsInFlightAddition() async throws {
+        let (server, store) = makeStore()
+        let add = "POST /Playlists/p/Items"
+        server.gate(add)
+        let task = Task { try await store.addItems(["a"], toPlaylist: playlist) }
+        await wait("add is sent") { server.isHeld(add) }
+        task.cancel()
+        await wait("request is cancelled") { server.cancelled == [add] }
+        let result = await task.result
+        guard case .failure(let error) = result, error is CancellationError else {
+            return expect(false, "取り消した追加が取消にならない: \(result)")
+        }
+        expect(store.playlistErrorMessage == nil && store.playlistEditing.pendingCounts.isEmpty)
+        // 届いているかもしれないので、取り直しは取消に巻き込まれずに済んでいる。
+        expect(store.playlistsLoadError == nil && store.playlists.map(\.id) == ["p"], "一覧を取り直していない")
+        expect(store.tracksByContainer["p"]?.count == 2, "収録曲を取り直していない")
+
+        server.release(add)
+        server.clear()
+        try await store.addItems(["b"], toPlaylist: playlist)
+        expect(server.edits.map(\.summary) == [add], "取消の後の編集が送られない")
+    }
+
+    private static func cancelsQueuedAddition() async throws {
+        let (server, store) = makeStore()
+        let add = "POST /Playlists/p/Items"
+        server.gate(add)
+        let first = Task { try await store.addItems(["a"], toPlaylist: playlist) }
+        await wait("add is sent") { server.isHeld(add) }
+        let queued = Task { try await store.addItems(["b"], toPlaylist: playlist) }
+        await wait("second is queued") { store.playlistEditing.pendingCounts["p"] == 2 }
+        queued.cancel()
+        server.release(add)
+        try await first.value
+        let result = await queued.result
+        guard case .failure(let error) = result, error is CancellationError else {
+            return expect(false, "取り消した追加が取消にならない: \(result)")
+        }
+        expect(server.edits.count == 1, "順番待ちで取り消した追加を送った")
+        expect(store.playlistErrorMessage == nil && store.playlistEditing.pendingCounts.isEmpty)
     }
 
     private static func makeStore() -> (FakeServer, LibraryStore) {

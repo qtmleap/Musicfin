@@ -39,6 +39,13 @@ private nonisolated struct ImageTransport: JellyfinTransport {
     ) async throws -> (lines: [String], response: HTTPURLResponse)? { nil }
 }
 
+/// 置いたファイルは本物の音声ではないので、尺は期待どおりと答える。
+private nonisolated struct PassingDurationProbe: AudioDurationProbing {
+    func verifyAudio(
+        at fileURL: URL, fileExtension: String, expectedDuration: TimeInterval?
+    ) async throws -> TimeInterval? { expectedDuration ?? 100.0 }
+}
+
 @main
 struct StorageUsageManagerTests {
     static func main() async throws {
@@ -52,7 +59,8 @@ struct StorageUsageManagerTests {
         let temporary = root.appending(path: "temp")
         let storage = DownloadDiskStorage(
             baseDirectory: root.appending(path: "support"), temporaryDirectory: temporary)
-        let downloads = DownloadStore(storage: storage, transfer: InstantTransfer())
+        let downloads = DownloadStore(
+            storage: storage, transfer: InstantTransfer(), durationProbe: PassingDurationProbe())
         let client = JellyfinClient(
             serverURL: URL(string: "https://example.com")!, deviceID: "device", accessToken: "token", userID: "user",
             transport: ImageTransport())
@@ -76,7 +84,9 @@ struct StorageUsageManagerTests {
         try await trims(manager, artwork, cacheDirectory: cacheDirectory)
         try await clears(manager, artwork, downloads, temporary: temporary)
         try await survivesFailedRemoval(artwork, cacheDirectory: cacheDirectory)
-        print("StorageUsageManager: breakdown, limits, clearing, kept downloads and offline artwork passed")
+        try await reclaimsQuarantinedCatalog(root: root, client: client, defaults: defaults)
+        print(
+            "StorageUsageManager: breakdown, limits, clearing, kept downloads, offline artwork and quarantine passed")
     }
 
     private static func request(_ id: String, offline: String? = nil) -> ArtworkRequest {
@@ -96,6 +106,7 @@ struct StorageUsageManagerTests {
         let breakdown = manager.breakdown
         expect(breakdown.artworkCacheBytes == size * 3 && breakdown.temporaryFilesBytes == 300, "\(breakdown)")
         expect(breakdown.downloadedAudioBytes >= 1000 + size, "曲に添えた画像も数える")
+        expect(breakdown.orphanedDownloadBytes == 0, "一覧が使うファイルを管理外と数えた")
         expect(
             breakdown.totalBytes == breakdown.downloadedAudioBytes + size * 3 + 300 + breakdown.urlCacheBytes
                 && !manager.isRefreshing)
@@ -158,5 +169,39 @@ struct StorageUsageManagerTests {
         await artwork.clearAll()
         let bytes = await artwork.recalculateDiskBytes()
         expect(bytes == 0)
+    }
+
+    /// 一覧が壊れても曲は端末に残る。量が見えて、利用者の操作で 0 まで戻せることを確かめる。
+    private static func reclaimsQuarantinedCatalog(
+        root: URL, client: JellyfinClient, defaults: UserDefaults
+    ) async throws {
+        // 次の起動と同じように、同じ置き場所を新しい器で開き直す。
+        let storage = DownloadDiskStorage(
+            baseDirectory: root.appending(path: "support"), temporaryDirectory: root.appending(path: "temp"))
+        let downloads = DownloadStore(
+            storage: storage, transfer: InstantTransfer(), durationProbe: PassingDurationProbe())
+        let account = DownloadAccountKey(serverURL: client.serverURL, userID: "user")
+        try Data("broken".utf8).write(to: storage.directory(for: account).appending(path: "catalog.json"))
+        downloads.configure(client: client, settings: PlaybackSettings(defaults: defaults))
+        await downloads.reloadStorage()
+        let manager = StorageUsageManager(
+            downloads: downloads,
+            artworkStore: ArtworkDataStore(directory: root.appending(path: "quarantine-artwork")) {
+                (image, response($0.url!))
+            },
+            clearArtworkLoader: {},
+            urlCache: URLCache(
+                memoryCapacity: 0, diskCapacity: 0, directory: root.appending(path: "quarantine-url")))
+
+        await manager.refresh()
+        expect(!downloads.hasDownloadedTracks && downloads.hasReclaimableDownloadStorage)
+        expect(manager.breakdown.downloadedAudioBytes > 0, "\(manager.breakdown)")
+        expect(manager.breakdown.orphanedDownloadBytes > 0, "\(manager.breakdown)")
+
+        await downloads.removeAllDownloads()
+        await manager.refresh()
+        expect(manager.breakdown.downloadedAudioBytes == 0, "\(manager.breakdown)")
+        expect(manager.breakdown.orphanedDownloadBytes == 0, "\(manager.breakdown)")
+        expect(!downloads.hasReclaimableDownloadStorage)
     }
 }

@@ -5,6 +5,8 @@ import UIKit
 /// 画像・題名・再生操作・メニューの実行処理は共用し、ヘッダーの内訳と曲行だけを種別で分ける（仕様 8 章）。
 struct AlbumDetailView: View {
     let album: MediaItem
+    /// ダウンロード済みから開いた画面か。端末に無い曲を並べたり再生の列へ入れたりしないよう、通信せずに組み立てる。
+    var downloadedOnly = false
 
     @Environment(AuthStore.self) private var auth
     @Environment(LibraryStore.self) var library
@@ -18,8 +20,8 @@ struct AlbumDetailView: View {
     /// 見出しの再生・シャッフルを押した回数。手応えを返すきっかけにだけ使う。
     @State var playFeedback = 0
     @State private var hydrated: MediaItem?
-    @State private var isLoading = true
-    @State private var loadError: String?
+    @State var isLoading = true
+    @State var loadError: String?
     /// 通信できず、保存済みの曲だけを出しているか。
     @State var showsDownloadedFallback = false
     @State var editing = PlaylistDetailEditing()
@@ -50,6 +52,8 @@ struct AlbumDetailView: View {
             ArtworkBackdrop(item: album, band: .detail, artworkSize: 257) { palette in
                 list(palette: palette, usesWideLayout: usesWideLayout)
             }
+            // 背景・見出し・曲行の画像が欠けていても、ダウンロード済みの画面からは取りに行かない。
+            .environment(\.artworkCacheOnly, downloadedOnly)
         }
     }
 
@@ -79,6 +83,10 @@ struct AlbumDetailView: View {
             if isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            } else if downloadedOnly, tracks.isEmpty {
+                ContentUnavailableView("ダウンロードした音楽はありません", systemImage: "arrow.down.circle")
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             } else if let loadError, tracks.isEmpty {
@@ -111,10 +119,18 @@ struct AlbumDetailView: View {
         .onChange(of: library.isPlaylistNonEditable(album.id)) { _, isDenied in
             if isDenied { editing.isEditing = false }
         }
+        // 見えていない曲があるまま続けると、位置や行の指定が別の曲に当たる。
+        .onChange(of: library.isPlaylistIncomplete(album.id)) { _, isIncomplete in
+            if isIncomplete { editing.isEditing = false }
+        }
+        // 前のアカウントで送った編集の結果を、切り替え後の画面へ書かせない。
+        .onChange(of: library.generation) { _, generation in
+            editing.optimistic.reset(accountGeneration: generation, playlistID: album.id)
+        }
         // サーバー側で曲目が変わっても、取得済みの一覧は自分からは取り直さない。
         .refreshable {
             // 名前の変更は一覧の側にしか現れない。
-            if isPlaylist { await library.loadPlaylists(force: true) }
+            if isPlaylist, !downloadedOnly { await library.loadPlaylists(force: true) }
             await load(force: true)
         }
         // iPad のサイドバーは同じ画面のまま対象だけが替わるので、前の曲を消してから読み直す。
@@ -124,11 +140,18 @@ struct AlbumDetailView: View {
             isLoading = true
             loadError = nil
             showsDownloadedFallback = false
-            editing = PlaylistDetailEditing()
+            // 編集の世代だけは引き継ぐ。初めに戻すと、同じ一覧へ戻ったときに前回の編集の結果を取り違える。
+            let optimistic = editing.optimistic
+            editing = PlaylistDetailEditing(optimistic: optimistic)
+            editing.optimistic.reset(accountGeneration: library.generation, playlistID: album.id)
             await load()
             await hydrateHeader()
         }
-        .prefetchArtwork(isPlaylist ? tracks : [], size: Self.playlistArtworkSize)
+        // ダウンロード済みの画面では、ここで削除した曲を並びに残さない。
+        .onChange(of: downloadedOnly ? storedTracks.map(\.id) : []) {
+            if downloadedOnly { showStoredTracks() }
+        }
+        .prefetchArtwork(isPlaylist && !downloadedOnly ? tracks : [], size: Self.playlistArtworkSize)
     }
 
     // MARK: - 収録曲
@@ -269,36 +292,11 @@ struct AlbumDetailView: View {
     /// 曲やメニューから移ってきた画面は ID と名前しか持たないので、見出しの情報を取り直す。
     /// 取れなくても収録曲は見せられるので、失敗は知らせない。
     private func hydrateHeader() async {
-        guard !isPlaylist, album.genres == nil, album.productionYear == nil, let client = auth.client else { return }
+        guard !downloadedOnly, !isPlaylist, album.genres == nil, album.productionYear == nil, let client = auth.client
+        else { return }
         let fetched = try? await client.fetchItem(id: album.id)
         guard !Task.isCancelled else { return }
         hydrated = fetched
-    }
-
-    func load(force: Bool = false) async {
-        loadError = nil
-        isLoading = tracks.isEmpty
-        do {
-            let fetched = try await library.loadTracks(for: album, force: force)
-            // 切り替え前の一覧の応答が後から届いても、次の一覧へ混ぜない。
-            guard !Task.isCancelled else { return }
-            tracks = fetched
-            showsDownloadedFallback = false
-        } catch {
-            // 画面を離れた取消は失敗ではない。次に現れたときに取り直す。
-            guard !Task.isCancelled, !(error is CancellationError) else { return }
-            let stored = downloads?.downloadedTracks(forContainerID: album.id) ?? []
-            if tracks.isEmpty, !stored.isEmpty {
-                // 保存してある曲は通信できなくても聴けるので、失敗の画面で隠さない。
-                tracks = stored
-                showsDownloadedFallback = true
-            } else {
-                loadError = error.localizedDescription
-                // 曲が出ている間は全面の失敗表示が出ないので、更新できなかったことを浮き表示で知らせる。
-                if !tracks.isEmpty { library.favoriteErrorMessage = error.localizedDescription }
-            }
-        }
-        isLoading = false
     }
 }
 

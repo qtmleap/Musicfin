@@ -1,5 +1,6 @@
 import Foundation
 import MediaPlayer
+import Synchronization
 
 // MARK: - 環境
 
@@ -24,6 +25,8 @@ final class Rig {
     let driver = FakeDriver()
     let player: PlaybackEngine
     let downloads: DownloadStore?
+    let transfer = FakeDownloadTransfer()
+    let network = FakeNetworkPathMonitor()
     let queueStore: FilePlaybackQueueStore?
     let coordinator: AppSessionCoordinator
     private var deliveredClient: JellyfinClient?
@@ -31,19 +34,20 @@ final class Rig {
 
     /// 同じ `fixture` から作り直すと、保存先とサーバーを引き継いだ再起動になる。
     /// `media` を渡したときだけ、ダウンロードとキューの控えをその場所に残す。
-    init(_ fixture: Fixture, media: URL? = nil) {
+    init(_ fixture: Fixture, media: URL? = nil, tokenStorage: (any TokenStorage)? = nil) {
         self.fixture = fixture
-        auth = fixture.makeStore()
+        auth = fixture.makeStore(tokenStorage: tokenStorage)
         // 既定のままでは、実行中の Mac に保存された実際のキャッシュを消してしまう。
         auth.clearArtworkCache = {}
         queueStore = media.map(FilePlaybackQueueStore.init(baseDirectory:))
-        downloads = media.map {
+        downloads = media.map { [transfer] in
             DownloadStore(
                 storage: DownloadDiskStorage(
                     baseDirectory: $0, temporaryDirectory: $0.appending(path: "tmp", directoryHint: .isDirectory)),
-                transfer: FakeDownloadTransfer())
+                transfer: transfer, durationProbe: PassingDurationProbe())
         }
-        player = PlaybackEngine(driver: driver, audioSession: FakeAudioSession(), queuePersistence: queueStore)
+        player = PlaybackEngine(
+            driver: driver, audioSession: FakeAudioSession(), networkMonitor: network, queuePersistence: queueStore)
         coordinator = AppSessionCoordinator(auth: auth, library: library, player: player, downloads: downloads)
         for path in [Self.started, Self.started + "/Progress", Self.stopped] { server.reply(path, .init()) }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -170,6 +174,12 @@ final class FakeAudioSession: PlaybackAudioSession {
     func activate(completion: @escaping @MainActor ((any Error)?) -> Void) { completion(nil) }
 }
 
+final class FakeNetworkPathMonitor: NetworkPathMonitoring {
+    var onCellularChange: ((Bool) -> Void)?
+    var onExpensiveChange: ((Bool) -> Void)?
+    func start() {}
+}
+
 // 最適化ビルドでも検証が消えないよう、`assert` を使わずに終了コードで失敗を伝える。
 nonisolated func check(_ condition: Bool, _ message: String, line: UInt = #line) {
     guard !condition else { return }
@@ -178,11 +188,32 @@ nonisolated func check(_ condition: Bool, _ message: String, line: UInt = #line)
 }
 
 /// 通信せずに、受け取ったことにした小さなファイルを置く。
-nonisolated struct FakeDownloadTransfer: DownloadTransferClient {
+nonisolated final class FakeDownloadTransfer: DownloadTransferClient {
+    private struct State {
+        var downloads = 0
+        var purges: [String] = []
+        var onPurge: (@Sendable () -> Void)?
+    }
+
+    private let state = Mutex(State())
+    var downloads: Int { state.withLock { $0.downloads } }
+    var purges: [String] { state.withLock { $0.purges } }
+
+    /// 受信を止める瞬間に呼ぶ。後から確かめると、ファイルの消去とどちらが先だったか分からない。
+    func onPurge(_ action: @escaping @Sendable () -> Void) { state.withLock { $0.onPurge = action } }
+
+    func cancelAndPurgeAccount(accountDirectoryName: String) async {
+        state.withLock { state in
+            state.purges.append(accountDirectoryName)
+            return state.onPurge
+        }?()
+    }
+
     func download(
         _ request: URLRequest, resumeData: Data?, to destination: URL,
         onProgress: @escaping @Sendable (_ received: Int64, _ expected: Int64) -> Void
     ) async throws -> DownloadTransferResult {
+        state.withLock { $0.downloads += 1 }
         let data = Data("audio".utf8)
         try FileManager.default.createDirectory(
             at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -191,4 +222,24 @@ nonisolated struct FakeDownloadTransfer: DownloadTransferClient {
     }
 
     func pause(destination: URL) {}
+}
+
+/// 置いたファイルは本物の音声ではないので、尺は期待どおりと答える。
+nonisolated struct PassingDurationProbe: AudioDurationProbing {
+    func verifyAudio(
+        at fileURL: URL, fileExtension: String, expectedDuration: TimeInterval?
+    ) async throws -> TimeInterval? { expectedDuration ?? 100 }
+}
+
+/// 再起動後に一度も解除されていない端末の Keychain。保存した値はあるのに読めない。
+nonisolated final class LockableTokenStorage: TokenStorage {
+    private let base: FakeTokenStorage
+    private let isLocked = Mutex(true)
+
+    init(_ base: FakeTokenStorage) { self.base = base }
+
+    func unlock() { isLocked.withLock { $0 = false } }
+    func get(_ account: String) -> String? { isLocked.withLock { $0 } ? nil : base.get(account) }
+    func set(_ value: String?, for account: String) -> Bool { base.set(value, for: account) }
+    func remove(_ account: String) -> Bool { base.remove(account) }
 }

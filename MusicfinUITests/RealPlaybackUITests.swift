@@ -13,7 +13,7 @@ final class RealPlaybackUITests: StubUITestCase {
 
         let title = element("nowplaying.title")
         require(title, "フルプレイヤーが開かなかった")
-        requireTrack(StubJellyfinServer.firstTrackID, shownBy: title)
+        requireTrack(StubJellyfinServer.firstTrackName, shownBy: title)
         requirePlaybackProgress()
         requireNoPlaybackError()
         requireStreamedBody(of: StubJellyfinServer.firstTrackID)
@@ -38,7 +38,7 @@ final class RealPlaybackUITests: StubUITestCase {
         requireNoPlaybackError()
 
         tapFullPlayerNext()
-        requireTrack(StubJellyfinServer.secondTrackID, shownBy: title)
+        requireTrack(StubJellyfinServer.secondTrackName, shownBy: title)
         requirePlaybackProgress()
         require(playerButton("Pause"), "次の曲が再生中にならなかった")
         requireNoPlaybackError()
@@ -79,9 +79,13 @@ final class RealPlaybackUITests: StubUITestCase {
 
     @MainActor
     private func requireTrack(
-        _ trackID: String, shownBy title: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+        _ expectedName: String, shownBy title: XCUIElement, file: StaticString = #filePath, line: UInt = #line
     ) {
-        waitUntil("\(trackID) に切り替わらなかった", file: file, line: line) { title.value as? String == trackID }
+        waitUntil("\(expectedName) に切り替わらなかった", file: file, line: line) { title.label == expectedName }
+        // value は VoiceOver がそのまま読むので、内部の ID が混ざっていないことも確かめる。
+        let value = title.value as? String
+        XCTAssertNotEqual(value, StubJellyfinServer.firstTrackID, file: file, line: line)
+        XCTAssertNotEqual(value, StubJellyfinServer.secondTrackID, file: file, line: line)
     }
 
     @MainActor

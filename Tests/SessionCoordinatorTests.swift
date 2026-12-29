@@ -18,7 +18,7 @@ struct SessionCoordinatorTests {
             startsFromRestoredSession, { await switchesAccounts($0, bobLoadsFirst: true) },
             { await switchesAccounts($0, bobLoadsFirst: false) }, switchesAccountsInOneUpdate,
             keepsPlayingWhenTokenIsRenewed, recoversFromExpiredSession, keepsSessionWhenForbidden,
-            clearsArtworkOnSignOut, keepsMediaUntilExplicitSignOut,
+            clearsArtworkOnSignOut, keepsMediaUntilExplicitSignOut, startsOnlyOnce, holdsDownloadsOnExpensiveNetwork,
         ]
         for test in tests {
             let fixture = Fixture()
