@@ -2,7 +2,6 @@
 # ビューアがこのファイルを書き戻す。
 adopted:
   home: apple-music
-  apple-account-sheet: apple-music
   music-account-sheet: apple-music
   library: apple-music
   library-playlists: apple-music

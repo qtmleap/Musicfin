@@ -164,6 +164,7 @@ struct ArtworkDataStoreTests {
         expect(finalPaths.count == 3, "Cancelled prefetch kept starting offscreen requests")
         try await ArtworkRequestLifecycleTests.run(root: root, bytes: bytes)
         try await verifyAccounting(root: root.appendingPathComponent("accounting"), bytes: bytes)
+        await verifyCacheOnly(root: root.appendingPathComponent("cache-only"), bytes: bytes)
         print(
             "ArtworkDataStore: persistence, recovery, bounded prefetch, foreground priority and shared cancellation passed"
         )
@@ -229,6 +230,45 @@ extension ArtworkDataStoreTests {
         _ = await shrunk.data(for: requests[2])
         await expectState(shrunk, bytes: size, sorts: 1)
         expect(stored("tight") == [false, false, true], "Reopening did not trim to the new limit")
+    }
+}
+
+extension ArtworkDataStoreTests {
+    /// 端末だけを探す要求は、保存済みの画像を返し、無ければ一度も通信せずに終える。
+    static func verifyCacheOnly(root: URL, bytes: Data) async {
+        let server = ArtworkServer(bytes: bytes)
+        let url = URL(string: "https://one.example/Items/a/Images/Primary?maxWidth=144&tag=v1")!
+        let online = ArtworkRequest(url: url)
+        let local = online.restrictedToCache(true)
+        expect(online.storageKey == local.storageKey, "Cache-only requests must share the stored image")
+        func open() -> ArtworkDataStore {
+            ArtworkDataStore(directory: root) { try await server.fetch($0) }
+        }
+        func expectCalls(_ expected: Int, _ message: String, line: UInt = #line) async {
+            let calls = await server.calls
+            expect(calls == expected, "\(message) (\(calls) requests)", line: line)
+        }
+
+        let cache = open()
+        let missed = await cache.data(for: local)
+        await expectCalls(0, "A cache-only miss reached the network")
+        expect(missed.failure == .notCached, "A cache-only miss must report that nothing is stored")
+        await cache.prefetch([local])
+        await expectCalls(0, "A cache-only prefetch reached the network")
+
+        let saved = ArtworkRequest(url: url, offlineItemID: "a").restrictedToCache(true)
+        await cache.setOfflineArtworkResolver { $0 == "a" ? bytes : nil }
+        let offline = await cache.data(for: saved)
+        expect((try? offline.get()) == bytes, "Downloaded artwork must be served to cache-only requests")
+        await expectCalls(0, "Downloaded artwork still reached the network")
+        await cache.setOfflineArtworkResolver(nil)
+
+        _ = await cache.data(for: online)
+        await expectCalls(1, "A miss must not block a later online request")
+        let memory = await cache.data(for: local)
+        let disk = await open().data(for: local)
+        expect((try? memory.get()) == bytes && (try? disk.get()) == bytes, "Stored artwork was not reused")
+        await expectCalls(1, "Stored artwork was downloaded again")
     }
 }
 

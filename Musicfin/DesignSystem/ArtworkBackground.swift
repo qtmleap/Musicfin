@@ -52,6 +52,7 @@ struct ArtworkBackdrop<Content: View>: View {
     @ViewBuilder let content: (ArtworkPalette) -> Content
 
     @Environment(AuthStore.self) private var auth
+    @Environment(\.artworkCacheOnly) private var cacheOnly
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var palette: ArtworkPalette
     @State private var didFail = false
@@ -59,7 +60,7 @@ struct ArtworkBackdrop<Content: View>: View {
     @Environment(\.scenePhase) private var scenePhase
 
     private var request: ArtworkRequest? {
-        ArtworkRequest(item: item, client: auth.client, size: artworkSize)
+        ArtworkRequest(item: item, client: auth.client, size: artworkSize)?.restrictedToCache(cacheOnly)
     }
 
     private struct LoadKey: Equatable {

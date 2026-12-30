@@ -103,6 +103,8 @@ struct RootView: View {
     @State var playerInitialMode: NowPlayingView.DisplayMode = .artwork
     /// 窓の下端の safe area。iPad の帯を下端から一定の位置に置くために測る。
     @State var padBottomSafeArea: CGFloat = 0
+    /// iPad の detail の幅。帯に全操作を並べられるかを、端末名ではなく実際の幅で決めるために測る。
+    @State var padDetailWidth: CGFloat = 0
     /// 旧 OS の iPhone で浮かせる帯の高さ。文字拡大で伸びるので、数で持たずに測る。
     @State var legacyBandHeight: CGFloat = 0
     /// シーク中だけ iPad の sheet の対話的な終了を止める（仕様 4.1 章）。状態は `NowPlayingView` が更新する。

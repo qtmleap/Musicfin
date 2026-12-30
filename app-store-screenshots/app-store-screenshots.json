@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 3,
+  "appName": "Musicfin",
+  "themeId": "liquid-glass-aurora",
+  "fontId": "template-default",
+  "connectedCanvas": true,
+  "locales": [
+    "ja",
+    "en"
+  ],
+  "locale": "ja",
+  "device": "iphone",
+  "orientation": "portrait",
+  "appIcon": "/app-icon.png",
+  "slidesByDevice": {
+    "iphone": [
+      {
+        "id": "iphone-1",
+        "layout": "hero",
+        "label": {
+          "ja": "MUSICFIN FOR JELLYFIN",
+          "en": "MUSICFIN FOR JELLYFIN"
+        },
+        "headline": {
+          "ja": "あなたの音楽を、\nもっと心地よく。",
+          "en": "Your Jellyfin,\nfeeling native."
+        },
+        "screenshot": "/screenshots/apple/iphone/{locale}/01.png"
+      },
+      {
+        "id": "iphone-2",
+        "layout": "device-top",
+        "inverted": true,
+        "label": {
+          "ja": "NOW PLAYING",
+          "en": "NOW PLAYING"
+        },
+        "headline": {
+          "ja": "ジャケットが彩る\n没入プレイヤー。",
+          "en": "Artwork that fills\nthe whole room."
+        },
+        "screenshot": "/screenshots/apple/iphone/{locale}/04.png"
+      },
+      {
+        "id": "iphone-3",
+        "layout": "two-devices",
+        "label": {
+          "ja": "YOUR LIBRARY",
+          "en": "YOUR LIBRARY"
+        },
+        "headline": {
+          "ja": "膨大なアルバムを\n軽快にめくる。",
+          "en": "Browse albums\nwithout waiting."
+        },
+        "screenshot": "/screenshots/apple/iphone/{locale}/03.png",
+        "screenshotSecondary": "/screenshots/apple/iphone/{locale}/02.png"
+      },
+      {
+        "id": "iphone-4",
+        "layout": "device-bottom",
+        "label": {
+          "ja": "UP NEXT & OFFLINE",
+          "en": "UP NEXT & OFFLINE"
+        },
+        "headline": {
+          "ja": "オフライン再生も\nキューも自在に。",
+          "en": "Queue up next,\neven offline."
+        },
+        "screenshot": "/screenshots/apple/iphone/{locale}/05.png"
+      },
+      {
+        "id": "iphone-5",
+        "layout": "device-top",
+        "inverted": true,
+        "label": {
+          "ja": "INSTANT SEARCH",
+          "en": "INSTANT SEARCH"
+        },
+        "headline": {
+          "ja": "聴きたい一曲へ、\n迷わず届く。",
+          "en": "Find any track\nin one tap."
+        },
+        "screenshot": "/screenshots/apple/iphone/{locale}/06.png"
+      }
+    ],
+    "ipad": [
+      {
+        "id": "ipad-1",
+        "layout": "hero",
+        "label": {
+          "ja": "IPAD EXPERIENCE",
+          "en": "IPAD EXPERIENCE"
+        },
+        "headline": {
+          "ja": "大画面サイドバーで\n自在に巡る。",
+          "en": "Built for iPad,\nfront to back."
+        },
+        "screenshot": "/screenshots/apple/ipad/{locale}/01.png"
+      },
+      {
+        "id": "ipad-2",
+        "layout": "device-top",
+        "inverted": true,
+        "label": {
+          "ja": "NOW PLAYING",
+          "en": "NOW PLAYING"
+        },
+        "headline": {
+          "ja": "アートワークと\n歌詞もキューも。",
+          "en": "Lyrics and queue,\nside by side."
+        },
+        "screenshot": "/screenshots/apple/ipad/{locale}/04.png"
+      },
+      {
+        "id": "ipad-3",
+        "layout": "device-bottom",
+        "label": {
+          "ja": "ALBUMS & TRACKS",
+          "en": "ALBUMS & TRACKS"
+        },
+        "headline": {
+          "ja": "すべてのアルバムが\nひと目で見渡せる。",
+          "en": "Every album at\na single glance."
+        },
+        "screenshot": "/screenshots/apple/ipad/{locale}/02.png"
+      },
+      {
+        "id": "ipad-4",
+        "layout": "device-top",
+        "inverted": true,
+        "label": {
+          "ja": "UP NEXT",
+          "en": "UP NEXT"
+        },
+        "headline": {
+          "ja": "再生中のまま\n次の曲を自在に。",
+          "en": "Shape your queue\nwithout stopping."
+        },
+        "screenshot": "/screenshots/apple/ipad/{locale}/05.png"
+      },
+      {
+        "id": "ipad-5",
+        "layout": "device-bottom",
+        "label": {
+          "ja": "INSTANT SEARCH",
+          "en": "INSTANT SEARCH"
+        },
+        "headline": {
+          "ja": "曲もアルバムも\n瞬時に見つかる。",
+          "en": "Search your entire\nlibrary instantly."
+        },
+        "screenshot": "/screenshots/apple/ipad/{locale}/06.png"
+      }
+    ]
+  },
+  "scene": {
+    "backdrop": "aurora",
+    "span": true,
+    "decoration": "sparkles",
+    "shadow": 55,
+    "glow": 45,
+    "tilt": 0,
+    "headlineWeight": 800,
+    "headlineScale": 1,
+    "headlineCase": "as-typed",
+    "captionAlign": "auto"
+  }
+}

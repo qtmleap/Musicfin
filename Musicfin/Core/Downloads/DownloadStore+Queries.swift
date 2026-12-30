@@ -11,6 +11,12 @@ extension DownloadStore {
     var downloadedAlbums: [DownloadedContainer] { containers { $0.item.type != .playlist } }
     var downloadedPlaylists: [DownloadedContainer] { containers { $0.item.type == .playlist } }
     var hasDownloadedTracks: Bool { !tracksByID.isEmpty }
+    /// 読めずに退けた一覧が残っている。その曲は画面に出ないが、端末の容量は使っている。
+    var hasUnreadableCatalog: Bool { if case .loaded(let hasUnreadable) = ledgerState { hasUnreadable } else { false } }
+    /// 「すべて削除」で空く容量があるか。一覧に曲が無くても、残ったファイルを片付けられるようにする。
+    var hasReclaimableDownloadStorage: Bool {
+        hasDownloadedTracks || !tasksByTrackID.isEmpty || orphanedBytes > 0 || hasUnreadableCatalog
+    }
     var totalDownloadedBytes: Int64 { tracksByID.values.reduce(0) { $0 + $1.fileSizeBytes } }
     /// 待っている曲も含む。止めた曲と失敗した曲は、放っておいても進まないので数えない。
     var activeDownloadCount: Int {
@@ -22,13 +28,30 @@ extension DownloadStore {
         }
     }
 
+    /// 読み込みに失敗した一覧を、画面からの操作で読み直す。
+    func reloadStorage() async {
+        loadIfNeeded()
+        await waitUntilLoaded()
+    }
+
     func isDownloaded(trackID: String) -> Bool { tracksByID[trackID] != nil }
     func taskState(for trackID: String) -> DownloadTaskState? { tasksByTrackID[trackID] }
 
     func containerStatus(containerID: String, trackIDs: [String]) -> ContainerDownloadStatus {
+        resolvedContainerDownload(containerID: containerID, trackIDs: trackIDs).status
+    }
+
+    /// 状態の表示と操作の両方が、必ずここで決めた同じ曲を相手にする。
+    /// - Parameter trackIDs: 画面に出ている曲。曲を 1 つずつ保存したプレイリストには控えが無く、控えがあっても
+    ///   サーバー側の編集で中身がずれるので、渡されたらこちらを信じる。空なら控えから探す。
+    func resolvedContainerDownload(containerID: String, trackIDs: [String] = []) -> ResolvedContainerDownload {
         // プレイリストには同じ曲が何度も入るが、ファイルは 1 つなので 1 曲と数える。
-        let ids = Set(trackIDs.isEmpty ? self.trackIDs(inContainer: containerID) : trackIDs)
-        return ContainerDownloadStatus(tracks: ids.map { (tracksByID[$0] != nil, tasksByTrackID[$0]) })
+        var seen: Set<String> = []
+        let ids = (trackIDs.isEmpty ? self.trackIDs(inContainer: containerID) : trackIDs)
+            .filter { seen.insert($0).inserted }
+        return ResolvedContainerDownload(
+            containerID: containerID, trackIDs: ids,
+            status: ContainerDownloadStatus(tracks: ids.map { (tracksByID[$0] != nil, tasksByTrackID[$0]) }))
     }
 
     /// 収録順に並んだ、保存済みの曲。

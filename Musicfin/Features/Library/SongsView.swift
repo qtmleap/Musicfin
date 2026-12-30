@@ -13,6 +13,13 @@ struct SongsView: View {
     @State private var preparingAction: TrackListActions.Action?
     /// 行から始めた再生の続きの取得。
     @State private var continuation: Task<Void, Never>?
+    /// 索引でまだ読んでいない頭文字へ飛んだ先。nil なら先頭からの一覧を出す。
+    @State private var jump: TrackJump?
+    /// これから飛ぶ頭文字。なぞっている間は次々に替わる。
+    @State private var requestedKey: String?
+    @State private var isJumping = false
+    /// 中身を差し替えた後で見出しへ送るための控え。差し替えと同時に送ると、まだ無い見出しを探して何も起きない。
+    @State private var pendingScrollKey: String?
 
     private typealias TrackSection = (key: String, tracks: [MediaItem])
     private var horizontalMargin: CGFloat {
@@ -23,23 +30,36 @@ struct SongsView: View {
         // 算出プロパティのままだと行を作るたびに全曲を並べ直すので、評価 1 回につき一度だけ作って配る。
         // 区分の頭文字は作品名から採るため、並びの基準も作品名に合わせる（仕様 1.1 章）。
         // サーバーの SortName 順のままだと B → T → C のように区分が前後して見える。
-        let tracks = LibrarySort.title.sort(search.merged(library.tracks.matching(query), query: query))
+        let source = activeJump?.page.items ?? search.merged(library.tracks.matching(query), query: query)
+        let tracks = LibrarySort.title.sort(source)
         let sections = LibrarySectionIndex.sections(from: tracks)
         ScrollViewReader { proxy in
             list(tracks: tracks, sections: sections)
                 .overlay(alignment: .trailing) {
-                    if sections.count > 1 {
-                        SectionIndexBar(keys: sections.map(\.key)) { proxy.scrollTo($0, anchor: .top) }
+                    let keys = indexKeys(sections: sections)
+                    if keys.count > 1 {
+                        SectionIndexBar(keys: keys) { selectIndex($0, sections: sections, proxy: proxy) }
                     }
                 }
+                .onChange(of: pendingScrollKey) { _, key in
+                    guard let key else { return }
+                    pendingScrollKey = nil
+                    // 差し替えた行が一覧に入り終えてから送る。
+                    Task { proxy.scrollTo(key, anchor: .top) }
+                }
         }
+        // 今の行は残したまま重ね、待つ間も読み続けられるようにする。
+        .overlay { if isJumping { ProgressView().allowsHitTesting(false) } }
         .background(AppBackdrop())
-        .prefetchArtwork(library.tracks, size: 48)
+        .prefetchArtwork(activeJump?.page.items ?? library.tracks, size: 48)
         // 一覧の画面名は左寄せの大見出し（仕様 1.1 章）。中央インラインにはしない。
         .libraryChildNavigationTitle(Text("曲"))
         .librarySearchable(text: $query, prompt: "検索", horizontalMargin: horizontalMargin)
         .overlay { status(hasMatches: !tracks.isEmpty) }
         .task { await library.loadTracks() }
+        .task(id: requestedKey) { await performJump() }
+        // 前のアカウントの曲を残さない。
+        .onChange(of: library.generation) { leaveJump() }
         .serverSearch(
             query: query, attempt: searchAttempt, result: $search, errorMessage: $searchError,
             onFailure: { message in
@@ -92,7 +112,12 @@ struct SongsView: View {
                 }
             }
 
-            if query.isEmpty {
+            if let activeJump {
+                TrackJumpPager(jump: activeJump)
+                    // 別の頭文字へ飛んだとき、前の末尾の表示状態を引き継いで読み込みが止まるのを防ぐ。
+                    .id(ObjectIdentifier(activeJump.page))
+                    .listRowSeparator(.hidden)
+            } else if query.isEmpty {
                 LibraryFeedLoader(feed: .tracks)
                     .listRowSeparator(.hidden)
             } else {
@@ -116,8 +141,75 @@ struct SongsView: View {
         // そちらが合っているかは**比較できていない**。
         .listSectionSpacing(10)
         .scrollContentBackground(.hidden)
-        .refreshable { await library.loadTracks(force: true) }
+        .refreshable {
+            leaveJump()
+            await library.loadTracks(force: true)
+        }
     }
+
+    // MARK: - 索引
+
+    /// 絞り込み中は結果だけを見せ、消したら飛んだ先へ戻す。
+    private var activeJump: TrackJump? { query.isEmpty ? jump : nil }
+
+    private func indexKeys(sections: [TrackSection]) -> [String] {
+        let loaded = sections.map(\.key)
+        // 全曲が手元にあるか絞り込み中なら、実際にある区分だけを出す。
+        guard query.isEmpty, !library.tracks.isEmpty, !library.page(for: .tracks).isComplete else { return loaded }
+        return LibrarySectionIndex.fullIndexKeys(loadedKeys: loaded)
+    }
+
+    private func selectIndex(_ key: String, sections: [TrackSection], proxy: ScrollViewProxy) {
+        requestedKey = nil
+        guard query.isEmpty else { return proxy.scrollTo(key, anchor: .top) }
+        let shown = sections.map(\.key)
+        let route = LibraryIndexRoute(
+            key: key, shownKeys: shown, mainKeys: jump == nil ? shown : mainKeys, activeJumpKey: jump?.key,
+            activeJumpLandingKey: jump?.landingKey, isComplete: library.page(for: .tracks).isComplete)
+        switch route {
+        case .scroll(let target): proxy.scrollTo(target, anchor: .top)
+        case .leaveJump(let target):
+            leaveJump()
+            pendingScrollKey = target
+        case .search(let target): requestedKey = target
+        }
+    }
+
+    /// 先頭からの一覧にある区分。
+    private var mainKeys: [String] {
+        LibrarySectionIndex.sections(from: LibrarySort.title.sort(library.tracks)).map(\.key)
+    }
+
+    private func leaveJump() {
+        jump = nil
+        requestedKey = nil
+    }
+
+    private func performJump() async {
+        guard let key = requestedKey else { return }
+        // 次の頭文字へ替わって取り消されたときは、新しい要求を消さない。
+        defer { if !Task.isCancelled { requestedKey = nil } }
+        // なぞって通り過ぎた頭文字ごとには問い合わせない。
+        do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+        isJumping = true
+        defer { isJumping = false }
+        let generation = library.generation
+        do {
+            let found = try await TrackJump.load(
+                key: key, total: library.page(for: .tracks).totalRecordCount, fetch: library.fetchTracksPage)
+            guard !Task.isCancelled, library.generation == generation, query.isEmpty, let found else { return }
+            // 該当が無く先頭に着いたときは同じ曲が並ぶだけなので、飛んだ先を作らず先頭からの一覧へ戻す。
+            let startsAtTop = found.page.items.first?.id == library.tracks.first?.id
+            jump = startsAtTop && mainKeys.contains(found.landingKey) ? nil : found
+            pendingScrollKey = found.landingKey
+        } catch {
+            // 取れなかったときは、今の一覧をそのまま残して理由だけを知らせる。
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            library.favoriteErrorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - 再生
 
     private func play(_ track: MediaItem, in queue: [MediaItem]) {
         guard let index = queue.firstIndex(where: { $0.id == track.id }) else { return }
@@ -127,10 +219,13 @@ struct SongsView: View {
         player.play(items: queue, startingAt: index)
         guard isPartial else { return }
         let generation = player.queueGeneration
+        let lastShownID = activeJump == nil ? nil : queue.last?.id
         continuation = Task {
             await player.appendRemainingTracks(
                 expectedQueueGeneration: generation, onFailure: { library.favoriteErrorMessage = $0 },
-                fetchingAll: { LibrarySort.title.sort(try await library.fetchAllTracks()) })
+                fetchingAll: {
+                    LibrarySort.title.sort(try await library.fetchAllTracks()).continuing(after: lastShownID)
+                })
         }
     }
 
@@ -198,6 +293,8 @@ struct SongsView: View {
 private struct SectionIndexBar: View {
     let keys: [String]
     let select: (String) -> Void
+    /// なぞっている位置の区分。同じ字の上で指が揺れるたびに、同じ区分を選び直さない。
+    @GestureState private var draggedKey: String?
 
     /// 字が固定の 11 pt なので、行の高さも数で持てる。
     private static let rowHeight: CGFloat = 14
@@ -220,18 +317,22 @@ private struct SectionIndexBar: View {
                             .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("songs.index.\(key)")
                 }
             }
             .contentShape(.rect)
             // 子のボタンより優先しないと、なぞり終わりに始点のボタンが反応して元の区分へ戻る。
             .highPriorityGesture(
                 DragGesture(minimumDistance: 4)
-                    .onChanged { value in
+                    .updating($draggedKey) { value, key, _ in
                         let span = Self.rowHeight * CGFloat(max(positions.count - 1, 1))
                         let fraction = (value.location.y - Self.rowHeight / 2) / span
-                        select(keys[LibrarySectionIndex.position(atFraction: fraction, count: keys.count)])
+                        key = keys[LibrarySectionIndex.position(atFraction: fraction, count: keys.count)]
                     }
             )
+            .onChange(of: draggedKey) { _, key in
+                if let key { select(key) }
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: 16)
@@ -269,111 +370,5 @@ private struct SongListRow: View {
                 trailing: horizontalMargin
             )
         )
-    }
-}
-
-/// 取得済みの一覧の絞り込みに足す、サーバー側の検索結果。まだ読み込んでいない曲やアルバムも見つかるようにする。
-struct ServerTrackSearch {
-    private var term = ""
-    private var results: [MediaItem] = []
-    /// サーバー上で次に読む位置。重複を除くと表示件数とはずれるので別に持つ。
-    private(set) var nextIndex = 0
-    private var reachedEnd = true
-    private(set) var isLoadingMore = false
-    private(set) var failedToLoadMore = false
-
-    static func term(for query: String) -> String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    /// 今の入力に対する応答がまだ届いていない。
-    func isPending(_ query: String) -> Bool {
-        let current = Self.term(for: query)
-        return !current.isEmpty && current != term
-    }
-
-    /// 手元の一致はアーティスト名でも引けるので残し、サーバーだけが見つけた項目を後ろへ足す。
-    func merged(_ local: [MediaItem], query: String) -> [MediaItem] {
-        // 前の入力への応答を、今の入力の結果として混ぜない。
-        guard Self.term(for: query) == term else { return local }
-        var known = Set(local.map(\.id))
-        return local + results.filter { known.insert($0.id).inserted }
-    }
-
-    func hasMore(for query: String) -> Bool { Self.term(for: query) == term && !reachedEnd }
-
-    /// 続きの取得を始め、問い合わせる語句と位置を返す。二重には走らせない。
-    mutating func beginNextPage(for query: String) -> (term: String, startIndex: Int)? {
-        guard hasMore(for: query), !isLoadingMore else { return nil }
-        isLoadingMore = true
-        failedToLoadMore = false
-        return (term, nextIndex)
-    }
-
-    /// 取得の後始末。`page` が nil なら何も足さない。
-    mutating func endNextPage(
-        _ page: QueryResult<MediaItem>?, for request: (term: String, startIndex: Int), failed: Bool
-    ) {
-        // 待つ間に別の語句の結果へ差し替わっていたら、そちらの状態には触れない。
-        guard request.term == term, request.startIndex == nextIndex else { return }
-        isLoadingMore = false
-        failedToLoadMore = failed
-        if let page { append(page) }
-    }
-
-    private mutating func append(_ page: QueryResult<MediaItem>) {
-        var known = Set(results.map(\.id))
-        let unique = page.items.filter { known.insert($0.id).inserted }
-        results += unique
-        nextIndex += page.items.count
-        // 件数の申告が壊れていても終わるよう、新しい項目が無いページでも打ち切る。
-        reachedEnd = unique.isEmpty || nextIndex >= page.totalRecordCount
-    }
-
-    /// 入力のたびに呼ぶ。次の入力で取り消されたときは nil を返し、今の表示を変えない。
-    /// 失敗は「該当なし」と区別して再試行を出せるよう、投げて返す。
-    static func load(
-        query: String, fetch: (_ term: String, _ startIndex: Int) async throws -> QueryResult<MediaItem>
-    ) async throws -> Self? {
-        let term = term(for: query)
-        guard !term.isEmpty else { return Self() }
-        do {
-            // 打つたびに問い合わせない。
-            try await Task.sleep(for: .milliseconds(300))
-            let page = try await fetch(term, 0)
-            guard !Task.isCancelled else { return nil }
-            var search = Self()
-            search.term = term
-            search.append(page)
-            return search
-        } catch {
-            if Task.isCancelled || error is CancellationError { return nil }
-            throw error
-        }
-    }
-}
-
-/// 再試行でも問い合わせ直せるよう、入力と回数の組を task の鍵にする。
-private nonisolated struct ServerSearchKey: Equatable {
-    let query: String
-    let attempt: Int
-}
-
-extension View {
-    /// 曲・お気に入り・アルバムの一覧で、サーバー検索の手順と失敗の扱いを揃える。
-    func serverSearch(
-        query: String, attempt: Int, result: Binding<ServerTrackSearch>, errorMessage: Binding<String?>,
-        onFailure: @escaping (String) -> Void,
-        fetch: @escaping (_ term: String, _ startIndex: Int) async throws -> QueryResult<MediaItem>
-    ) -> some View {
-        task(id: ServerSearchKey(query: query, attempt: attempt)) {
-            errorMessage.wrappedValue = nil
-            do {
-                if let found = try await ServerTrackSearch.load(query: query, fetch: fetch) {
-                    result.wrappedValue = found
-                }
-            } catch {
-                errorMessage.wrappedValue = error.localizedDescription
-                onFailure(error.localizedDescription)
-            }
-        }
     }
 }

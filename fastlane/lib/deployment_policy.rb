@@ -15,6 +15,11 @@ module DeploymentPolicy
   VERIFIED_SHA = "MUSICFIN_VERIFIED_SHA"
   VERIFIED_PR = "MUSICFIN_VERIFIED_PR"
 
+  # 再実行を許すかは、以前の試行にあるこのジョブの記録で決める。deployment.yaml と一致させる。
+  WORKFLOW = ".github/workflows/deployment.yaml"
+  DEPLOY_JOB = "Deploy to TestFlight"
+  RUNNER_LABEL = "xcode-27"
+
   # ビルドの子プロセス (xcodebuild など) へ渡さない資格情報。署名用 App の鍵は入力専用だが、
   # 環境変数に残っていても届かないよう多重に防ぐ。
   SCRUBBED_EXACT = %w[
@@ -71,21 +76,54 @@ module DeploymentPolicy
     unless env["GITHUB_ACTIONS"] == "true" && env["GITHUB_EVENT_NAME"] == "push"
       raise Error, "配信は develop または master へのマージ push 時の GitHub CI だけで実行できます。"
     end
-    unless env["RUNNER_ENVIRONMENT"] == "self-hosted"
-      raise Error, "配信は self-hosted runner の CI だけで実行できます。"
+    unless env["RUNNER_ENVIRONMENT"] == "github-hosted"
+      raise Error, "配信は GitHub ホストのランナーの CI だけで実行できます。"
     end
     branch = env["GITHUB_REF"].to_s.delete_prefix("refs/heads/")
     unless env["GITHUB_REPOSITORY"] == REPOSITORY && BRANCHES.include?(branch) &&
            env["GITHUB_REF"] == "refs/heads/#{branch}" &&
-           env["GITHUB_WORKFLOW_REF"] == "#{REPOSITORY}/.github/workflows/deployment.yaml@refs/heads/#{branch}"
+           env["GITHUB_WORKFLOW_REF"] == "#{REPOSITORY}/#{WORKFLOW}@refs/heads/#{branch}"
       raise Error, "配信元の CI リポジトリ・ブランチ・ワークフローが一致しません。"
     end
-    raise Error, "二重配信を防ぐため CI の再実行は許可しません。" unless env["GITHUB_RUN_ATTEMPT"] == "1"
     unless env["GITHUB_SHA"].to_s.match?(SHA_PATTERN) && env[VERIFIED_SHA] == env["GITHUB_SHA"] &&
            env[VERIFIED_PR].to_s.match?(/\A[1-9]\d{0,9}\z/)
       raise Error, "マージ検証ジョブの結果が無い、または CI の SHA と一致しません。"
     end
+    unstarted_attempts!(env: env, branch: branch)
     branch
+  end
+
+  # 初回だけを無条件で通す。再実行は、以前のどの試行でも配信ジョブに Mac が割り当てられなかったことを
+  # GitHub の記録から毎回確かめる。結果を環境変数やファイルで受け取ると、それを書くだけで回避できてしまう。
+  def unstarted_attempts!(env:, branch:)
+    attempt = env["GITHUB_RUN_ATTEMPT"].to_s
+    return if attempt == "1"
+    unless attempt.match?(/\A[1-9]\d?\z/) && env["GITHUB_RUN_ID"].to_s.match?(/\A[1-9]\d{0,15}\z/) && !env["GITHUB_TOKEN"].to_s.empty?
+      raise Error, "二重配信を防ぐため、以前の試行を確認できない CI の再実行は許可しません。"
+    end
+    shared = hosted_runner
+    begin
+      shared::RerunGuard.verify!(
+        api: rerun_api(shared, env), repository: REPOSITORY, run_id: env["GITHUB_RUN_ID"].to_i, attempt: attempt.to_i,
+        sha: env["GITHUB_SHA"], branch: branch, workflow: WORKFLOW, job_name: DEPLOY_JOB, label: RUNNER_LABEL
+      )
+    rescue shared::Error => error
+      raise Error, "二重配信を防ぐため CI の再実行を拒否しました: #{error.message}"
+    end
+  end
+
+  # 共通コードは lock の digest と照合してから読む。初回の配信やローカルの lane では読み込まない。
+  def hosted_runner
+    require_relative "shared_actions_loader"
+    SharedActionsLoader.load!(app_root: File.expand_path("../..", __dir__))
+    require File.join(ENV.fetch("QTMLEAP_ACTIONS_ROOT"), "runtime/hosted_runner")
+    SharedCI::HostedRunner
+  rescue StandardError, LoadError => error
+    raise Error, "再実行の確認に使う共通コードを検証できません (#{error.class})。"
+  end
+
+  def rerun_api(shared, env)
+    shared::Api.new(token: env["GITHUB_TOKEN"])
   end
 
   # 検証済みの SHA を返し、push の before を first parent との照合用に返す。

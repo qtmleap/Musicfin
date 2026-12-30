@@ -77,6 +77,8 @@ actor ArtworkDataStore {
         if let itemID = request.offlineItemID, let bytes = offlineArtworkResolver?(itemID), Self.isImage(bytes) {
             return .success(bytes)
         }
+        // 共有中の取得にも加わらずに返す。通信の完了を待たせると、圏外では時間切れまで結果が出ない。
+        guard !request.cacheOnly else { return .failure(.notCached) }
         let consumer = Consumer()
         let flight: Flight
         if var existing = inFlight[key] {

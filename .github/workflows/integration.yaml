@@ -1,13 +1,25 @@
 name: Integration
+
+# Checks live here and releases in deployment.yaml; retry.yaml only reruns jobs that never got a Mac.
+# Musicfin is public, so every job runs on a GitHub-hosted runner.
+# Required checks: Commit Lint, Workflow & Policy, Unit Tests.
 on:
   pull_request:
+  push:
+    branches: [master, develop]
   workflow_dispatch:
+  schedule:
+    # 毎週日曜 19:00 UTC（月曜 4:00 JST）に UI テストを回す。
+    - cron: "0 19 * * 0"
 
 permissions:
   contents: read
 
 concurrency:
-  group: integration-${{ github.ref }}
+  # Superseded PR runs cancel; each merged revision keeps its own evidence. A rerun gets a group of its own,
+  # so rerunning an old revision cannot cancel the run of a newer one (nor is it cancelled by it).
+  group: "integration-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}\
+    ${{ github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}"
   cancel-in-progress: true
 
 env:
@@ -17,10 +29,8 @@ env:
 jobs:
   commitlint:
     name: Commit Lint
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest, docker]
-    if: >-
-      (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event.action != 'closed' || github.event.pull_request.merged != true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -29,130 +39,138 @@ jobs:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
-      - name: Cache Bun install
-        # act のホスト実行で、他の作業を含む共有キャッシュを圧縮しない。
-        if: env.ACT != 'true'
-        uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('**/bun.lock', '**/package.json') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-      # リポジトリの package.json や lockfile に触れず、非公開 `@qtmleap/*` の認証（401）も要らないよう、
-      # 外の一時ディレクトリへ入れる。設定もそこへ写すと `extends` が隔離先から解決される。
+          bun-version: "1.3.6"
+      # リポジトリの package.json や lockfile に触れないよう、外の一時ディレクトリへ固定版を入れる。
+      # 設定もそこへ写すと `extends` が隔離先から解決される。
       - name: Install commitlint (isolated)
         run: |
-          CL_DIR="$RUNNER_TEMP/commitlint"
-          mkdir -p "$CL_DIR"
-          bun add --cwd "$CL_DIR" @commitlint/cli @commitlint/config-conventional conventional-changelog-conventionalcommits
-          echo "NODE_PATH=$CL_DIR/node_modules" >> "$GITHUB_ENV"
-          CONFIG=""
-          for f in .commitlintrc.yaml .commitlintrc.yml .commitlintrc.json .commitlintrc commitlint.config.mjs commitlint.config.cjs commitlint.config.js commitlint.config.mts commitlint.config.ts; do
-            if [ -f "$f" ]; then CONFIG="$f"; break; fi
-          done
-          if [ -n "$CONFIG" ]; then
-            echo "Using repository commitlint config: $CONFIG"
-            cp "$CONFIG" "$CL_DIR/$CONFIG"
-            echo "COMMITLINT_CONFIG=$CL_DIR/$CONFIG" >> "$GITHUB_ENV"
-          else
-            echo "No repository commitlint config; using qtmleap canonical rules."
-            cat > "$CL_DIR/commitlint.config.mjs" <<'EOF'
-          export default {
-            extends: ['@commitlint/config-conventional'],
-            rules: {
-              'header-max-length': [2, 'always', 128],
-              'type-enum': [
-                2,
-                'always',
-                ['build', 'ui', 'ci', 'docs', 'feat', 'fix', 'perf', 'refactor', 'revert', 'format', 'test', 'chore'],
-              ],
-            },
-          };
-          EOF
-            echo "COMMITLINT_CONFIG=$CL_DIR/commitlint.config.mjs" >> "$GITHUB_ENV"
-          fi
-
+          set -euo pipefail
+          tools="$RUNNER_TEMP/commitlint"
+          mkdir -p "$tools"
+          bun add --cwd "$tools" --exact --ignore-scripts @commitlint/cli@21.2.3 @commitlint/config-conventional@21.2.3
+          cp .commitlintrc.yaml "$tools/"
+          echo "NODE_PATH=$tools/node_modules" >> "$GITHUB_ENV"
       - name: Validate PR commits
         if: github.event_name == 'pull_request'
-        run: |
-          bun "$RUNNER_TEMP/commitlint/node_modules/.bin/commitlint" \
-            --config "$COMMITLINT_CONFIG" \
-            --cwd "$GITHUB_WORKSPACE" \
-            --from "${{ github.event.pull_request.base.sha }}" \
-            --to "${{ github.event.pull_request.head.sha }}" \
-            --verbose
-
-      - name: Validate last commit
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          bun "$RUNNER_TEMP/commitlint/node_modules/.bin/commitlint" \
-            --config "$COMMITLINT_CONFIG" \
-            --cwd "$GITHUB_WORKSPACE" \
-            --last \
-            --verbose
-
-  shellcheck:
-    name: ShellCheck
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest, docker]
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Ensure ShellCheck
-        # self-hosted のイメージ差で lint が起動できなくなることを避ける。
-        run: |
-          if ! command -v shellcheck >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq shellcheck
-          fi
-      - name: Lint shell scripts
-        run: |
-          shopt -s nullglob
-          scripts=(scripts/*.sh)
-          if [ ${#scripts[@]} -eq 0 ]; then
-            echo "対象のスクリプトがありません。"
-            exit 0
-          fi
-          shellcheck --severity=warning "${scripts[@]}"
-
-  format:
-    name: swift-format
-    # swift-format は Xcode のツールチェーンに同梱されているため、macOS ランナーなら追加導入が要らない。
-    runs-on: [self-hosted, macos-26]
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Show toolchain
-        run: |
-          xcodebuild -version
-          "$HOME/.rbenv/versions/3.4.10/bin/ruby" -v
-          test -d /Applications/Xcode_27.app/Contents/Developer
-          xcrun swift-format --version
-      - name: swift-format lint
-        run: |
-          xcrun swift-format lint \
-            --recursive --strict \
-            --configuration .swift-format \
-            Musicfin MusicfinUITests Tests
-      # swift-format と同じく配信時の必須チェックに含めるため、このジョブで実行する。版とハッシュは固定する。
-      - name: SwiftLint
         env:
-          SWIFTLINT_VERSION: 0.65.1
-          SWIFTLINT_SHA256: c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bun "$RUNNER_TEMP/commitlint/node_modules/.bin/commitlint" --config "$RUNNER_TEMP/commitlint/.commitlintrc.yaml" \
+            --cwd "$GITHUB_WORKSPACE" --from "$BASE_SHA" --to "$HEAD_SHA" --verbose
+      - name: Validate current commit
+        if: github.event_name != 'pull_request'
+        run: |
+          bun "$RUNNER_TEMP/commitlint/node_modules/.bin/commitlint" --config "$RUNNER_TEMP/commitlint/.commitlintrc.yaml" \
+            --cwd "$GITHUB_WORKSPACE" --last --verbose
+
+  policy:
+    name: Workflow & Policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Lint workflows
+        # npm を呼ぶラッパーに依存せず、ShellCheck と Python 検査を同梱した公式イメージを使う。
+        run: |
+          docker run --rm \
+            --volume "$PWD:/work:ro" \
+            --workdir /work \
+            rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
+            -verbose
+      - name: Lint shell scripts
+        run: shellcheck --severity=warning scripts/*.sh
+      - name: Check Ruby syntax
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/swiftlint-$SWIFTLINT_VERSION"
-          mkdir -p "$dir"
-          curl -fsSL --retry 3 -o "$dir/swiftlint.zip" \
-            "https://github.com/realm/SwiftLint/releases/download/$SWIFTLINT_VERSION/portable_swiftlint.zip"
-          echo "$SWIFTLINT_SHA256  $dir/swiftlint.zip" | shasum -a 256 -c -
-          unzip -oq "$dir/swiftlint.zip" swiftlint -d "$dir"
-          "$dir/swiftlint" lint --strict --reporter github-actions-logging
-      # ジョブ名は配信時の必須チェックとして固定されているので、新しいジョブにせずここへ加える。
+          for file in fastlane/Fastfile fastlane/Appfile fastlane/Matchfile fastlane/adapter.rb fastlane/lib/*.rb; do
+            ruby -c "$file"
+          done
+      - name: Test deployment policy and TestFlight helpers
+        uses: qtmleap/actions/actions/ruby-check@3b094862513119505d86848c4442cd1e5d2276dc
+        with:
+          command: 'for test in fastlane/test/*_test.rb; do ruby "$test"; done'
+      # 公開済みの版と同じか古い MARKETING_VERSION を、マージ前に止める。
+      - name: Compare marketing version with latest release
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require('fs');
+            const project = fs.readFileSync('Musicfin.xcodeproj/project.pbxproj', 'utf8');
+            const versions = [...new Set([...project.matchAll(/\bMARKETING_VERSION\s*=\s*"?([^";\s]+)"?\s*;/g)].map(match => match[1]))];
+            if (versions.length !== 1) {
+              throw new Error(`MARKETING_VERSION must have one consistent value: ${versions.join(', ')}`);
+            }
+            function parse(value) {
+              const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(value);
+              if (!match) throw new Error(`Invalid version: ${value}`);
+              return { core: [match[1], match[2], match[3] || '0'].map(BigInt), pre: match[4]?.split('.') };
+            }
+            function compare(a, b) {
+              for (let i = 0; i < 3; i++) {
+                if (a.core[i] !== b.core[i]) return a.core[i] > b.core[i] ? 1 : -1;
+              }
+              if (!a.pre || !b.pre) return a.pre ? -1 : b.pre ? 1 : 0;
+              for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+                const x = a.pre[i], y = b.pre[i];
+                if (x === y) continue;
+                if (x === undefined || y === undefined) return x === undefined ? -1 : 1;
+                const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+                if (nx && ny) {
+                  if (BigInt(x) === BigInt(y)) continue;
+                  return BigInt(x) > BigInt(y) ? 1 : -1;
+                }
+                if (nx !== ny) return nx ? -1 : 1;
+                return x > y ? 1 : -1;
+              }
+              return 0;
+            }
+            const current = parse(versions[0]);
+            let latest;
+            try {
+              latest = (await github.rest.repos.getLatestRelease(context.repo)).data.tag_name;
+            } catch (error) {
+              // 初回リリースだけを許容し、認証失敗や通信障害を成功扱いにしない。
+              if (error.status !== 404) throw error;
+              core.info('No published release; version validation passed.');
+              return;
+            }
+            if (compare(current, parse(latest)) <= 0) {
+              throw new Error(`MARKETING_VERSION ${versions[0]} must be newer than ${latest}`);
+            }
+            core.info(`${versions[0]} is newer than ${latest}`);
+      - name: Validate plists and the AppIcon alpha channel
+        run: |
+          python3 - <<'PYTHON'
+          import pathlib, plistlib, subprocess, sys
+
+          failed = False
+          checked = {'plist': 0, 'icon': 0}
+          for name in subprocess.run(['git', 'ls-files', '-z'], check=True, capture_output=True, text=True).stdout.split('\0')[:-1]:
+              path = pathlib.Path(name)
+              if path.name == 'Info.plist' or path.suffix in {'.xcprivacy', '.entitlements'}:
+                  checked['plist'] += 1
+                  try:
+                      plistlib.loads(path.read_bytes())
+                  except Exception as error:
+                      print(f'::error file={path}::Invalid plist: {error}')
+                      failed = True
+              elif 'AppIcon.appiconset' in path.parts and path.suffix == '.png':
+                  checked['icon'] += 1
+                  data = path.read_bytes()
+                  if len(data) < 26 or data[:8] != b'\x89PNG\r\n\x1a\n':
+                      print(f'::error file={path}::Not a PNG file')
+                      failed = True
+                  # App Store Connect rejects transparency in the iOS app icon.
+                  elif data[25] in (4, 6) or b'tRNS' in data[:4096]:
+                      print(f'::error file={path}::AppIcon contains an alpha channel')
+                      failed = True
+          print(checked)
+          sys.exit(1 if failed or not all(checked.values()) else 0)
+          PYTHON
       - name: Check Swift file length
         run: |
           set -euo pipefail
@@ -176,34 +194,49 @@ jobs:
           echo "Checked ${checked} Swift files"
           exit "$failed"
 
-  build:
-    name: Build
-    # QuantumLeap は swift-tools-version 6.4 なので、Xcode 27 の runner でないと依存を解決できない。
-    runs-on: [self-hosted, macos, arm64, xcode-27]
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+  unit-tests:
+    name: Unit Tests
+    # 非公開パッケージの token が要るため、fork からの PR では実行しない。
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: xcode-27
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-
+      - uses: ./.github/actions/select-xcode
+      # 整形と lint は数秒で失敗するので、コンパイルより前に置く。
+      - name: swift-format lint
+        run: |
+          xcrun swift-format --version
+          xcrun swift-format lint \
+            --recursive --strict \
+            --configuration .swift-format \
+            Musicfin MusicfinUITests Tests
+      - name: SwiftLint
+        env:
+          SWIFTLINT_VERSION: 0.65.1
+          SWIFTLINT_SHA256: c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/swiftlint-$SWIFTLINT_VERSION"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/swiftlint.zip" \
+            "https://github.com/realm/SwiftLint/releases/download/$SWIFTLINT_VERSION/portable_swiftlint.zip"
+          echo "$SWIFTLINT_SHA256  $dir/swiftlint.zip" | shasum -a 256 -c -
+          unzip -oq "$dir/swiftlint.zip" swiftlint -d "$dir"
+          "$dir/swiftlint" lint --strict --reporter github-actions-logging
       - name: QuantumLeap package access
         uses: ./.github/actions/quantumleap-auth
         with:
           token: ${{ secrets.QUANTUMLEAP_READ_TOKEN }}
-
-      - name: Show toolchain
-        run: |
-          xcodebuild -version
-          "$HOME/.rbenv/versions/3.4.10/bin/ruby" -v
-          test -d /Applications/Xcode_27.app/Contents/Developer
-          # ランナーのラベルと実際の Xcode がずれていたら、ビルドせずに止める。
-          xcodebuild -version | grep '^Xcode 27\.' || { echo "::error::Xcode 27 is required"; exit 1; }
-          xcodebuild -showsdks | grep -i "iOS"
-
-      - name: Build for iOS Simulator
-        # 具体的な端末名ではなく generic 宛にビルドする。実機やシミュレータのランタイム構成に
-        # 依存しないため、ランナーイメージが更新されても壊れない。
-        # 非公開パッケージの認証は GIT_CONFIG_* で渡すので、それを読むシステムの git で解決させる。
+      - name: Run unit tests
+        run: ./scripts/run-unit-tests.sh
+      - name: Run Python IPA verifier tests
+        run: python3 -B -m unittest scripts/test_verify_ipa.py
+      # 単体テストはアプリの一部だけを組み立てるので、全体がコンパイルできることを別に確かめる。
+      # 非公開パッケージの認証は GIT_CONFIG_* で渡すので、それを読むシステムの git で解決させる。
+      - name: Build the app and UI tests for the iOS Simulator
         run: |
           set -o pipefail
           xcodebuild build-for-testing \
@@ -213,45 +246,58 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath .build \
             -scmProvider system \
+            -packageAuthorizationProvider netrc \
+            -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             | tee build.log
-
-      - name: Summarize warnings
-        if: always()
-        run: |
-          # appintentsmetadataprocessor は AppIntents 未使用時に必ず出る無害な警告なので数えない。
-          warnings=$(grep "warning:" build.log \
-            | grep -v "appintentsmetadataprocessor" \
-            | sort -u || true)
-          count=$(printf '%s' "$warnings" | grep -c . || true)
-          echo "警告: ${count} 件"
-          [ "${count}" -gt 0 ] && printf '%s\n' "$warnings" | head -50
-          {
-            echo "### ビルド警告"
-            echo
-            if [ "${count}" -eq 0 ]; then
-              echo "なし"
-            else
-              echo '```'
-              printf '%s\n' "$warnings" | head -50
-              echo '```'
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit 0
-
+      - name: Verify bundled privacy manifest
+        run: plutil -lint .build/Build/Products/Debug-iphonesimulator/Musicfin.app/PrivacyInfo.xcprivacy
       - name: Upload build log
         if: failure() && env.ACT != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: build-log-${{ github.sha }}
           path: build.log
-          if-no-files-found: warn
+          if-no-files-found: ignore
           retention-days: 14
 
-      # ビルドし直さずに済むよう、同じ job の成果物で代役サーバー相手の UI テストを回す。
+  # UI テストと Release ビルドは 1 時間を超えることがあるので、PR の必須チェックにはせず、
+  # 手動実行と週次の定期実行だけにする。
+  ui-tests:
+    name: UI Smoke Tests
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: xcode-27
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/select-xcode
+      - name: QuantumLeap package access
+        uses: ./.github/actions/quantumleap-auth
+        with:
+          token: ${{ secrets.QUANTUMLEAP_READ_TOKEN }}
+      - name: Build for testing
+        id: build-for-testing
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath .build \
+            -scmProvider system \
+            -packageAuthorizationProvider netrc \
+            -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee build.log
+
       - name: Run UI smoke tests
-        # iOS 27 シミュレータは 1 操作あたりの待ちが長く、全件で 45 分を超えることがある。
-        timeout-minutes: 75
+        # iOS 27 シミュレータは 1 操作あたりの待ちが長く、全件では 1 時間を超えることがある。
+        timeout-minutes: 120
         run: |
           set -euo pipefail
           # ランナーの端末名は固定できないので、折りたたみ端末を除いた iOS 26 の iPhone を優先し、無ければ最新の標準 iPhone を使う。
@@ -287,21 +333,27 @@ jobs:
             -only-testing:MusicfinUITests/FunctionalSmokeUITests \
             -only-testing:MusicfinUITests/FunctionalJourneyUITests \
             -only-testing:MusicfinUITests/PlayerAndSettingsUITests \
+            -only-testing:MusicfinUITests/OfflineDownloadAndStorageUITests \
+            -only-testing:MusicfinUITests/PlaylistEditingUITests \
+            -only-testing:MusicfinUITests/QueueRestoreUITests \
+            -only-testing:MusicfinUITests/RealPlaybackUITests \
+            -only-testing:MusicfinUITests/SongsIndexJumpUITests \
+            -only-testing:MusicfinUITests/OnboardingAndAuthUITests \
             -parallel-testing-enabled NO \
-            -retry-tests-on-failure \
-            -test-iterations 2 \
             -resultBundlePath smoke-ui-tests.xcresult \
             CODE_SIGNING_ALLOWED=NO
           # 対象の指定ミスやスキップでも xcodebuild は成功するので、実行件数を結果から確かめる。
           summary=$(xcrun xcresulttool get test-results summary --path smoke-ui-tests.xcresult)
           printf '%s\n' "$summary"
-          if ! printf '%s' "$summary" | jq -e '.passedTests >= 13 and .failedTests == 0 and .skippedTests == 0'; then
-            echo "::error::Expected at least 13 passed UI smoke tests with no skips"
+          if ! printf '%s' "$summary" | jq -e '.passedTests >= 30 and .failedTests == 0 and .skippedTests == 0'; then
+            echo "::error::Expected at least 30 passed UI smoke tests with no skips"
             exit 1
           fi
 
       # iPad は sidebar を持つ別の画面構成なので、iPhone の結果では壊れたことに気付けない。
       - name: Run iPad UI smoke tests
+        # iPhone 側が失敗しても、ビルドが通っていれば iPad の結果は必ず残す。
+        if: ${{ !cancelled() && steps.build-for-testing.outcome == 'success' }}
         timeout-minutes: 30
         run: |
           set -euo pipefail
@@ -330,31 +382,98 @@ jobs:
             -scmProvider system \
             -only-testing:MusicfinUITests/IPadSmokeUITests \
             -parallel-testing-enabled NO \
-            -retry-tests-on-failure \
-            -test-iterations 2 \
             -resultBundlePath smoke-ipad-ui-tests.xcresult \
             CODE_SIGNING_ALLOWED=NO
           # iPhone で動くと全件スキップのまま成功するので、実行件数を結果から確かめる。
           summary=$(xcrun xcresulttool get test-results summary --path smoke-ipad-ui-tests.xcresult)
           printf '%s\n' "$summary"
-          if ! printf '%s' "$summary" | jq -e '.passedTests >= 3 and .failedTests == 0 and .skippedTests == 0'; then
-            echo "::error::Expected at least 3 passed iPad UI smoke tests with no skips"
+          if ! printf '%s' "$summary" | jq -e '.passedTests >= 4 and .failedTests == 0 and .skippedTests == 0'; then
+            echo "::error::Expected at least 4 passed iPad UI smoke tests with no skips"
+            exit 1
+          fi
+
+      # 配備先は iOS 18 からなので、フォールバック側の画面が動くことも確かめる。
+      - name: Run iOS 18 UI smoke tests
+        if: ${{ !cancelled() && steps.build-for-testing.outcome == 'success' }}
+        # ランタイムが無いランナーでは取得から始めるので、テストだけの場合より長く取る。
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j | jq -r '
+            [.devices | to_entries[]
+              | (.key | capture("SimRuntime\\.iOS-18-(?<minor>[0-9]+)")) as $os
+              | .value[]
+              | select(.deviceTypeIdentifier | contains("SimDeviceType.iPhone"))
+              | {udid, minor: ($os.minor | tonumber)}]
+            | sort_by(.minor)
+            | last | .udid // empty')
+          created=""
+          if [ -z "$udid" ]; then
+            find_runtime() {
+              xcrun simctl list runtimes -j | jq -r '
+                [.runtimes[] | select(.isAvailable and (.identifier | contains("SimRuntime.iOS-18-")))]
+                | sort_by(.version | split(".") | map(tonumber))
+                | last | .identifier // empty'
+            }
+            runtime=$(find_runtime)
+            if [ -z "$runtime" ]; then
+              xcodebuild -downloadPlatform iOS -buildVersion 18.6 \
+                || echo "::warning::Failed to download the iOS 18.6 Simulator runtime"
+              runtime=$(find_runtime)
+            fi
+            if [ -n "$runtime" ]; then
+              udid=$(xcrun simctl create "Musicfin CI iOS 18 $$" \
+                com.apple.CoreSimulator.SimDeviceType.iPhone-16 "$runtime") || udid=""
+              created="$udid"
+            fi
+          fi
+          # 黙ってスキップすると iOS 18 を確かめたように見えるので、用意できなければ失敗させる。
+          if [ -z "$udid" ]; then
+            echo "::error::No available iOS 18 iPhone Simulator"
+            exit 1
+          fi
+          # 自分で作った端末は停止に加えて削除もする。
+          cleanup() {
+            xcrun simctl shutdown "$udid" || true
+            if [ -n "$created" ]; then xcrun simctl delete "$created" || true; fi
+          }
+          trap cleanup EXIT
+          xcrun simctl bootstatus "$udid" -b
+          rm -rf smoke-ios18-ui-tests.xcresult
+          xcodebuild test-without-building \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$udid" \
+            -derivedDataPath .build \
+            -scmProvider system \
+            -only-testing:MusicfinUITests/FunctionalSmokeUITests \
+            -parallel-testing-enabled NO \
+            -resultBundlePath smoke-ios18-ui-tests.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+          summary=$(xcrun xcresulttool get test-results summary --path smoke-ios18-ui-tests.xcresult)
+          printf '%s\n' "$summary"
+          if ! printf '%s' "$summary" | jq -e '.passedTests >= 5 and .failedTests == 0 and .skippedTests == 0'; then
+            echo "::error::Expected at least 5 passed iOS 18 UI smoke tests with no skips"
             exit 1
           fi
 
       - name: Upload UI smoke test results
-        if: failure() && env.ACT != 'true'
+        if: ${{ !cancelled() && failure() && env.ACT != 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: smoke-ui-tests-${{ github.sha }}
           path: |
             smoke-ui-tests.xcresult
             smoke-ipad-ui-tests.xcresult
+            smoke-ios18-ui-tests.xcresult
           if-no-files-found: warn
           retention-days: 14
 
       # `#if DEBUG` の外し忘れや最適化時だけの失敗は Debug では見つからず、マージ後の配信で初めて止まる。
       - name: Verify Release build
+        id: release-build
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           xcodebuild \
@@ -369,6 +488,7 @@ jobs:
             | tee build-release.log
 
       - name: Verify bundled privacy manifest
+        if: ${{ !cancelled() && steps.release-build.outcome == 'success' }}
         run: plutil -lint .build/Build/Products/Release-iphoneos/Musicfin.app/PrivacyInfo.xcprivacy
 
       - name: Upload Release build log
@@ -379,51 +499,3 @@ jobs:
           path: build-release.log
           if-no-files-found: ignore
           retention-days: 14
-
-  unit-tests:
-    name: Unit Tests
-    # 単体テストも QuantumLeap に依存する JellyfinSDK を組み立てるので、Build と同じ runner と認証が要る。
-    runs-on: [self-hosted, macos, arm64, xcode-27]
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: QuantumLeap package access
-        uses: ./.github/actions/quantumleap-auth
-        with:
-          token: ${{ secrets.QUANTUMLEAP_READ_TOKEN }}
-      - name: Run unit tests
-        run: ./scripts/run-unit-tests.sh
-      - name: Run Python IPA verifier tests
-        run: python3 -B -m unittest scripts/test_verify_ipa.py
-
-  actionlint:
-    name: actionlint
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest, docker]
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Lint workflows
-        # npm を呼ぶラッパーに依存せず、ShellCheck と Python 検査を同梱した公式イメージを使う。
-        run: |
-          docker run --rm \
-            --volume "$PWD:/work:ro" \
-            --workdir /work \
-            rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
-            -verbose
-
-  fastlane-tests:
-    name: Fastlane Policy and Notes
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest, docker]
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Test deployment policy and TestFlight helpers
-        uses: qtmleap/actions/actions/ruby-check@00c36aeda988735333907b407d98f6a4a9478b64
-        with:
-          command: 'for test in fastlane/test/*_test.rb; do ruby "$test"; done'

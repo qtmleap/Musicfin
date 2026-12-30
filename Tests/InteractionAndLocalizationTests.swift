@@ -23,10 +23,11 @@ struct InteractionAndLocalizationTests {
         arbitratesSeek()
         arbitratesDismiss()
         try pinsCoordinatorDecisions()
+        selectsPadMiniPlayerLayout()
         dividesAlbumGrid()
         try appliesEveryOrientation()
         try decodesExplicitNull()
-        print("Interaction: search echo, gestures, grid, EXIF and explicit null passed")
+        print("Interaction: search echo, gestures, iPad mini player, grid, EXIF and explicit null passed")
     }
 
     // MARK: - 検索欄の echo
@@ -163,6 +164,22 @@ struct InteractionAndLocalizationTests {
         expect(
             source.contains("PlayerGestureMath.shouldBeginDismiss("),
             "coordinator must use the shared begin rule")
+    }
+
+    // MARK: - iPad のミニプレイヤー
+
+    private static func selectsPadMiniPlayerLayout() {
+        func check(_ width: CGFloat, compact: Bool) {
+            expect(PadMiniPlayerLayout.isCompact(detailWidth: width) == compact, "detail width \(width)")
+        }
+        // 実測前の 0 では操作を減らさない。
+        check(0, compact: false)
+        // iPad mini・無印・11 インチの縦向き。
+        for width in [CGFloat(464.5), 540.5, 554.5] { check(width, compact: true) }
+        check(631.9, compact: true)
+        check(632, compact: false)
+        // 13 インチは両方の向きで全操作を保つ。
+        for width in [CGFloat(744.5), 1086.5] { check(width, compact: false) }
     }
 
     // MARK: - グリッド寸法

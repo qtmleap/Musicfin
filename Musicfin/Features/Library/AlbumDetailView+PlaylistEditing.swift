@@ -6,8 +6,8 @@ struct PlaylistDetailEditing {
     var showsRename = false
     var renameText = ""
     var confirmsDelete = false
-    /// 送信中の並べ替えと削除の数。0 になるまではサーバーの並びで上書きしない。
-    var pendingMutations = 0
+    /// 送信中の並べ替えと削除。終わるまではサーバーの並びで上書きしない。
+    var optimistic = PlaylistOptimisticEditor()
 }
 
 /// 編集中の行の同一性。位置を ID にすると、並べ替えの動きが追えない。
@@ -22,7 +22,9 @@ private struct EditableRow: Identifiable {
 extension AlbumDetailView {
     var canEditPlaylist: Bool {
         // 保存済みの曲だけを出している間は、サーバー上の並びや行の ID が分からないので書き換えない。
-        isPlaylist && !showsDownloadedFallback && !library.isPlaylistNonEditable(album.id)
+        // 全曲を受け取れていない間も、見えていない曲の位置が分からないので同じ扱いにする。
+        isPlaylist && !downloadedOnly && !showsDownloadedFallback && !library.isPlaylistNonEditable(album.id)
+            && !library.isPlaylistIncomplete(album.id)
     }
 
     /// 改名した名前は一覧の側が先に知るので、プレイリストはそちらを優先する。
@@ -137,8 +139,8 @@ extension AlbumDetailView {
             // 重複した ID を行の同一性に使うと `ForEach` が行を取り違えるので、位置で代える。
             return EditableRow(id: entryID ?? "\(offset)-\(track.id)", track: track, isEditable: entryID != nil)
         }
-        // 送信中に続けて動かすと、古い行 ID のまま次の要求を作ってしまう。
-        let isSending = editing.pendingMutations > 0
+        // 送信中や読み直しの間に続けて動かすと、古い行 ID のまま次の要求を作ってしまう。
+        let isSending = editing.optimistic.isBusy
         return ForEach(rows) { row in
             TrackRow(track: row.track, showsArtwork: true, artworkSize: 48, currentStyle: AnyShapeStyle(foreground))
                 .listRowBackground(Color.clear)
@@ -156,19 +158,21 @@ extension AlbumDetailView {
     private func moveRows(from source: IndexSet, to destination: Int) {
         let duplicates = PlaylistEntryGuard.duplicatePlaylistItemIDs(in: tracks)
         // API は 1 件ずつしか動かせないので、複数行同時移動で手元とサーバーがずれるのを防ぐ。
-        guard source.count == 1, let from = source.first, tracks.indices.contains(from),
+        guard !editing.optimistic.isBusy, source.count == 1, let from = source.first, tracks.indices.contains(from),
             let entryID = PlaylistEntryGuard.editableEntryID(of: tracks[from], duplicates: duplicates)
         else { return }
         let count = tracks.count
         // 応答を待つと行が一度元へ戻るので、手元の並びを先に直す。
+        let ticket = beginMutation()
         tracks.move(fromOffsets: source, toOffset: destination)
-        mutatePlaylist {
+        mutatePlaylist(ticket, tracksAfterSuccess: tracks) {
             try await library.movePlaylistItem(
                 in: album, entryID: entryID, from: from, toSwiftUIDestination: destination, count: count)
         }
     }
 
     private func deleteRows(at offsets: IndexSet) {
+        guard !editing.optimistic.isBusy else { return }
         let duplicates = PlaylistEntryGuard.duplicatePlaylistItemIDs(in: tracks)
         // 送る ID と手元から消す行を揃える。重複 ID を送ると、選んでいない行まで消える。
         let targets = offsets.filteredIndexSet {
@@ -177,30 +181,59 @@ extension AlbumDetailView {
         }
         let entryIDs = targets.compactMap { tracks[$0].playlistItemId }
         guard !entryIDs.isEmpty else { return }
+        let ticket = beginMutation()
         tracks.remove(atOffsets: targets)
-        mutatePlaylist { try await library.removePlaylistItems(entryIDs: entryIDs, from: album) }
+        mutatePlaylist(ticket, tracksAfterSuccess: tracks) {
+            try await library.removePlaylistItems(entryIDs: entryIDs, from: album)
+        }
     }
 
-    private func mutatePlaylist(_ operation: @escaping () async throws -> Void) {
-        editing.pendingMutations += 1
+    /// 手元の並びを動かす前に呼ぶ。
+    private func beginMutation() -> PlaylistOptimisticEditor.MutationTicket {
+        editing.optimistic.beginMutation(
+            accountGeneration: library.generation, playlistID: album.id, currentTracks: tracks)
+    }
+
+    /// 待つ間に対象やアカウントが替わっていないか。編集と関係のない読み込みなら常に `true`。
+    func isCurrent(_ ticket: PlaylistOptimisticEditor.MutationTicket?) -> Bool {
+        guard let ticket else { return true }
+        return library.generation == ticket.accountGeneration && album.id == ticket.playlistID
+            && editing.optimistic.isValid(ticket)
+    }
+
+    private func mutatePlaylist(
+        _ ticket: PlaylistOptimisticEditor.MutationTicket, tracksAfterSuccess: [MediaItem],
+        _ operation: @escaping () async throws -> Void
+    ) {
         Task {
-            var failed = false
+            var succeeded = true
             do {
                 try await operation()
             } catch {
-                failed = true
+                succeeded = false
                 report(error)
             }
-            editing.pendingMutations -= 1
-            guard editing.pendingMutations == 0 else { return }
+            guard isCurrent(ticket),
+                case .reconcile(_, let forceReload, let fallback) = editing.optimistic.finishMutation(
+                    ticket: ticket, succeeded: succeeded, tracksAfterSuccess: tracksAfterSuccess)
+            else { return }
             // 成功ならストアが取り直した並び、失敗なら実際のサーバーの並びへ戻す。
-            await load(force: failed)
+            let reloaded = await load(force: forceReload, ticket: ticket)
+            guard isCurrent(ticket),
+                let restored = editing.optimistic.completeReconciliation(
+                    ticket: ticket, reloadSucceeded: reloaded, fallbackTracks: fallback)
+            else { return }
+            // 読み直しにも失敗したので、サーバーが最後に受け付けた並びへ戻す。
+            tracks = library.tracksByContainer[ticket.playlistID] ?? restored
+            if !tracks.isEmpty { loadError = nil }
+            showsDownloadedFallback = false
         }
     }
 
     func renamePlaylist() {
         let name = editing.renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name != displayTitle else { return }
+        // 前の改名が送信中だと、画面の名前はまだ古い。同じに見えても送らないと、元の名前へ戻せない。
+        guard !name.isEmpty else { return }
         Task {
             do {
                 try await library.renamePlaylist(album, to: name)

@@ -8,7 +8,8 @@ struct MediaPageCollectionTests {
         expect(history["filters"] == "IsPlayed" && history["startIndex"] == "20")
         let recent = LibraryFeed.recentlyAdded.query(userID: "user", startIndex: 40)
         expect(recent["sortBy"] == "DateCreated" && recent["sortOrder"] == "Descending")
-        expect(LibraryFeed.tracks.query(userID: "user", startIndex: 100)["limit"] == "100")
+        queriesTracksByName()
+        try await tracksServerTotal()
         let collection = MediaPageCollection()
         var offsets: [Int] = []
         for _ in 0..<3 {
@@ -78,6 +79,34 @@ struct MediaPageCollectionTests {
         print(
             "MediaPageCollection: 250 items, raw offsets, deduplication, retry, refresh, invalidation and cancellation passed"
         )
+    }
+
+    /// 曲の SortName は番号から始まるので、曲名順の一覧と索引の位置は Name で並べないと揃わない。
+    private static func queriesTracksByName() {
+        let feed = LibraryFeed.tracks.query(userID: "user", startIndex: 100)
+        expect(feed["limit"] == "100" && feed["sortBy"] == "Name,SortName" && feed["sortOrder"] == "Ascending")
+        expect(LibraryFeed.tracksQuery(userID: "user", startIndex: 100) == feed)
+        let probe = LibraryFeed.tracksQuery(userID: "user", startIndex: 1250, limit: 1)
+        expect(probe["startIndex"] == "1250" && probe["limit"] == "1")
+        // 件数以外の条件が一覧と違うと、探した位置と表示する位置がずれる。
+        for (key, value) in feed where key != "startIndex" && key != "limit" { expect(probe[key] == value, key) }
+        expect(LibraryFeed.favoriteTracks.query(userID: "user", startIndex: 0)["sortBy"] == "SortName")
+        expect(LibraryFeed.frequentlyPlayed.query(userID: "user", startIndex: 0)["sortBy"] == "PlayCount")
+    }
+
+    @MainActor private static func tracksServerTotal() async throws {
+        let collection = MediaPageCollection()
+        expect(collection.totalRecordCount == 0)
+        await collection.loadNext { _ in try decode("{\"items\":[{\"id\":\"a\"}],\"totalRecordCount\":2500}") }
+        expect(collection.totalRecordCount == 2500 && collection.items.count == 1)
+        await collection.refresh { _ in try decode("{\"items\":[{\"id\":\"a\"}],\"totalRecordCount\":2400}") }
+        expect(collection.totalRecordCount == 2400)
+        // 申告が壊れていても、飛ぶ先の計算へ負の件数を渡さない。
+        await collection.refresh { _ in try decode("{\"items\":[{\"id\":\"a\"}],\"totalRecordCount\":-1}") }
+        expect(collection.totalRecordCount == 0)
+        await collection.refresh { _ in try decode("{\"items\":[{\"id\":\"a\"}],\"totalRecordCount\":9}") }
+        collection.reset()
+        expect(collection.totalRecordCount == 0)
     }
 
     static func decode(_ json: String) throws -> QueryResult<MediaItem> {

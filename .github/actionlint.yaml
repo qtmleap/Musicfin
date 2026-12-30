@@ -1,5 +1,10 @@
-# 実際に登録されている self-hosted runner のラベルだけを lint に認識させる。
+# actionlint 1.7.12 が知らない GitHub-hosted runner のラベルを認識させる。self-hosted runner は使わない。
 self-hosted-runner:
   labels:
-    - docker
     - xcode-27
+
+# `concurrency.queue` は GitHub の正式な設定だが、最新の actionlint 1.7.12 はまだ知らない。この 1 件だけを除く。
+paths:
+  .github/workflows/deployment.yaml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\. '

@@ -129,6 +129,7 @@ struct ArtworkLoaderTests {
         await isolatesAuthorizationScopes()
         await forgetsEverythingWhenCleared()
         await keepsLateLoadsOutOfTheClearedCache()
+        await keepsCacheOnlyLoadsApart()
         print("ArtworkLoader: coalescing, memory cache, recovery and authorization isolation passed")
     }
 
@@ -253,6 +254,24 @@ struct ArtworkLoaderTests {
         expect(late?.cgImage?.width == 1, "The waiting view must still receive its image")
         let next = try? await harness.loader.image(for: request).get()
         expect(next?.cgImage?.width == 2, "A load finished after clearing must not be cached")
+    }
+
+    /// 端末だけの要求の「無し」が、同時に走る通信する要求へ渡らないことを確かめる。
+    private static func keepsCacheOnlyLoadsApart() async {
+        let valid = png(width: 1)
+        let harness = Harness { request, _ in request.cacheOnly ? .failure(.notCached) : .success(valid) }
+        let online = ArtworkRequest(url: url)
+        let local = online.restrictedToCache(true)
+        let results = await harness.loadTogether([local, online])
+        expect(failure(results[0]) == .notCached, "A cache-only load joined a network load")
+        expect((try? results[1].get()) != nil, "A network load received the cache-only miss")
+        var fetches = await harness.fetchCount
+        expect(fetches == 2, "Cache-only and network loads must not share a flight")
+
+        // 復号済みの画像は通信せずに渡せるので、端末だけの要求でも使う。
+        let cached = try? await harness.loader.image(for: local).get()
+        fetches = await harness.fetchCount
+        expect(cached != nil && fetches == 2, "A cache-only load must reuse the decoded image")
     }
 
     private static func failure(_ result: Result<UIImage, ArtworkFailure>) -> ArtworkFailure? {

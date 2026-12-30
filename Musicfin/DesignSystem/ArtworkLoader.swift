@@ -47,7 +47,9 @@ actor ArtworkLoader {
     func image(for request: ArtworkRequest) async -> Result<UIImage, ArtworkFailure> {
         let key = request.storageKey
         if let image = cache.object(forKey: key as NSString) { return .success(image) }
-        if let existing = inFlight[key] {
+        // 端末だけの要求が通信する要求と相乗りし合うと、「無し」が通信する側へ渡るので分ける。
+        let flightKey = request.cacheOnly ? "cache-only:" + key : key
+        if let existing = inFlight[flightKey] {
             onJoin?()
             return await existing.value
         }
@@ -61,12 +63,12 @@ actor ArtworkLoader {
                 return .success(UIImage(cgImage: decoded))
             }
         }
-        inFlight[key] = task
+        inFlight[flightKey] = task
         let generation = clearGeneration
         let result = await task.value
         // 消去の後に同じ画像の取得が始まっていることがあるので、その分の相乗り先を外さない。
         guard generation == clearGeneration else { return result }
-        inFlight[key] = nil
+        inFlight[flightKey] = nil
         if case .success(let image) = result {
             let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 1
             cache.setObject(image, forKey: key as NSString, cost: cost)

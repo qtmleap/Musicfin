@@ -57,6 +57,8 @@ struct DesignSystemAndModelTests {
         sortsAndFiltersLibrary()
         dividesJapaneseSectionIndex()
         thinsSectionIndex()
+        indexesWholeLibrary()
+        try await locatesUnloadedSections()
         classifiesReleases()
         dividesPlayerHeight()
         formatsLabels()
@@ -182,6 +184,10 @@ struct DesignSystemAndModelTests {
         expect(LibrarySort.title.sort(items).map(\.id) == ["a", "b", "c", "d"])
         expect(LibrarySort.artist.sort(items).map(\.id) == ["b", "a", "c", "d"])
         expect(LibrarySort.year.sort(items).map(\.id) == ["d", "b", "c", "a"])
+        let server = [LibrarySort.title, .artist, .year, .recentlyAdded].map(\.jellyfinSort)
+        expect(server.map(\.sortBy) == ["SortName", "AlbumArtist,SortName", "ProductionYear,SortName", "DateCreated"])
+        expect(server.map(\.sortOrder) == ["Ascending", "Ascending", "Descending", "Descending"])
+        expect(items.continuing(after: "a").map(\.id) == ["b", "d", "c", "a"] && items.continuing(after: nil) == items)
 
         expect(items.matching("  \n") == items)
         expect(items.matching(" bANa ").map(\.id) == ["b"])
@@ -234,6 +240,37 @@ struct DesignSystemAndModelTests {
         }
         expect(LibrarySectionIndex.position(atFraction: -1, count: 10) == 0)
         expect(LibrarySectionIndex.position(atFraction: 2, count: 10) == 9)
+    }
+
+    private static func indexesWholeLibrary() {
+        let ascii = ["#"] + "ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init)
+        let kana = ["あ", "か", "さ", "た", "な", "は", "ま", "や", "ら", "わ", "漢"]
+        let english = Locale(identifier: "en_US")
+        expect(LibrarySectionIndex.fullIndexKeys(locale: english, loadedKeys: ["A"]) == ascii)
+        expect(LibrarySectionIndex.fullIndexKeys(locale: Locale(identifier: "ja_JP")) == ascii + kana)
+        expect(LibrarySectionIndex.fullIndexKeys(locale: english, loadedKeys: ["漢", "B"]) == ascii + kana)
+        expect(LibrarySectionIndex.fullIndexKeys(locale: english, loadedKeys: ["Д"]) == ascii + ["Д"])
+    }
+
+    private static func locatesUnloadedSections() async throws {
+        // 大文字と小文字を分けて並べる版（10.10 まで）と、区別しない版（10.11 以降）の両方で確かめる。
+        let words = ["Apple", "Banana", "Undertow", "under", "夜", "かぜ"]
+        let names = (0..<897).map { "\(words[$0 % 6]) \($0)" } + ["[x]", "_y", "1st"]
+        for sorted in [names.sorted(), names.sorted { ($0.lowercased(), $0) < ($1.lowercased(), $1) }] {
+            for key in ["A", "B", "U", "か", "漢", "Q", "龍"] {
+                var requests = 0
+                let start = try await LibrarySectionIndex.startIndex(of: key, total: 900, pageSize: 100) {
+                    from, count in
+                    requests += 1
+                    return sorted.dropFirst(from).prefix(count).map { item($0) }
+                }
+                // 該当する曲が無いときだけ、ほかの照合順序でも探し直す。
+                expect(requests <= (["Q", "龍"].contains(key) ? 12 : 5), "\(key): \(requests)")
+                let found = sorted.dropFirst(start).first.map(LibrarySectionIndex.sectionKey)
+                expect(found == ["Q": "U", "龍": nil][key, default: key], "\(key) -> \(found ?? "end")")
+                expect(start == 0 || LibrarySectionIndex.sectionKey(for: sorted[start - 1]) != key, key)
+            }
+        }
     }
 
     private static func classifiesReleases() {

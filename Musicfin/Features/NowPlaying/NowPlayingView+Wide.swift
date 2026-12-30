@@ -161,6 +161,9 @@ extension NowPlayingView {
             .frame(height: 44)
             .contentShape(.rect)
             .overlay(alignment: .top) { grabber }
+            // cover には sheet のような外側が無く、グラバーだけでは閉じ方に気付けない。
+            // 中央のグラバーと知らせの帯、右の本文を避けて左上へ置く。
+            .overlay(alignment: .topLeading) { dismissButton.padding(.leading, 16) }
             // cover の上端だけに閉じる操作を持たせ、歌詞の縦送りやシークとは競合させない。
             .gesture(
                 DragGesture(minimumDistance: 12)
@@ -172,7 +175,24 @@ extension NowPlayingView {
                         }
                     }
             )
-            .accessibilityHidden(true)
+    }
+
+    /// iPad だけに出す閉じるボタン。Escape もここで受け、同じショートカットを二重に登録しない。
+    private var dismissButton: some View {
+        Button(action: close) {
+            Image(systemName: "chevron.down")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Color.primary)
+                .frame(width: 32, height: 32)
+                .background(.quaternary, in: .circle)
+                // 狭い窓では見出しの画像が上端から 32 pt に来る。円を当たり判定の上へ寄せて重ねない。
+                .frame(width: 44, height: 44, alignment: .top)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.cancelAction)
+        .accessibilityLabel("閉じる")
+        .accessibilityIdentifier("nowplaying.close")
     }
 
     private var wideTransport: some View {

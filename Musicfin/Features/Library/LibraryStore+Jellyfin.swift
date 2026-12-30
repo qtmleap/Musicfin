@@ -5,6 +5,12 @@ nonisolated extension JellyfinClient: LibraryDataSource {
     func fetchFeed(_ feed: LibraryFeed, userID: String, startIndex: Int) async throws -> QueryResult<MediaItem> {
         try await get("/Items", query: feed.query(userID: userID, startIndex: startIndex))
     }
+
+    func fetchTracksPage(startIndex: Int, limit: Int) async throws -> QueryResult<MediaItem> {
+        guard let userID else { throw JellyfinError.missingCredentials }
+        return try await get(
+            "/Items", query: LibraryFeed.tracksQuery(userID: userID, startIndex: startIndex, limit: limit))
+    }
 }
 
 // MARK: - 都度の取得
@@ -75,6 +81,11 @@ extension LibraryStore {
         try await fetchPageForCurrentAccount {
             try await $0.searchAlbumsPage(query: query, startIndex: startIndex, limit: limit)
         }
+    }
+
+    /// 曲一覧の続きとは別に、索引で選んだ位置だけを読む。
+    func fetchTracksPage(startIndex: Int, limit: Int) async throws -> QueryResult<MediaItem> {
+        try await fetchPageForCurrentAccount { try await $0.fetchTracksPage(startIndex: startIndex, limit: limit) }
     }
 
     /// 件数の合計を残したまま、`fetchForCurrentAccount` の世代確認とお気に入りの突き合わせを通す。

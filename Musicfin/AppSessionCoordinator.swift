@@ -13,6 +13,8 @@ final class AppSessionCoordinator {
     private var settings: PlaybackSettings?
     /// ログアウトした利用者のダウンロードの消去。終わるまで、保存先を次の接続先へ切り替えない。
     private(set) var downloadCleanup: Task<Void, Never>?
+    /// 最後に各ストアへ伝えた接続先。背景での起動と画面の両方から伝えても、同じものを二度は渡さない。
+    private var appliedClient: JellyfinClient?
 
     init(auth: AuthStore, library: LibraryStore, player: PlaybackEngine, downloads: DownloadStore? = nil) {
         self.auth = auth
@@ -23,15 +25,38 @@ final class AppSessionCoordinator {
         auth.onExplicitSignOut = { [weak self] in self?.eraseSignedOutAccount() }
         downloads?.onBeforeDeleteTracks = { [weak player] in player?.prepareForLocalFileDeletion(trackIDs: $0) }
         // Wi-Fi だけでダウンロードする設定のために、再生と同じ監視の結果を分け合う。
+        // テザリングは音質の選び方を変えないので、再生エンジンを通さずダウンロードにだけ伝える。
+        player.networkMonitor?.onExpensiveChange = { [weak downloads] in downloads?.setExpensiveNetworkState($0) }
         player.onCellularChange = { [weak downloads] in downloads?.setCellularState($0) }
     }
 
-    /// 起動時に一度だけ呼ぶ。復元した接続先は、他のログインと同じく `applyCurrentSession()` で伝わる。
+    /// 画面の表示と背景での起動のどちらが先でもよいよう、何度呼んでも準備は一度だけにする。
+    /// 復元した接続先は、他のログインと同じく `applyCurrentSession()` で伝わる。
     func start(settings: PlaybackSettings) {
-        self.settings = settings
-        // 音質は回線種別と組み合わせて曲ごとに決めるので、設定オブジェクトごとエンジンに渡す。
-        player.configure(settings: settings)
-        auth.restoreSession()
+        if self.settings == nil {
+            self.settings = settings
+            // 音質は回線種別と組み合わせて曲ごとに決めるので、設定オブジェクトごとエンジンに渡す。
+            player.configure(settings: settings)
+        }
+        // 再起動後に一度も解除されていない端末では、Keychain を読めずに復元できない。
+        // まだ接続先が無いときだけやり直し、使用中やログアウト後のセッションには触れない。
+        if auth.client == nil { auth.restoreSession() }
+    }
+
+    /// 画面に戻ったとき。
+    func resumeInForeground(settings: PlaybackSettings) async {
+        start(settings: settings)
+        applyCurrentSession()
+        await downloads?.handleForegroundResume()
+    }
+
+    /// 背景での受信が終わり、OS に起こされたとき。画面が無いまま起動していることがあり、画面側の復元には頼れない。
+    func handleBackgroundDownloads(identifier: String, settings: PlaybackSettings) async {
+        start(settings: settings)
+        applyCurrentSession()
+        // 完了を返すとすぐ止められるので、ログアウトした利用者の消去が残っていれば先に済ませる。
+        await downloadCleanup?.value
+        await downloads?.handleBackgroundSessionWakeup(identifier: identifier)
     }
 
     /// `auth.client` が変わるたびに呼ぶ。未ログインや別のアカウントなら、各ストアが前の中身を捨てて再生を止める。
@@ -39,6 +64,8 @@ final class AppSessionCoordinator {
     /// 失効でもここを通るので、端末のダウンロードやキューの控えは消さない。同じ利用者が戻れば続きから使える。
     func applyCurrentSession() {
         let client = auth.client
+        guard client != appliedClient else { return }
+        appliedClient = client
         library.configure(client: client)
         // 復元したキューの再生が保存済みの曲を見つけられるよう、再生エンジンより先に伝える。
         configureDownloads()
@@ -66,6 +93,8 @@ final class AppSessionCoordinator {
         let account = auth.client.flatMap { client in
             client.userID.map { PlaybackAccount(serverURL: client.serverURL, userID: $0) }
         }
+        // 消した後は、同じ接続先に戻っても改めて伝え直す。
+        appliedClient = nil
         // 先に止めないと、接続先の変更で控えが書き直される。
         player.stop()
         player.clearPersistedState(for: account)

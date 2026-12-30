@@ -1,82 +1,28 @@
 import Foundation
 import Synchronization
 
-/// 受け取り終えた 1 ファイル。中身は要求時に渡した一時ファイルの場所にある。
-nonisolated struct DownloadTransferResult: Sendable, Equatable {
-    var byteCount: Int64
-    var fileExtension: String
-}
-
-/// 途中で止まった受信。`resumeData` があれば、受け取り済みの分を捨てずに続きから始められる。
-nonisolated struct DownloadTransferInterruption: Error {
-    var underlying: any Error
-    var resumeData: Data?
-}
-
-/// ファイルの受信だけを切り出した境界。通信なしでダウンロードの順番と状態の変化を検証できるようにする。
-nonisolated protocol DownloadTransferClient: Sendable {
-    /// 完了したファイルを `destination` に置く。`Task` を取り消すと受け取り済みの分も捨てる。
-    /// - Parameter onProgress: 受信量と全体の量。全体が分からない間は 0 以下の値を渡す。
-    func download(
-        _ request: URLRequest, resumeData: Data?, to destination: URL,
-        onProgress: @escaping @Sendable (_ received: Int64, _ expected: Int64) -> Void
-    ) async throws -> DownloadTransferResult
-
-    /// 続きから始められる形で止める。止まると `download` が `DownloadTransferInterruption` を投げる。
-    func pause(destination: URL)
-}
-
-/// 端末で鳴らせるファイルかを、応答の名前と種類から見分ける。
-///
-/// 鳴らせないものを保存すると、圏外で初めて再生に失敗し、そのときにはもう取り直せない。
-nonisolated enum DownloadFileType {
-    /// AVFoundation が読める入れ物の拡張子と、保存に使う名前。`alac` の名前のままでは中身が正しくても開けない。
-    private static let playable: [String: String] = [
-        "m4a": "m4a", "m4b": "m4b", "mp4": "mp4", "alac": "m4a", "aac": "aac", "mp3": "mp3", "flac": "flac",
-        "wav": "wav", "aiff": "aiff", "aif": "aif", "aifc": "aifc", "caf": "caf",
-    ]
-    /// 名前がこれなら、応答の種類が何であっても鳴らせない。
-    private static let unplayable: Set<String> = [
-        "ogg", "oga", "opus", "webm", "weba", "mka", "mkv", "wma", "asf", "ape", "wv", "tta", "tak", "mpc", "dsf",
-        "dff", "htm", "html", "json", "xml", "txt",
-    ]
-    private static let mimeTypes: [String: String] = [
-        "audio/flac": "flac", "audio/x-flac": "flac",
-        "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/m4a": "m4a", "video/mp4": "m4a", "audio/alac": "m4a",
-        "audio/m4b": "m4b", "audio/x-m4b": "m4b",
-        "audio/mpeg": "mp3", "audio/mp3": "mp3",
-        "audio/aac": "aac", "audio/x-aac": "aac", "audio/aacp": "aac", "audio/vnd.dlna.adts": "aac",
-        "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav", "audio/vnd.wave": "wav",
-        "audio/aiff": "aiff", "audio/x-aiff": "aiff", "audio/x-caf": "caf",
-    ]
-    /// サーバーが中身を知らないときの種類。鳴らせない証拠にはならない。
-    private static let unknownTypes: Set<String> = ["application/octet-stream", "binary/octet-stream"]
-
-    /// AVFoundation はローカルのファイルを拡張子で見分けるので、合わない名前で保存すると再生できない。
-    /// 元のファイル名を優先し、無ければ応答の種類から決める。端末で鳴らせないものは `nil`。
-    static func fileExtension(for response: URLResponse) -> String? {
-        let type = response.mimeType?.lowercased()
-        // 公衆 Wi-Fi のログイン画面や JSON エラー応答は、ファイル名に拡張子が付いていても拒否する。
-        if let type, !unknownTypes.contains(type), mimeTypes[type] == nil { return nil }
-        var name = ""
-        if (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") != nil {
-            name = ((response.suggestedFilename ?? "") as NSString).pathExtension.lowercased()
-        }
-        // 名前はサーバーから届くので、知っている音声の拡張子だけをパスに使う。
-        if let known = playable[name] { return known }
-        if unplayable.contains(name) { return nil }
-        guard let type, !unknownTypes.contains(type) else { return nil }
-        return mimeTypes[type]
-    }
-}
-
 /// `URLSessionDownloadTask` による実装。ロスレスの曲は大きいので、本文をメモリに載せずファイルへ直接書かせる。
 nonisolated final class URLSessionDownloadTransferClient: DownloadTransferClient {
-    private let delegate = DownloadSessionDelegate()
-    private let session: URLSession
+    static let backgroundSessionIdentifier = "jp.qleap.musicfin.downloads.background"
 
-    static func sessionConfiguration() -> URLSessionConfiguration {
-        let configuration = URLSessionConfiguration.default
+    private let delegate: DownloadSessionDelegate
+    /// 前回の起動から残った受信をテストで再現するため、外からも触れるようにしておく。
+    let session: URLSession
+
+    static func sessionConfiguration() -> URLSessionConfiguration { configured(.default) }
+
+    /// アプリが止まっている間も OS に受信を続けさせる。
+    static func backgroundSessionConfiguration(
+        identifier: String = backgroundSessionIdentifier
+    ) -> URLSessionConfiguration {
+        let configuration = configured(.background(withIdentifier: identifier))
+        // 利用者が今ほしいと頼んだ曲なので、OS の都合のよい時間まで待たせない。
+        configuration.isDiscretionary = false
+        configuration.sessionSendsLaunchEvents = true
+        return configuration
+    }
+
+    private static func configured(_ configuration: URLSessionConfiguration) -> URLSessionConfiguration {
         // 保存先はダウンロードの領域だけにし、同じ曲を URLCache に二重に残さない。
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -87,51 +33,102 @@ nonisolated final class URLSessionDownloadTransferClient: DownloadTransferClient
         return configuration
     }
 
-    init(configuration: URLSessionConfiguration = sessionConfiguration()) {
+    init(
+        configuration: URLSessionConfiguration = sessionConfiguration(),
+        stagingDirectory: URL = BackgroundStagingStore.defaultDirectory
+    ) {
+        delegate = DownloadSessionDelegate(staging: BackgroundStagingStore(stagingDirectory: stagingDirectory))
         session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     }
 
     deinit {
-        // セッションは無効にするまで delegate を手放さない。
-        session.invalidateAndCancel()
+        // セッションは無効にするまで delegate を手放さない。背景の受信は次の起動で引き継ぐので、止めずに離れる。
+        if session.configuration.identifier == nil {
+            session.invalidateAndCancel()
+        } else {
+            session.finishTasksAndInvalidate()
+        }
     }
 
     func download(
         _ request: URLRequest, resumeData: Data?, to destination: URL,
         onProgress: @escaping @Sendable (_ received: Int64, _ expected: Int64) -> Void
     ) async throws -> DownloadTransferResult {
+        try await download(
+            request, descriptor: nil, resumeData: resumeData, to: destination, onProgress: onProgress)
+    }
+
+    func download(
+        _ request: URLRequest, descriptor: BackgroundTaskDescriptor?, resumeData: Data?, to destination: URL,
+        onPhase: @escaping @Sendable (DownloadAttemptPhase) -> Void,
+        onProgress: @escaping @Sendable (_ received: Int64, _ expected: Int64) -> Void
+    ) async throws -> DownloadTransferResult {
         try Task.checkCancellation()
         defer { delegate.forgetPause(destination: destination) }
-        let task =
-            resumeData.map { session.downloadTask(withResumeData: $0) } ?? session.downloadTask(with: request)
+        let existing = descriptor == nil ? [] : await downloadTasks()
+        // 待つ間に取り消されていたら、届き終えたファイルを引き取らずに残す。引き取ると、一緒に捨ててしまう。
+        try Task.checkCancellation()
+        let session = session
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                guard
-                    delegate.register(
-                        task, destination: destination, onProgress: onProgress, continuation: continuation)
-                else { return }
-                task.resume()
+                delegate.begin(
+                    DownloadSessionDelegate.Ticket(
+                        destination: destination, descriptor: descriptor, onPhase: onPhase,
+                        onProgress: onProgress, continuation: continuation), existing: existing
+                ) {
+                    let task =
+                        resumeData.map { session.downloadTask(withResumeData: $0) }
+                        ?? session.downloadTask(with: request)
+                    task.taskDescription = descriptor?.taskDescription
+                    return task
+                }
                 // 登録より先に取り消されていると、完了の通知が届かず待ち続けてしまう。
-                if Task.isCancelled { delegate.cancel(task) }
+                if Task.isCancelled { delegate.cancel(destination: destination) }
             }
         } onCancel: {
-            delegate.cancel(task)
+            delegate.cancel(destination: destination)
         }
     }
 
     func pause(destination: URL) { delegate.pause(destination: destination) }
+
+    func reconcilePendingTransfers(
+        for accountDirectoryName: String, allowsCellular: Bool, credentialTag: String
+    ) async -> BackgroundTransferReconciliation {
+        delegate.reconcile(
+            await downloadTasks(), account: accountDirectoryName, allowsCellular: allowsCellular,
+            credentialTag: credentialTag)
+    }
+
+    func cancelAndPurgeAccount(accountDirectoryName: String) async {
+        delegate.purge(await downloadTasks(), account: accountDirectoryName)
+    }
+
+    private func downloadTasks() async -> [URLSessionDownloadTask] {
+        await session.allTasks.compactMap { $0 as? URLSessionDownloadTask }
+    }
 }
 
-/// 不変条件: 可変の状態はすべて `state` のロックの中だけで触る。`continuation` はロック内で取り外した側だけが、
+/// 不変条件: 可変の状態と仮置き場はすべて `state` のロックの中だけで触る。`continuation` はロック内で取り外した側だけが、
 /// ロックを放してから 1 度だけ再開する。再開した先が同じロックを取っても行き詰まらず、二重にも再開しない。
 private nonisolated final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    typealias Continuation = CheckedContinuation<DownloadTransferResult, any Error>
+    struct Ticket: Sendable {
+        let destination: URL
+        let descriptor: BackgroundTaskDescriptor?
+        let onPhase: @Sendable (DownloadAttemptPhase) -> Void
+        let onProgress: @Sendable (Int64, Int64) -> Void
+        let continuation: CheckedContinuation<DownloadTransferResult, any Error>
+
+        /// 待っている側が動き出すより先に、OS の完了の知らせが届きうる。まだ受信中と見せないよう、先に段階を進める。
+        func finish(with result: Result<DownloadTransferResult, any Error>) {
+            onPhase(.finalizing)
+            continuation.resume(with: result)
+        }
+    }
 
     private struct Job {
         let task: URLSessionDownloadTask
-        let destination: URL
-        let onProgress: @Sendable (Int64, Int64) -> Void
-        let continuation: Continuation
+        let ticket: Ticket
         var outcome: Result<DownloadTransferResult, any Error>?
         var lastReport: ContinuousClock.Instant?
     }
@@ -140,44 +137,152 @@ private nonisolated final class DownloadSessionDelegate: NSObject, URLSessionDow
         var jobs: [Int: Job] = [:]
         /// 登録より先に届いた一時停止。覚えておかないと、止めたはずの受信が始まってしまう。
         var earlyPauses: Set<URL> = []
+        /// こちらから止めた受信。後から届く通知を、前回の起動から残った失敗と取り違えない。
+        var locallyCancelledTaskIDs: Set<Int> = []
+        /// 受け取り手のいない受信の結果。HTTP の失敗は完了の通知ではエラーにならないので、ここで覚えておく。
+        var orphanOutcomes: [Int: Result<BackgroundStagedEntry, any Error>] = [:]
+        var orphanFailures: [BackgroundFailedTransfer] = []
+    }
+
+    private enum Start {
+        case finished(Result<DownloadTransferResult, any Error>)
+        case running(URLSessionDownloadTask)
     }
 
     private let state = Mutex(State())
+    private let staging: BackgroundStagingStore
 
-    /// 既に止められていたら登録せずに失敗させ、false を返す。
-    func register(
-        _ task: URLSessionDownloadTask, destination: URL,
-        onProgress: @escaping @Sendable (Int64, Int64) -> Void, continuation: Continuation
-    ) -> Bool {
-        let isPaused = state.withLock { state in
-            if state.earlyPauses.remove(destination) != nil { return true }
-            state.jobs[task.taskIdentifier] = Job(
-                task: task, destination: destination, onProgress: onProgress, continuation: continuation)
-            return false
+    init(staging: BackgroundStagingStore) { self.staging = staging }
+
+    /// 届き終えたファイル、続いている受信の順に探し、どちらも無いときだけ新しく始める。
+    func begin(_ ticket: Ticket, existing: [URLSessionDownloadTask], makeTask: () -> URLSessionDownloadTask) {
+        let (start, superseded) = state.withLock { state -> (Start, [URLSessionDownloadTask]) in
+            if state.earlyPauses.remove(ticket.destination) != nil {
+                let refusal = DownloadTransferInterruption(underlying: URLError(.cancelled), resumeData: nil)
+                return (.finished(.failure(refusal)), [])
+            }
+            guard let descriptor = ticket.descriptor else {
+                return (.running(Self.register(makeTask(), for: ticket, in: &state)), [])
+            }
+            // やり直す曲の古い失敗を、後から新しい受信の失敗として知らせない。
+            state.orphanFailures.removeAll { $0.descriptor.isSameTrack(as: descriptor) }
+            var live = existing.filter { task in
+                Self.isLive(task) && state.jobs[task.taskIdentifier] == nil
+                    && !state.locallyCancelledTaskIDs.contains(task.taskIdentifier)
+                    && BackgroundTaskDescriptor(task: task)?.isSameTrack(as: descriptor) == true
+            }
+            let staged = staging.findMatching(for: descriptor)
+            let attached =
+                staged == nil
+                ? live.firstIndex { BackgroundTaskDescriptor(task: $0)?.matchesLiveTask(descriptor) == true }
+                    .map { live.remove(at: $0) } : nil
+            // 条件の合わない受信を残すと、同じ曲を二重に受け取り、許していない回線も使い続ける。
+            state.locallyCancelledTaskIDs.formUnion(live.map(\.taskIdentifier))
+            if let staged {
+                let claimed = Result {
+                    try staging.moveClaimed(staged, to: ticket.destination)
+                    return staged.result
+                }
+                return (.finished(claimed), live)
+            }
+            // 音質を変える前に届いた分などは、もう受け取り手が現れない。
+            staging.purgeTrack(of: descriptor)
+            return (.running(Self.register(attached ?? makeTask(), for: ticket, in: &state)), live)
         }
-        guard isPaused else { return true }
-        task.cancel()
-        continuation.resume(
-            throwing: DownloadTransferInterruption(underlying: URLError(.cancelled), resumeData: nil))
-        return false
+        for task in superseded { task.cancel() }
+        switch start {
+        case .finished(let result): ticket.finish(with: result)
+        case .running(let task):
+            if task.countOfBytesReceived > 0 {
+                ticket.onProgress(task.countOfBytesReceived, task.countOfBytesExpectedToReceive)
+            }
+            task.resume()
+            ticket.onPhase(.transferring)
+        }
     }
+
+    private static func register(
+        _ task: URLSessionDownloadTask, for ticket: Ticket, in state: inout State
+    ) -> URLSessionDownloadTask {
+        var job = Job(task: task, ticket: ticket)
+        // 引き継ぐ直前に失敗の応答を受け取り終えていたら、その理由を失わない。
+        if case .failure(let error) = state.orphanOutcomes.removeValue(forKey: task.taskIdentifier) {
+            job.outcome = .failure(error)
+        }
+        state.jobs[task.taskIdentifier] = job
+        return task
+    }
+
+    private static func isLive(_ task: URLSessionTask) -> Bool { task.state == .running || task.state == .suspended }
 
     func forgetPause(destination: URL) { state.withLock { _ = $0.earlyPauses.remove(destination) } }
 
-    func cancel(_ task: URLSessionDownloadTask, throwing error: any Error = CancellationError()) {
-        let job = state.withLock { $0.jobs.removeValue(forKey: task.taskIdentifier) }
+    func cancel(destination: URL) {
+        let task = state.withLock { $0.jobs.values.first { $0.ticket.destination == destination }?.task }
+        if let task { cancel(task) }
+    }
+
+    private func cancel(_ task: URLSessionDownloadTask, throwing error: any Error = CancellationError()) {
+        let job = state.withLock { state in
+            state.locallyCancelledTaskIDs.insert(task.taskIdentifier)
+            return state.jobs.removeValue(forKey: task.taskIdentifier)
+        }
         task.cancel()
-        job?.continuation.resume(throwing: error)
+        job?.ticket.finish(with: .failure(error))
     }
 
     func pause(destination: URL) {
         let task = state.withLock { state in
-            let task = state.jobs.values.first { $0.destination == destination }?.task
+            let task = state.jobs.values.first { $0.ticket.destination == destination }?.task
             if task == nil { state.earlyPauses.insert(destination) }
             return task
         }
         // 続きのデータは完了の通知のエラーにも入っていて、通信の途切れと同じ経路で受け取れる。
         task?.cancel { _ in }
+    }
+
+    func reconcile(
+        _ tasks: [URLSessionDownloadTask], account: String, allowsCellular: Bool, credentialTag: String
+    ) -> BackgroundTransferReconciliation {
+        let (result, unusable) = state.withLock { state in
+            var result = BackgroundTransferReconciliation()
+            var unusable: [URLSessionDownloadTask] = []
+            for task in tasks where Self.isLive(task) && !state.locallyCancelledTaskIDs.contains(task.taskIdentifier) {
+                guard let descriptor = BackgroundTaskDescriptor(task: task), descriptor.accountDirectoryName == account
+                else { continue }
+                let isAllowed = allowsCellular || !descriptor.allowsCellular
+                if state.jobs[task.taskIdentifier] != nil || (isAllowed && descriptor.credentialTag == credentialTag) {
+                    result.liveTrackIDs.insert(descriptor.trackID)
+                } else {
+                    state.locallyCancelledTaskIDs.insert(task.taskIdentifier)
+                    unusable.append(task)
+                }
+            }
+            result.stagedTrackIDs = staging.stagedTrackIDs(for: account)
+            result.failures = state.orphanFailures.filter { $0.descriptor.accountDirectoryName == account }
+            state.orphanFailures.removeAll { $0.descriptor.accountDirectoryName == account }
+            return (result, unusable)
+        }
+        for task in unusable { task.cancel() }
+        return result
+    }
+
+    func purge(_ tasks: [URLSessionDownloadTask], account: String) {
+        let (cancelled, dropped) = state.withLock { state in
+            // 一覧を待つ間に始まった受信も逃さない。
+            let dropped = state.jobs.values.filter { $0.ticket.descriptor?.accountDirectoryName == account }
+            let orphans = tasks.filter { BackgroundTaskDescriptor(task: $0)?.accountDirectoryName == account }
+            let cancelled = orphans + dropped.map(\.task)
+            for id in cancelled.map(\.taskIdentifier) {
+                state.locallyCancelledTaskIDs.insert(id)
+                (state.jobs[id], state.orphanOutcomes[id]) = (nil, nil)
+            }
+            state.orphanFailures.removeAll { $0.descriptor.accountDirectoryName == account }
+            staging.purgeAccount(account)
+            return (cancelled, dropped)
+        }
+        for task in cancelled { task.cancel() }
+        for job in dropped { job.ticket.finish(with: .failure(CancellationError())) }
     }
 
     func urlSession(
@@ -196,7 +301,7 @@ private nonisolated final class DownloadSessionDelegate: NSObject, URLSessionDow
             guard let job = state.jobs[downloadTask.taskIdentifier] else { return nil }
             if let last = job.lastReport, now - last < .milliseconds(250) { return nil }
             state.jobs[downloadTask.taskIdentifier]?.lastReport = now
-            return job.onProgress
+            return job.ticket.onProgress
         }
         report?(totalBytesWritten, totalBytesExpectedToWrite)
     }
@@ -204,45 +309,61 @@ private nonisolated final class DownloadSessionDelegate: NSObject, URLSessionDow
     func urlSession(
         _ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL
     ) {
-        guard let destination = state.withLock({ $0.jobs[downloadTask.taskIdentifier]?.destination }) else { return }
-        // このメソッドから戻ると一時ファイルは消されるので、ここで同期的に移し終える。
-        let outcome = Result { try Self.accept(location, response: downloadTask.response, destination: destination) }
-        let isAccepted = state.withLock { state in
-            guard state.jobs[downloadTask.taskIdentifier] != nil else { return false }
-            state.jobs[downloadTask.taskIdentifier]?.outcome = outcome
-            return true
+        // このメソッドから戻ると一時ファイルは消されるので、ここで同期的に移し終える。移すのは名前の付け替えだけで、
+        // ロックの中で済ませれば、その間の取り消しや引き継ぎと行き違わない。
+        state.withLock { state in
+            let id = downloadTask.taskIdentifier
+            guard !state.locallyCancelledTaskIDs.contains(id) else { return }
+            if let job = state.jobs[id] {
+                state.jobs[id]?.outcome = Result {
+                    let result = try DownloadTransferResult(validating: location, response: downloadTask.response)
+                    let destination = job.ticket.destination
+                    try FileManager.default.createDirectory(
+                        at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try FileManager.default.moveItem(at: location, to: destination)
+                    return result
+                }
+            } else if let descriptor = BackgroundTaskDescriptor(task: downloadTask) {
+                state.orphanOutcomes[id] = Result {
+                    let result = try DownloadTransferResult(validating: location, response: downloadTask.response)
+                    return try staging.stage(location: location, descriptor: descriptor, result: result)
+                }
+            }
         }
-        // 移している間に取り消されたら、受け取り手がいないファイルを残さない。
-        if !isAccepted { try? FileManager.default.removeItem(at: destination) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        guard let job = state.withLock({ $0.jobs.removeValue(forKey: task.taskIdentifier) }) else { return }
+        let resumeData = (error as NSError?)?.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+        let job = state.withLock { state -> Job? in
+            let outcome = state.orphanOutcomes.removeValue(forKey: task.taskIdentifier)
+            if state.locallyCancelledTaskIDs.remove(task.taskIdentifier) != nil { return nil }
+            if let job = state.jobs.removeValue(forKey: task.taskIdentifier) { return job }
+            guard let descriptor = BackgroundTaskDescriptor(task: task) else { return nil }
+            var failure = error
+            if failure == nil {
+                switch outcome {
+                case .success: return nil
+                case .failure(let rejection): failure = rejection
+                case nil: failure = DownloadError.emptyFile
+                }
+            }
+            if let failure {
+                state.orphanFailures.append(
+                    BackgroundFailedTransfer(descriptor: descriptor, error: failure, resumeData: resumeData))
+            }
+            return nil
+        }
+        guard let job else { return }
         if let error {
-            let resumeData = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-            job.continuation.resume(
-                throwing: DownloadTransferInterruption(underlying: error, resumeData: resumeData))
+            job.ticket.finish(
+                with: .failure(DownloadTransferInterruption(underlying: error, resumeData: resumeData)))
         } else {
-            job.continuation.resume(with: job.outcome ?? .failure(DownloadError.emptyFile))
+            job.ticket.finish(with: job.outcome ?? .failure(DownloadError.emptyFile))
         }
     }
 
-    private static func accept(
-        _ location: URL, response: URLResponse?, destination: URL
-    ) throws -> DownloadTransferResult {
-        guard let http = response as? HTTPURLResponse else { throw DownloadError.emptyFile }
-        // 失敗の応答もファイルとして届く。確かめずに保存すると、エラーの本文を曲として扱ってしまう。
-        guard (200..<300).contains(http.statusCode) else {
-            throw http.statusCode == 403 ? DownloadError.permissionDenied : .http(status: http.statusCode)
-        }
-        guard let fileExtension = DownloadFileType.fileExtension(for: http) else {
-            throw DownloadError.unsupportedFormat
-        }
-        let size = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size > 0 else { throw DownloadError.emptyFile }
-        try FileManager.default.createDirectory(
-            at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.moveItem(at: location, to: destination)
-        return DownloadTransferResult(byteCount: Int64(size), fileExtension: fileExtension)
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        guard let identifier = session.configuration.identifier else { return }
+        Task { @MainActor in BackgroundDownloadSessionBridge.shared.markEventsFinished(identifier: identifier) }
     }
 }

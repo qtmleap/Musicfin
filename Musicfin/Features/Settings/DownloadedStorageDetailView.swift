@@ -10,8 +10,10 @@ struct DownloadedStorageDetailView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let downloads, downloads.hasDownloadedTracks || !downloads.tasksByTrackID.isEmpty {
+                if let downloads, downloads.hasReclaimableDownloadStorage {
                     list(downloads)
+                } else if let downloads, case .failed(let message) = downloads.ledgerState {
+                    loadFailure(message, downloads: downloads)
                 } else {
                     ContentUnavailableView("ダウンロードした音楽はありません", systemImage: "arrow.down.circle")
                 }
@@ -32,6 +34,7 @@ struct DownloadedStorageDetailView: View {
                 }
             }
             .confirmsDownloadRemoval($removal, downloads: downloads)
+            .modifier(CoveredToastErrorAlert())
         }
     }
 
@@ -50,19 +53,52 @@ struct DownloadedStorageDetailView: View {
                     }
                 }
             }
+            // 作品や曲の行に出ないファイルも容量を占めるので、量と消し方を示す。
+            if downloads.orphanedBytes > 0 || downloads.hasUnreadableCatalog {
+                unmanagedSection(bytes: downloads.orphanedBytes)
+            }
             Section {
-                Button("すべてのダウンロードを削除", role: .destructive) { confirmsDeleteAll = true }
-                    .accessibilityIdentifier("storage.downloads.delete-all")
-                    // 確認はボタンから出す。一覧全体に付けると iPad で離れた場所に出る。
-                    .confirmationDialog(
-                        "すべてのダウンロードを削除しますか？", isPresented: $confirmsDeleteAll, titleVisibility: .visible
-                    ) {
-                        Button("削除", role: .destructive) {
-                            Task { await downloads.removeAllDownloads() }
-                        }
-                    }
+                deleteAllButton(downloads)
             }
         }
+    }
+
+    private func unmanagedSection(bytes: Int64) -> some View {
+        Section {
+            HStack(spacing: 12) {
+                Text("管理外のデータ")
+                Spacer()
+                Text(StorageSettingsSection.size(bytes))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("storage.downloads.unmanaged")
+        } footer: {
+            Text("以前のダウンロード一覧を読み込めなかったため、残っているファイルがあります。「すべてのダウンロードを削除」で空き容量を確保できます。")
+        }
+    }
+
+    /// 一覧が読めないままでも、端末の容量は取り戻せるようにする。
+    private func loadFailure(_ message: String, downloads: DownloadStore) -> some View {
+        VStack(spacing: 24) {
+            LoadErrorView(message: message) { await downloads.reloadStorage() }
+            deleteAllButton(downloads)
+                .frame(minHeight: 44)
+        }
+    }
+
+    private func deleteAllButton(_ downloads: DownloadStore) -> some View {
+        Button("すべてのダウンロードを削除", role: .destructive) { confirmsDeleteAll = true }
+            .accessibilityIdentifier("storage.downloads.delete-all")
+            // 確認はボタンから出す。一覧全体に付けると iPad で離れた場所に出る。
+            .confirmationDialog(
+                "すべてのダウンロードを削除しますか？", isPresented: $confirmsDeleteAll, titleVisibility: .visible
+            ) {
+                Button("削除", role: .destructive) {
+                    Task { await downloads.removeAllDownloads() }
+                }
+            }
     }
 
     @ViewBuilder

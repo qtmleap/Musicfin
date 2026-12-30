@@ -212,7 +212,7 @@ private nonisolated struct LargeLibrary: JellyfinTransport {
         else { throw URLError(.badURL) }
         let start = query.first { $0.name == "startIndex" }?.value.flatMap(Int.init) ?? 0
         let items = (start..<(start + limit)).map { #"{"Id":"\#($0)","Type":"Audio"}"# }.joined(separator: ",")
-        return (Data(#"{"Items":[\#(items)],"TotalRecordCount":12345}"#.utf8), response)
+        return (Data(#"{"Items":[\#(items)],"TotalRecordCount":12345,"StartIndex":\#(start)}"#.utf8), response)
     }
 
     func playlistLines(for request: URLRequest, acceptingMIMETypes: Set<String>) async throws

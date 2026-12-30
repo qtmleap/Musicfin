@@ -30,19 +30,25 @@ nonisolated extension JellyfinClient {
         }
         guard let target else { throw JellyfinError.invalidServerURL }
         var request = authorizedRequest(target, accept: "audio/*, */*")
-        request.allowsCellularAccess = allowsCellular
+        DownloadNetworkPolicy(allowsCellular: allowsCellular).apply(to: &request)
         return request
     }
 
     /// 保存する曲に添える画像の要求。圏外でも全画面の再生画面に使えるよう、大きめの 1 枚だけを取る。
-    /// - Parameter maxSize: 画素数。画面の倍率は掛けない。
-    func artworkDownloadRequest(itemID: String, tag: String?, maxSize: Int = 960) -> URLRequest? {
+    /// - Parameters:
+    ///   - maxSize: 画素数。画面の倍率は掛けない。
+    ///   - allowsCellular: 渡し忘れてもモバイル通信を使わないよう、既定では許可しない。
+    func artworkDownloadRequest(
+        itemID: String, tag: String?, maxSize: Int = 960, allowsCellular: Bool = false
+    ) -> URLRequest? {
         guard let itemID = try? Self.pathSegment(itemID),
             let url = url(
                 "/Items/\(itemID)/Images/Primary",
                 query: ["tag": tag, "maxWidth": String(maxSize), "maxHeight": String(maxSize), "quality": "90"])
         else { return nil }
-        return authorizedRequest(url, accept: "image/*")
+        var request = authorizedRequest(url, accept: "image/*")
+        DownloadNetworkPolicy(allowsCellular: allowsCellular).apply(to: &request)
+        return request
     }
 
     private func authorizedRequest(_ url: URL, accept: String) -> URLRequest {
